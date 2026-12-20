@@ -1752,7 +1752,6 @@ class NoteRepository private constructor(private val appContext: Context) {
         return updatedCount
     }
 
-    @Synchronized
     fun loadPageShapes(pageId: String): List<Shape> {
         return ShapeCodec.decodeShapes(loadRawShapesBlob(pageId))
     }
@@ -2431,7 +2430,8 @@ class NoteRepository private constructor(private val appContext: Context) {
         return true
     }
 
-    private fun loadRawShapesBlob(pageId: String): ByteArray {
+    @Synchronized
+    fun loadRawShapesBlob(pageId: String): ByteArray {
         dbHelper.readableDatabase.rawQuery(
             "SELECT shapes_blob FROM pages WHERE id = ?",
             arrayOf(pageId),

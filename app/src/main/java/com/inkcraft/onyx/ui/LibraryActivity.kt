@@ -3763,6 +3763,7 @@ class LibraryActivity : AppCompatActivity() {
                             context = this@LibraryActivity,
                             repository = repository,
                             notebook = nb,
+                            isStillNeeded = { h.thumb.tag == cacheKey },
                         ) { loadedKey, bmp ->
                             if (h.thumb.tag == loadedKey && bmp != null && !bmp.isRecycled) {
                                 h.thumb.setImageBitmap(bmp)

@@ -58,6 +58,11 @@ object AutoShapeRecognizer {
         val medianPressure: Float,
         val baseSize: Float,
         val baseTimestamp: Long,
+        val fixedCornerX: Float = Float.NaN,
+        val fixedCornerY: Float = Float.NaN,
+        val grabOffsetX: Float = 0f,
+        val grabOffsetY: Float = 0f,
+        val isAspectSnapped: Boolean = false,
     )
 
     fun recognizeInteractive(source: TouchPointList): InteractiveShapeState? {
@@ -107,22 +112,72 @@ object AutoShapeRecognizer {
             val rx = ((maxX - minX) * 0.5f).coerceAtLeast(16f)
             val ry = ((maxY - minY) * 0.5f).coerceAtLeast(16f)
             val initDist = hypot(lastTip.x - cx, lastTip.y - cy).coerceAtLeast(24f)
-            InteractiveShapeState(
-                kind = recognized.kind,
-                anchorX = cx,
-                anchorY = cy,
-                endX = lastTip.x,
-                endY = lastTip.y,
-                rx = rx,
-                ry = ry,
-                baseRx = rx,
-                baseRy = ry,
-                initialTipDist = initDist,
-                snapOrientation = SnapOrientation.NONE,
-                medianPressure = medianPressure,
-                baseSize = baseSize,
-                baseTimestamp = baseTs,
-            )
+
+            val isFreeReshapeBox = recognized.kind == RecognizedKind.RECTANGLE ||
+                recognized.kind == RecognizedKind.SQUARE ||
+                recognized.kind == RecognizedKind.ELLIPSE
+
+            if (isFreeReshapeBox) {
+                val left = cx - rx
+                val right = cx + rx
+                val top = cy - ry
+                val bottom = cy + ry
+                val corners = arrayOf(
+                    Pt(left, top) to Pt(right, bottom),
+                    Pt(right, top) to Pt(left, bottom),
+                    Pt(right, bottom) to Pt(left, top),
+                    Pt(left, bottom) to Pt(right, top),
+                )
+                var bestPair = corners[2]
+                var bestDist = Float.MAX_VALUE
+                for (pair in corners) {
+                    val d = hypot(lastTip.x - pair.first.x, lastTip.y - pair.first.y)
+                    if (d < bestDist) {
+                        bestDist = d
+                        bestPair = pair
+                    }
+                }
+                val dragCorner = bestPair.first
+                val fixedCorner = bestPair.second
+                InteractiveShapeState(
+                    kind = recognized.kind,
+                    anchorX = cx,
+                    anchorY = cy,
+                    endX = lastTip.x,
+                    endY = lastTip.y,
+                    rx = rx,
+                    ry = ry,
+                    baseRx = rx,
+                    baseRy = ry,
+                    initialTipDist = initDist,
+                    snapOrientation = SnapOrientation.NONE,
+                    medianPressure = medianPressure,
+                    baseSize = baseSize,
+                    baseTimestamp = baseTs,
+                    fixedCornerX = fixedCorner.x,
+                    fixedCornerY = fixedCorner.y,
+                    grabOffsetX = dragCorner.x - lastTip.x,
+                    grabOffsetY = dragCorner.y - lastTip.y,
+                    isAspectSnapped = recognized.kind == RecognizedKind.SQUARE,
+                )
+            } else {
+                InteractiveShapeState(
+                    kind = recognized.kind,
+                    anchorX = cx,
+                    anchorY = cy,
+                    endX = lastTip.x,
+                    endY = lastTip.y,
+                    rx = rx,
+                    ry = ry,
+                    baseRx = rx,
+                    baseRy = ry,
+                    initialTipDist = initDist,
+                    snapOrientation = SnapOrientation.NONE,
+                    medianPressure = medianPressure,
+                    baseSize = baseSize,
+                    baseTimestamp = baseTs,
+                )
+            }
         }
     }
 
@@ -130,27 +185,82 @@ object AutoShapeRecognizer {
      * Updates a live snapped shape as the user keeps holding and drags the stylus tip:
      *  - LINE: keeps start point anchored, freely adjusts length & angle, snapping cleanly
      *    within ±4.5° to exact HORIZONTAL or VERTICAL with snapOrientation reported for guides.
-     *  - BOX / SQUARE / CIRCLE / ELLIPSE: keeps center anchored and smoothly scales size
-     *    proportionally as the stylus moves outward or inward from center.
+     *  - RECTANGLE / SQUARE / ELLIPSE: keeps the diagonally opposite corner anchored and lets
+     *    the user freely reshape width AND height independently (turning squares into rectangles
+     *    or vice versa) with a gentle ±4.5% 1:1 aspect snap guide.
+     *  - CIRCLE: keeps center anchored and smoothly scales radius uniformly.
      */
     fun updateInteractiveTip(state: InteractiveShapeState, tipX: Float, tipY: Float): InteractiveShapeState {
-        return if (state.kind == RecognizedKind.LINE) {
-            val dx = tipX - state.anchorX
-            val dy = tipY - state.anchorY
-            val len = hypot(dx, dy)
-            val snap = if (len >= 20f) detectLineSnapOrientation(state.anchorX, state.anchorY, tipX, tipY, 4.5) else SnapOrientation.NONE
-            val endX = if (snap == SnapOrientation.VERTICAL) state.anchorX else tipX
-            val endY = if (snap == SnapOrientation.HORIZONTAL) state.anchorY else tipY
-            state.copy(endX = endX, endY = endY, snapOrientation = snap)
-        } else {
-            val curDist = hypot(tipX - state.anchorX, tipY - state.anchorY).coerceAtLeast(16f)
-            val scale = (curDist / state.initialTipDist.coerceAtLeast(16f)).coerceIn(0.20f, 5.0f)
-            state.copy(
-                endX = tipX,
-                endY = tipY,
-                rx = (state.baseRx * scale).coerceAtLeast(16f),
-                ry = (state.baseRy * scale).coerceAtLeast(16f),
-            )
+        return when (state.kind) {
+            RecognizedKind.LINE -> {
+                val dx = tipX - state.anchorX
+                val dy = tipY - state.anchorY
+                val len = hypot(dx, dy)
+                val snap = if (len >= 20f) detectLineSnapOrientation(state.anchorX, state.anchorY, tipX, tipY, 4.5) else SnapOrientation.NONE
+                val endX = if (snap == SnapOrientation.VERTICAL) state.anchorX else tipX
+                val endY = if (snap == SnapOrientation.HORIZONTAL) state.anchorY else tipY
+                state.copy(endX = endX, endY = endY, snapOrientation = snap)
+            }
+
+            RecognizedKind.RECTANGLE,
+            RecognizedKind.SQUARE,
+            RecognizedKind.ELLIPSE,
+            -> {
+                val fx = if (state.fixedCornerX.isFinite()) state.fixedCornerX else (state.anchorX - state.rx)
+                val fy = if (state.fixedCornerY.isFinite()) state.fixedCornerY else (state.anchorY - state.ry)
+                val dragX = tipX + state.grabOffsetX
+                val dragY = tipY + state.grabOffsetY
+
+                val rawDx = dragX - fx
+                val rawDy = dragY - fy
+                val signX = if (rawDx >= 0f) 1f else -1f
+                val signY = if (rawDy >= 0f) 1f else -1f
+                var width = abs(rawDx).coerceAtLeast(32f)
+                var height = abs(rawDy).coerceAtLeast(32f)
+
+                val maxSide = max(width, height)
+                val nearSquare = maxSide >= 48f && (abs(width - height) / maxSide) <= 0.045f
+                if (nearSquare) {
+                    val side = (width + height) * 0.5f
+                    width = side
+                    height = side
+                }
+
+                val signedW = signX * width
+                val signedH = signY * height
+                val nextKind = if (state.kind == RecognizedKind.ELLIPSE) {
+                    RecognizedKind.ELLIPSE
+                } else if (nearSquare) {
+                    RecognizedKind.SQUARE
+                } else {
+                    RecognizedKind.RECTANGLE
+                }
+
+                state.copy(
+                    kind = nextKind,
+                    anchorX = fx + signedW * 0.5f,
+                    anchorY = fy + signedH * 0.5f,
+                    endX = tipX,
+                    endY = tipY,
+                    rx = width * 0.5f,
+                    ry = height * 0.5f,
+                    fixedCornerX = fx,
+                    fixedCornerY = fy,
+                    isAspectSnapped = nearSquare,
+                )
+            }
+
+            RecognizedKind.CIRCLE -> {
+                val curDist = hypot(tipX - state.anchorX, tipY - state.anchorY).coerceAtLeast(16f)
+                val scale = (curDist / state.initialTipDist.coerceAtLeast(16f)).coerceIn(0.20f, 5.0f)
+                val radius = (state.baseRx * scale).coerceAtLeast(16f)
+                state.copy(
+                    endX = tipX,
+                    endY = tipY,
+                    rx = radius,
+                    ry = radius,
+                )
+            }
         }
     }
 

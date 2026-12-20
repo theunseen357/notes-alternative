@@ -19,28 +19,79 @@ import com.inkcraft.onyx.pen.data.ShapeFactory
 import com.inkcraft.onyx.pen.data.StrokeColor
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.PriorityBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Asynchronous live page-thumbnail generator & two-tier (memory LRU + disk PNG) cache
- * powering Paper Editorial notebook covers and the visual Page Manager grid.
+ * High-resolution, low-latency asynchronous page thumbnail generator & two-tier (memory LRU + disk)
+ * cache powering Paper Editorial notebook covers and the visual Page Manager grid.
+ *
+ * Key optimizations for 300 PPI Carta 1200 E-Ink (Boox Go 10.3):
+ *  - Exact ISO A4 540x764 resolution (2.5x sharper than 340x481) in compact RGB_565 (2 B/px).
+ *  - Multi-core LIFO priority worker pool: visible cards jump ahead of scrolled-past cards, and
+ *    off-screen cards cancel in 0 ms via [isStillNeeded].
+ *  - Zero-allocation streaming stroke decoder ([ShapeCodec.decodeCompactStrokes]) running lock-free
+ *    in parallel across CPU cores with sub-pixel vertex decimation.
+ *  - Non-blocking background disk cache writes: rendered bitmaps appear on screen immediately
+ *    without waiting for PNG compression.
  */
 object NotebookThumbnailCache {
 
-    // Exact ISO A4 ratio (1754:2480 = 1:1.4139) so thumbnails match editor grids 1:1 without cropping
-    private const val THUMB_W = 340
-    private const val THUMB_H = 481
+    // Exact ISO A4 ratio (1754:2480 = 1:1.4139) at razor-sharp 540x764 in compact RGB_565 (~825 KB)
+    private const val THUMB_W = 540
+    private const val THUMB_H = 764
     private const val DEFAULT_PAGE_W = 1754f
     private const val DEFAULT_PAGE_H = 2480f
-    private const val THUMB_RENDER_VERSION = 2
+    private const val THUMB_RENDER_VERSION = 3
+    private const val STROKE_DECIMATE_DIST_SQ = 2.25f // 1.5 px in 540x764 thumbnail space
 
-    private val executor = Executors.newFixedThreadPool(2)
+    private const val PRIORITY_VISIBLE = 1
+    private const val PRIORITY_PREFETCH = 0
+
+    private val seqCounter = AtomicLong(0L)
+
+    private class PriorityRenderTask(
+        val priority: Int,
+        val seq: Long,
+        private val action: () -> Unit,
+    ) : Runnable, Comparable<PriorityRenderTask> {
+        override fun run() = action()
+        override fun compareTo(other: PriorityRenderTask): Int {
+            // Higher priority first; within same priority, newest request first (LIFO) so fast scrolling stays instant!
+            if (priority != other.priority) return other.priority.compareTo(priority)
+            return other.seq.compareTo(seq)
+        }
+    }
+
+    private val workerCount = Runtime.getRuntime().availableProcessors().coerceIn(3, 4)
+    private val renderExecutor = ThreadPoolExecutor(
+        workerCount,
+        workerCount,
+        30L,
+        TimeUnit.SECONDS,
+        PriorityBlockingQueue(),
+    ).apply {
+        allowCoreThreadTimeOut(true)
+    }
+
+    private val diskWriterExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    // Up to 20 MB of crisp 340x481 A4 thumbnails in RAM
-    private val memoryCache = object : LruCache<String, Bitmap>(20 * 1024) {
+    // Deduplicates concurrent render requests for the exact same thumbnail key
+    private data class PendingListener(
+        val isStillNeeded: () -> Boolean,
+        val onReady: ((String, Bitmap?) -> Unit)?,
+    )
+    private val inFlightListeners = ConcurrentHashMap<String, MutableList<PendingListener>>()
+
+    // Up to 28 MB of crisp 540x764 RGB_565 thumbnails in RAM (~34 full-resolution previews)
+    private val memoryCache = object : LruCache<String, Bitmap>(28 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int {
             return (value.allocationByteCount / 1024).coerceAtLeast(1)
         }
@@ -68,7 +119,7 @@ object NotebookThumbnailCache {
     fun invalidateAll(context: Context) {
         memoryCache.evictAll()
         val appContext = context.applicationContext
-        executor.execute {
+        diskWriterExecutor.execute {
             val dir = File(appContext.cacheDir, "thumbs")
             dir.listFiles()?.forEach { it.delete() }
         }
@@ -76,18 +127,20 @@ object NotebookThumbnailCache {
 
     fun invalidateNotebook(context: Context, notebookId: String) {
         val snap = memoryCache.snapshot()
-        val oldPrefix = "nb_${notebookId}_"
+        val oldPrefix1 = "nb_${notebookId}_"
+        val oldPrefix2 = "nb2_${notebookId}_"
         val curPrefix = "nb${THUMB_RENDER_VERSION}_${notebookId}_"
         for (k in snap.keys) {
-            if (k.startsWith(curPrefix) || k.startsWith(oldPrefix)) {
+            if (k.startsWith(curPrefix) || k.startsWith(oldPrefix2) || k.startsWith(oldPrefix1)) {
                 memoryCache.remove(k)
             }
         }
         val appContext = context.applicationContext
-        executor.execute {
+        diskWriterExecutor.execute {
             val dir = File(appContext.cacheDir, "thumbs")
             dir.listFiles()?.forEach { f ->
-                if (f.name.startsWith(curPrefix) || f.name.startsWith(oldPrefix)) {
+                val n = f.name
+                if (n.startsWith(curPrefix) || n.startsWith(oldPrefix2) || n.startsWith(oldPrefix1)) {
                     f.delete()
                 }
             }
@@ -98,6 +151,7 @@ object NotebookThumbnailCache {
         context: Context,
         repository: NoteRepository,
         notebook: NotebookRecord,
+        isStillNeeded: () -> Boolean = { true },
         onReady: (cacheKey: String, bitmap: Bitmap?) -> Unit,
     ) {
         val key = buildNotebookKey(notebook)
@@ -107,9 +161,13 @@ object NotebookThumbnailCache {
         }
 
         val appContext = context.applicationContext
-        executor.execute {
-            val bmp = loadOrRenderNotebookCover(appContext, repository, notebook, key)
-            mainHandler.post { onReady(key, bmp) }
+        enqueueRender(
+            key = key,
+            priority = PRIORITY_VISIBLE,
+            isStillNeeded = isStillNeeded,
+            onReady = onReady,
+        ) {
+            loadOrRenderNotebookCover(appContext, repository, notebook, key)
         }
     }
 
@@ -118,6 +176,7 @@ object NotebookThumbnailCache {
         repository: NoteRepository,
         pdfPath: String?,
         page: PageRecord,
+        isStillNeeded: () -> Boolean = { true },
         onReady: (cacheKey: String, bitmap: Bitmap?) -> Unit,
     ) {
         val key = buildPageKey(page)
@@ -127,10 +186,90 @@ object NotebookThumbnailCache {
         }
 
         val appContext = context.applicationContext
-        executor.execute {
-            val bmp = loadOrRenderPageThumbnail(appContext, repository, pdfPath, page, key)
-            mainHandler.post { onReady(key, bmp) }
+        enqueueRender(
+            key = key,
+            priority = PRIORITY_VISIBLE,
+            isStillNeeded = isStillNeeded,
+            onReady = onReady,
+        ) {
+            loadOrRenderPageThumbnail(appContext, repository, pdfPath, page, key)
         }
+    }
+
+    /**
+     * Low-priority background look-ahead warmer so upcoming rows in Page Overview appear instantaneously.
+     */
+    fun prefetchPageThumbnail(
+        context: Context,
+        repository: NoteRepository,
+        pdfPath: String?,
+        page: PageRecord,
+    ) {
+        val key = buildPageKey(page)
+        if (getCached(key) != null || inFlightListeners.containsKey(key)) return
+        val appContext = context.applicationContext
+        enqueueRender(
+            key = key,
+            priority = PRIORITY_PREFETCH,
+            isStillNeeded = { getCached(key) == null },
+            onReady = null,
+        ) {
+            loadOrRenderPageThumbnail(appContext, repository, pdfPath, page, key)
+        }
+    }
+
+    private fun enqueueRender(
+        key: String,
+        priority: Int,
+        isStillNeeded: () -> Boolean,
+        onReady: ((String, Bitmap?) -> Unit)?,
+        producer: () -> Bitmap?,
+    ) {
+        var shouldSubmit = false
+        inFlightListeners.compute(key) { _, existing ->
+            val listener = PendingListener(isStillNeeded, onReady)
+            if (existing == null) {
+                shouldSubmit = true
+                mutableListOf(listener)
+            } else {
+                // If upgrading a queued prefetch to visible priority, submit a high-priority runner too
+                if (priority == PRIORITY_VISIBLE && existing.none { it.onReady != null }) {
+                    shouldSubmit = true
+                }
+                existing += listener
+                existing
+            }
+        }
+        if (!shouldSubmit) return
+
+        renderExecutor.execute(
+            PriorityRenderTask(priority, seqCounter.incrementAndGet()) {
+                var result: Bitmap? = null
+                try {
+                    val alreadyCached = getCached(key)
+                    if (alreadyCached != null) {
+                        result = alreadyCached
+                    } else {
+                        val stillNeeded = inFlightListeners[key]?.any { it.isStillNeeded() } ?: isStillNeeded()
+                        if (stillNeeded) {
+                            result = producer()
+                        }
+                    }
+                } catch (t: Throwable) {
+                    t.printStackTrace()
+                } finally {
+                    val listeners = inFlightListeners.remove(key)
+                    val bmp = result ?: getCached(key)
+                    if (!listeners.isNullOrEmpty() && bmp != null) {
+                        mainHandler.post {
+                            for (l in listeners) {
+                                l.onReady?.invoke(key, bmp)
+                            }
+                        }
+                    }
+                }
+            },
+        )
     }
 
     private fun loadOrRenderNotebookCover(
@@ -139,13 +278,11 @@ object NotebookThumbnailCache {
         notebook: NotebookRecord,
         key: String,
     ): Bitmap? {
-        val dir = File(context.cacheDir, "thumbs").apply { mkdirs() }
+        val dir = File(context.cacheDir, "thumbs")
         val diskFile = File(dir, "$key.png")
-        if (diskFile.exists()) {
-            BitmapFactory.decodeFile(diskFile.absolutePath)?.let { decoded ->
-                memoryCache.put(key, decoded)
-                return decoded
-            }
+        decodeCachedDiskThumbnail(diskFile)?.let { decoded ->
+            memoryCache.put(key, decoded)
+            return decoded
         }
 
         return try {
@@ -156,7 +293,7 @@ object NotebookThumbnailCache {
                 renderTemplateOnlyBitmap(notebook.defaultTemplate)
             }
             memoryCache.put(key, bmp)
-            saveDiskAndCleanup(dir, "nb${THUMB_RENDER_VERSION}_${notebook.id}_", diskFile, bmp)
+            saveDiskAsync(dir, diskFile, bmp)
             bmp
         } catch (t: Throwable) {
             t.printStackTrace()
@@ -171,19 +308,17 @@ object NotebookThumbnailCache {
         page: PageRecord,
         key: String,
     ): Bitmap? {
-        val dir = File(context.cacheDir, "thumbs").apply { mkdirs() }
+        val dir = File(context.cacheDir, "thumbs")
         val diskFile = File(dir, "$key.png")
-        if (diskFile.exists()) {
-            BitmapFactory.decodeFile(diskFile.absolutePath)?.let { decoded ->
-                memoryCache.put(key, decoded)
-                return decoded
-            }
+        decodeCachedDiskThumbnail(diskFile)?.let { decoded ->
+            memoryCache.put(key, decoded)
+            return decoded
         }
 
         return try {
             val bmp = renderPageThumbnailBitmap(repository, pdfPath, page)
             memoryCache.put(key, bmp)
-            saveDiskAndCleanup(dir, "pg${THUMB_RENDER_VERSION}_${page.id}_", diskFile, bmp)
+            saveDiskAsync(dir, diskFile, bmp)
             bmp
         } catch (t: Throwable) {
             t.printStackTrace()
@@ -191,23 +326,39 @@ object NotebookThumbnailCache {
         }
     }
 
-    private fun saveDiskAndCleanup(dir: File, prefix: String, destFile: File, bitmap: Bitmap) {
-        try {
-            dir.listFiles()?.forEach { f ->
-                if (f.name.startsWith(prefix) && f.name != destFile.name) {
-                    f.delete()
+    private fun decodeCachedDiskThumbnail(diskFile: File): Bitmap? {
+        if (!diskFile.exists()) return null
+        return runCatching {
+            val opts = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            BitmapFactory.decodeFile(diskFile.absolutePath, opts)
+        }.getOrNull()
+    }
+
+    /**
+     * Persists the crisp lossless thumbnail asynchronously so the UI never waits on PNG encoding.
+     */
+    private fun saveDiskAsync(dir: File, destFile: File, bitmap: Bitmap) {
+        diskWriterExecutor.execute {
+            try {
+                if (bitmap.isRecycled) return@execute
+                if (!dir.exists()) dir.mkdirs()
+                val tmp = File(dir, "${destFile.name}.tmp")
+                FileOutputStream(tmp).use { fos ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
                 }
+                if (!tmp.renameTo(destFile)) {
+                    tmp.delete()
+                }
+            } catch (_: Throwable) {
+                // Disk cache write failure is non-fatal
             }
-            FileOutputStream(destFile).use { fos ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 95, fos)
-            }
-        } catch (_: Throwable) {
-            // Disk cache failure is non-fatal
         }
     }
 
     private fun renderTemplateOnlyBitmap(template: PageTemplate): Bitmap {
-        val bmp = Bitmap.createBitmap(THUMB_W, THUMB_H, Bitmap.Config.ARGB_8888)
+        val bmp = Bitmap.createBitmap(THUMB_W, THUMB_H, Bitmap.Config.RGB_565)
         val canvas = Canvas(bmp)
         TemplateRenderer.drawScaledThumbnailTemplate(
             canvas,
@@ -225,7 +376,7 @@ object NotebookThumbnailCache {
         pdfPath: String?,
         page: PageRecord,
     ): Bitmap {
-        val bmp = Bitmap.createBitmap(THUMB_W, THUMB_H, Bitmap.Config.ARGB_8888)
+        val bmp = Bitmap.createBitmap(THUMB_W, THUMB_H, Bitmap.Config.RGB_565)
         val canvas = Canvas(bmp)
         canvas.drawColor(Color.WHITE)
 
@@ -274,59 +425,62 @@ object NotebookThumbnailCache {
             }
         }
 
-        // 2. Draw crisp monochrome/colored ink shapes scaled to thumbnail space
-        val shapes = repository.loadPageShapes(page.id)
-        if (shapes.isNotEmpty()) {
-            val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeJoin = Paint.Join.ROUND
-            }
-            val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.FILL
-            }
-            val path = Path()
-            for (shape in com.inkcraft.onyx.model.ShapeLayerOrder.orderedForRender(shapes)) {
-                val pts = shape.touchPointList?.points ?: continue
-                if (pts.isEmpty()) continue
+        // 2. Zero-allocation lock-free stroke streaming + sub-pixel decimation
+        val rawBlob = repository.loadRawShapesBlob(page.id)
+        if (rawBlob.size >= 4) {
+            val strokes = ShapeCodec.decodeCompactStrokes(rawBlob, sx, sy, STROKE_DECIMATE_DIST_SQ)
+            if (strokes.isNotEmpty()) {
+                val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeJoin = Paint.Join.ROUND
+                }
+                val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.FILL
+                }
+                val path = Path()
 
-                val isMarker = shape.shapeType == ShapeFactory.SHAPE_MARKER_SCRIBBLE
-                val rawWidthPx = (shape.strokeWidth * 11.8f) * sx
-                val strokeW = if (isMarker) {
-                    max(4.5f, rawWidthPx)
-                } else {
-                    max(1.35f, rawWidthPx.coerceAtMost(7f))
+                fun drawStrokeList(markersOnly: Boolean) {
+                    for (stroke in strokes) {
+                        val isMarker = stroke.shapeType == ShapeFactory.SHAPE_MARKER_SCRIBBLE
+                        if (isMarker != markersOnly) continue
+                        val count = stroke.pointCount
+                        if (count <= 0) continue
+                        val xy = stroke.xy
+
+                        val rawWidthPx = (stroke.strokeWidth * 11.8f) * sx
+                        val strokeW = if (isMarker) {
+                            max(6.5f, rawWidthPx)
+                        } else {
+                            max(1.45f, rawWidthPx.coerceAtMost(10f))
+                        }
+
+                        strokePaint.color = StrokeColor.toEinkDisplayColor(stroke.strokeColor, isMarker)
+                        strokePaint.alpha = if (isMarker) 140 else 255
+                        strokePaint.strokeWidth = strokeW
+                        strokePaint.strokeCap = if (isMarker) Paint.Cap.SQUARE else Paint.Cap.ROUND
+
+                        if (count == 1) {
+                            dotPaint.color = strokePaint.color
+                            dotPaint.alpha = strokePaint.alpha
+                            canvas.drawCircle(xy[0], xy[1], strokeW * 0.6f, dotPaint)
+                            continue
+                        }
+
+                        path.rewind()
+                        path.moveTo(xy[0], xy[1])
+                        var i = 1
+                        while (i < count) {
+                            val idx = i * 2
+                            path.lineTo(xy[idx], xy[idx + 1])
+                            i++
+                        }
+                        canvas.drawPath(path, strokePaint)
+                    }
                 }
 
-                strokePaint.color = StrokeColor.toEinkDisplayColor(shape.strokeColor, isMarker)
-                strokePaint.alpha = if (isMarker) 140 else 255
-                strokePaint.strokeWidth = strokeW
-                strokePaint.strokeCap = if (isMarker) Paint.Cap.SQUARE else Paint.Cap.ROUND
-
-                if (pts.size == 1) {
-                    dotPaint.color = strokePaint.color
-                    dotPaint.alpha = strokePaint.alpha
-                    canvas.drawCircle(pts[0].x * sx, pts[0].y * sy, strokeW * 0.6f, dotPaint)
-                    continue
-                }
-
-                path.reset()
-                var prevX = pts[0].x * sx
-                var prevY = pts[0].y * sy
-                path.moveTo(prevX, prevY)
-                // Subsample densely sampled strokes for super fast thumbnail rendering
-                val step = if (pts.size > 120) 2 else 1
-                var i = step
-                while (i < pts.size) {
-                    val cx = pts[i].x * sx
-                    val cy = pts[i].y * sy
-                    path.quadTo(prevX, prevY, (prevX + cx) * 0.5f, (prevY + cy) * 0.5f)
-                    prevX = cx
-                    prevY = cy
-                    i += step
-                }
-                val last = pts.last()
-                path.lineTo(last.x * sx, last.y * sy)
-                canvas.drawPath(path, strokePaint)
+                // Pass 1: Highlighters behind regular ink; Pass 2: Crisp ink on top
+                drawStrokeList(markersOnly = true)
+                drawStrokeList(markersOnly = false)
             }
         }
 
@@ -343,7 +497,10 @@ object NotebookThumbnailCache {
             ) {
                 sample *= 2
             }
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
             BitmapFactory.decodeFile(file.absolutePath, opts)
         } catch (_: Throwable) {
             null
@@ -351,7 +508,7 @@ object NotebookThumbnailCache {
     }
 
     /**
-     * Draws a crisp miniature monochrome paper template suitable for thumbnails and template picker cards.
+     * Draws a crisp miniature monochrome paper template suitable for small template picker icon cards.
      */
     fun drawMiniTemplate(canvas: Canvas, width: Int, height: Int, template: PageTemplate?) {
         if (width <= 0 || height <= 0) return

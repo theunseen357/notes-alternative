@@ -513,7 +513,7 @@ class PageOverviewActivity : AppCompatActivity() {
             val horizontalPadPx = (28 * dm.density).toInt()
             val cardMarginsPx = (14 * dm.density).toInt() * spanCount
             val cardW = ((dm.widthPixels - horizontalPadPx - cardMarginsPx) / spanCount).coerceAtLeast(100)
-            val thumbH = (cardW * 1.414f).toInt().coerceIn((130 * dm.density).toInt(), (430 * dm.density).toInt())
+            val thumbH = (cardW * 1.414f).toInt().coerceIn((130 * dm.density).toInt(), (480 * dm.density).toInt())
             val lp = b.overviewThumbFrame.layoutParams
             if (lp.height != thumbH) {
                 lp.height = thumbH
@@ -564,10 +564,25 @@ class PageOverviewActivity : AppCompatActivity() {
                     repository = repository,
                     pdfPath = nb.pdfPath,
                     page = page,
+                    isStillNeeded = { b.overviewThumbImage.tag == cacheKey },
                 ) { loadedKey, bmp ->
                     if (b.overviewThumbImage.tag == loadedKey && bmp != null && !bmp.isRecycled) {
                         b.overviewThumbImage.setImageBitmap(bmp)
                     }
+                }
+            }
+
+            // Quietly pre-warm the next row in background so scrolling down feels instantaneous
+            val prefetchStart = position + spanCount
+            val prefetchEnd = (prefetchStart + spanCount - 1).coerceAtMost(pages.lastIndex)
+            if (prefetchStart <= prefetchEnd) {
+                for (pfIdx in prefetchStart..prefetchEnd) {
+                    NotebookThumbnailCache.prefetchPageThumbnail(
+                        context = this@PageOverviewActivity,
+                        repository = repository,
+                        pdfPath = nb.pdfPath,
+                        page = pages[pfIdx],
+                    )
                 }
             }
 

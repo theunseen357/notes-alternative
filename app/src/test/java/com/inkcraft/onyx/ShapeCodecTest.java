@@ -114,4 +114,42 @@ public class ShapeCodecTest {
         assertEquals(100f + 39 * 3.5f, decodedGzip.get(59).getTouchPointList().get(39).x, 0.001f);
         assertEquals(80f + 59 * 28f, decodedGzip.get(59).getTouchPointList().get(39).y, 0.001f);
     }
+
+    @Test
+    public void compactThumbnailDecoderScalesAndDecimatesBothInk3AndInk2Cleanly() {
+        List<Shape> shapes = new ArrayList<>();
+        // Dense 100-point stroke spanning 100px horizontally (1px steps -> ~0.31px in 540px thumbnail)
+        TouchPointList pts = new TouchPointList();
+        for (int i = 0; i < 100; i++) {
+            pts.add(new TouchPoint(100f + i * 1.0f, 200f, 0.6f, 1.2f, 1000L + i * 4L));
+        }
+        shapes.add(ShapeFactory.createShape(ShapeFactory.SHAPE_MARKER_SCRIBBLE)
+                .setShapeType(ShapeFactory.SHAPE_MARKER_SCRIBBLE)
+                .setStrokeColor(0xFFFFEB3B)
+                .setStrokeWidth(6.0f)
+                .setTouchPointList(pts));
+
+        byte[] gz = ShapeCodec.encodeShapes(shapes);
+        byte[] raw = ShapeCodec.encodeShapesRaw(shapes);
+        float sx = 540f / 1754f;
+        float sy = 764f / 2480f;
+
+        List<ShapeCodec.CompactStroke> compactGz = ShapeCodec.decodeCompactStrokes(gz, sx, sy, 2.25f);
+        List<ShapeCodec.CompactStroke> compactRaw = ShapeCodec.decodeCompactStrokes(raw, sx, sy, 2.25f);
+        assertEquals(1, compactGz.size());
+        assertEquals(1, compactRaw.size());
+
+        ShapeCodec.CompactStroke s = compactGz.get(0);
+        assertEquals(ShapeFactory.SHAPE_MARKER_SCRIBBLE, s.shapeType);
+        assertEquals(0xFFFFEB3B, s.strokeColor);
+        assertEquals(6.0f, s.strokeWidth, 0.001f);
+        // Decimation drops redundant sub-pixel points while preserving exact start & end endpoints
+        assertTrue("Expected decimated points < 35, got " + s.pointCount, s.pointCount < 35);
+        assertTrue(s.pointCount >= 10);
+        assertEquals(100f * sx, s.xy[0], 0.01f);
+        assertEquals(200f * sy, s.xy[1], 0.01f);
+        assertEquals(199f * sx, s.xy[(s.pointCount - 1) * 2], 0.01f);
+        assertEquals(200f * sy, s.xy[(s.pointCount - 1) * 2 + 1], 0.01f);
+        assertEquals(s.pointCount, compactRaw.get(0).pointCount);
+    }
 }

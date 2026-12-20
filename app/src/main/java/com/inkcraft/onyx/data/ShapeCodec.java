@@ -30,6 +30,28 @@ public final class ShapeCodec {
     private static final int MAGIC_GZIP = 0x494E4B33; // "INK3" (4-byte magic + GZIP of INK2 payload)
     private static final int FORMAT_VERSION = 1;
     private static final int GZIP_MIN_BYTES = 256;
+    private static final int NON_XY_POINT_BYTES = 24; // pressure(4) + size(4) + tiltX(4) + tiltY(4) + timestamp(8)
+
+    /**
+     * Lightweight decimated stroke representation for ultra-fast thumbnail rendering with
+     * zero Shape / TouchPointList / TouchPoint object allocations.
+     */
+    public static final class CompactStroke {
+        public final int shapeType;
+        public final int strokeColor;
+        public final float strokeWidth;
+        /** Interleaved [x0, y0, x1, y1, ...] already scaled by (scaleX, scaleY). */
+        public final float[] xy;
+        public final int pointCount;
+
+        public CompactStroke(int shapeType, int strokeColor, float strokeWidth, float[] xy, int pointCount) {
+            this.shapeType = shapeType;
+            this.strokeColor = strokeColor;
+            this.strokeWidth = strokeWidth;
+            this.xy = xy;
+            this.pointCount = pointCount;
+        }
+    }
 
     private ShapeCodec() {
     }
@@ -177,6 +199,111 @@ public final class ShapeCodec {
                         .setTouchPointList(pointList);
                 shape.updateShapeRect();
                 result.add(shape);
+            }
+        }
+    }
+
+    /**
+     * Ultra-fast streaming decoder for page thumbnails: reads only (x, y) coordinates directly
+     * from INK3/INK2 blobs, skips the remaining 24 bytes per point, scales into thumbnail space,
+     * and decimates sub-pixel redundant vertices closer than [minDistSq] — eliminating tens of
+     * thousands of TouchPoint/Shape heap allocations per page.
+     */
+    public static List<CompactStroke> decodeCompactStrokes(
+            byte[] bytes,
+            float scaleX,
+            float scaleY,
+            float minDistSq) {
+        List<CompactStroke> result = new ArrayList<>();
+        if (bytes == null || bytes.length < 4) {
+            return result;
+        }
+        int header = ((bytes[0] & 0xFF) << 24)
+                | ((bytes[1] & 0xFF) << 16)
+                | ((bytes[2] & 0xFF) << 8)
+                | (bytes[3] & 0xFF);
+        try {
+            if (header == MAGIC_GZIP) {
+                try (DataInputStream in = new DataInputStream(
+                        new BufferedInputStream(
+                                new GZIPInputStream(new ByteArrayInputStream(bytes, 4, bytes.length - 4)),
+                                16384))) {
+                    decodeCompactFromStream(in, scaleX, scaleY, minDistSq, result);
+                }
+            } else if (header == MAGIC) {
+                try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes))) {
+                    decodeCompactFromStream(in, scaleX, scaleY, minDistSq, result);
+                }
+            }
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+        return result;
+    }
+
+    private static void decodeCompactFromStream(
+            DataInputStream in,
+            float scaleX,
+            float scaleY,
+            float minDistSq,
+            List<CompactStroke> result) throws IOException {
+        int magic = in.readInt();
+        int version = in.readInt();
+        if (magic != MAGIC || version != FORMAT_VERSION) {
+            return;
+        }
+        int shapeCount = in.readInt();
+        if (shapeCount <= 0 || shapeCount > 200_000) {
+            return;
+        }
+        byte[] skipBuf = new byte[NON_XY_POINT_BYTES];
+        float[] scratch = new float[512];
+        for (int i = 0; i < shapeCount; i++) {
+            int shapeType = in.readInt();
+            in.readInt(); // texture unused for flat thumbnail preview
+            int strokeColor = in.readInt();
+            float strokeWidth = in.readFloat();
+            int pointCount = in.readInt();
+            if (pointCount < 0 || pointCount > 500_000) {
+                break;
+            }
+            if (pointCount == 0) {
+                continue;
+            }
+            int kept = 0;
+            float lastX = 0f;
+            float lastY = 0f;
+            int lastIdx = pointCount - 1;
+            for (int j = 0; j < pointCount; j++) {
+                float tx = in.readFloat() * scaleX;
+                float ty = in.readFloat() * scaleY;
+                in.readFully(skipBuf);
+                boolean keep;
+                if (j == 0 || j == lastIdx || minDistSq <= 0f) {
+                    keep = true;
+                } else {
+                    float dx = tx - lastX;
+                    float dy = ty - lastY;
+                    keep = (dx * dx + dy * dy) >= minDistSq;
+                }
+                if (keep) {
+                    int outPos = kept * 2;
+                    if (outPos + 2 > scratch.length) {
+                        float[] grown = new float[scratch.length * 2];
+                        System.arraycopy(scratch, 0, grown, 0, outPos);
+                        scratch = grown;
+                    }
+                    scratch[outPos] = tx;
+                    scratch[outPos + 1] = ty;
+                    kept++;
+                    lastX = tx;
+                    lastY = ty;
+                }
+            }
+            if (kept > 0) {
+                float[] compactXy = new float[kept * 2];
+                System.arraycopy(scratch, 0, compactXy, 0, kept * 2);
+                result.add(new CompactStroke(shapeType, strokeColor, strokeWidth, compactXy, kept));
             }
         }
     }

@@ -69,26 +69,74 @@ class InkCraftV09FeaturesTest {
         assertEquals(300f, diag.endX, 0.001f)
         assertEquals(400f, diag.endY, 0.001f)
 
-        // Box scales proportionally as stylus drags outward from center
+        // Rectangle anchors opposite corner (400, 440) and lets user freely reshape width & height
         val baseBox = AutoShapeRecognizer.InteractiveShapeState(
             kind = AutoShapeRecognizer.RecognizedKind.RECTANGLE,
             anchorX = 500f,
             anchorY = 500f,
             endX = 600f,
-            endY = 500f,
+            endY = 560f,
             rx = 100f,
             ry = 60f,
             baseRx = 100f,
             baseRy = 60f,
+            initialTipDist = 116f,
+            snapOrientation = AutoShapeRecognizer.SnapOrientation.NONE,
+            medianPressure = 0.5f,
+            baseSize = 1f,
+            baseTimestamp = 1000L,
+            fixedCornerX = 400f,
+            fixedCornerY = 440f,
+            grabOffsetX = 0f,
+            grabOffsetY = 0f,
+        )
+        // Drag right only: width doubles (200 -> 400), height stays unchanged (120)
+        val widened = AutoShapeRecognizer.updateInteractiveTip(baseBox, 800f, 560f)
+        assertEquals(AutoShapeRecognizer.RecognizedKind.RECTANGLE, widened.kind)
+        assertFalse(widened.isAspectSnapped)
+        assertEquals(200f, widened.rx, 0.1f)
+        assertEquals(60f, widened.ry, 0.1f)
+        assertEquals(400f, widened.anchorX - widened.rx, 0.1f) // fixed left edge stays pinned!
+        assertEquals(440f, widened.anchorY - widened.ry, 0.1f) // fixed top edge stays pinned!
+
+        // Drag down to turn wide rectangle into tall narrow rectangle (width=100, height=300)
+        val tall = AutoShapeRecognizer.updateInteractiveTip(baseBox, 500f, 740f)
+        assertEquals(AutoShapeRecognizer.RecognizedKind.RECTANGLE, tall.kind)
+        assertEquals(50f, tall.rx, 0.1f)
+        assertEquals(150f, tall.ry, 0.1f)
+
+        // Drag near 1:1 ratio (200x204 -> 2% diff <= 4.5%) softly snaps to perfect Square
+        val squared = AutoShapeRecognizer.updateInteractiveTip(baseBox, 600f, 644f)
+        assertEquals(AutoShapeRecognizer.RecognizedKind.SQUARE, squared.kind)
+        assertTrue(squared.isAspectSnapped)
+        assertEquals(squared.rx, squared.ry, 0.01f)
+
+        // Drag across the opposite corner flips cleanly to the left/top without collapsing
+        val flipped = AutoShapeRecognizer.updateInteractiveTip(baseBox, 200f, 340f)
+        assertEquals(100f, flipped.rx, 0.1f)
+        assertEquals(50f, flipped.ry, 0.1f)
+        assertEquals(400f, flipped.anchorX + flipped.rx, 0.1f)
+
+        // Circle keeps uniform radius scaling around center
+        val baseCircle = AutoShapeRecognizer.InteractiveShapeState(
+            kind = AutoShapeRecognizer.RecognizedKind.CIRCLE,
+            anchorX = 500f,
+            anchorY = 500f,
+            endX = 600f,
+            endY = 500f,
+            rx = 100f,
+            ry = 100f,
+            baseRx = 100f,
+            baseRy = 100f,
             initialTipDist = 100f,
             snapOrientation = AutoShapeRecognizer.SnapOrientation.NONE,
             medianPressure = 0.5f,
             baseSize = 1f,
             baseTimestamp = 1000L,
         )
-        val grown = AutoShapeRecognizer.updateInteractiveTip(baseBox, 700f, 500f)
-        assertEquals(200f, grown.rx, 0.1f)
-        assertEquals(120f, grown.ry, 0.1f)
+        val biggerCircle = AutoShapeRecognizer.updateInteractiveTip(baseCircle, 700f, 500f)
+        assertEquals(200f, biggerCircle.rx, 0.1f)
+        assertEquals(200f, biggerCircle.ry, 0.1f)
     }
 
     @Test

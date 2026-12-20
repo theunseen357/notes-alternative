@@ -52,6 +52,11 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
         strokeWidth = 2.2f
     }
 
+    private val anchorDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        style = Paint.Style.FILL
+    }
+
     private val ovalRect = RectF()
 
     val isActive: Boolean
@@ -77,7 +82,8 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
     fun updateLiveTip(pageX: Float, pageY: Float) {
         val current = activeState ?: return
         val next = AutoShapeRecognizer.updateInteractiveTip(current, pageX, pageY)
-        val snapChanged = next.snapOrientation != current.snapOrientation
+        val snapChanged = next.snapOrientation != current.snapOrientation ||
+            next.isAspectSnapped != current.isAspectSnapped
         activeState = next
         val now = SystemClock.uptimeMillis()
         if (snapChanged || now - lastInvalidateUptimeMs >= UPDATE_INTERVAL_MS) {
@@ -126,6 +132,13 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
                 val r = toScreenX(s.anchorX + s.rx)
                 val b = toScreenY(s.anchorY + s.ry)
                 canvas.drawRect(l, t, r, b, shapePaint)
+                if (s.fixedCornerX.isFinite() && s.fixedCornerY.isFinite()) {
+                    canvas.drawCircle(toScreenX(s.fixedCornerX), toScreenY(s.fixedCornerY), 5.5f, anchorDotPaint)
+                }
+                if (s.isAspectSnapped && (r - l) >= 36f) {
+                    // Subtle crisp dashed diagonal indicates 1:1 perfect square lock
+                    canvas.drawLine(l, t, r, b, guideDashPaint)
+                }
             }
 
             AutoShapeRecognizer.RecognizedKind.CIRCLE,
@@ -138,6 +151,12 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
                     toScreenY(s.anchorY + s.ry),
                 )
                 canvas.drawOval(ovalRect, shapePaint)
+                if (s.kind == AutoShapeRecognizer.RecognizedKind.ELLIPSE && s.isAspectSnapped && ovalRect.width() >= 36f) {
+                    val cx = ovalRect.centerX()
+                    val cy = ovalRect.centerY()
+                    canvas.drawLine(cx - 10f, cy, cx + 10f, cy, endTickPaint)
+                    canvas.drawLine(cx, cy - 10f, cx, cy + 10f, endTickPaint)
+                }
             }
         }
     }
