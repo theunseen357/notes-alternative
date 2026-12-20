@@ -66,11 +66,16 @@
 
     <!-- Bounded Scrollable Body (never clipped at Large or Extra Large UI scale!) -->
     <ScrollView
+        android:id="@+id/editor_settings_scroll"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_weight="1"
         android:fadeScrollbars="false"
         android:overScrollMode="never"
+        android:scrollbarSize="6dp"
+        android:scrollbarStyle="insideOverlay"
+        android:scrollbarThumbVertical="@drawable/scrollbar_eink_thumb"
+        android:scrollbarTrackVertical="@drawable/scrollbar_eink_track"
         android:scrollbars="vertical">
 
         <LinearLayout
@@ -191,6 +196,83 @@
                 android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>
+
+        <!-- Section 1.7: Highlighter E-Ink Darkness -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:letterSpacing="0.06"
+            android:text="HIGHLIGHTER E-INK DARKNESS"
+            android:textColor="@color/eink_muted"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/seg_hl_light"
+                android:layout_width="0dp"
+                android:layout_height="36dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_seg_normal"
+                android:gravity="center"
+                android:text="Light"
+                android:textColor="@color/black"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/seg_hl_medium"
+                android:layout_width="0dp"
+                android:layout_height="36dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_seg_normal"
+                android:gravity="center"
+                android:text="Medium"
+                android:textColor="@color/black"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/seg_hl_dark"
+                android:layout_width="0dp"
+                android:layout_height="36dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_seg_normal"
+                android:gravity="center"
+                android:text="Dark"
+                android:textColor="@color/black"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/seg_hl_extra"
+                android:layout_width="0dp"
+                android:layout_height="36dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_seg_normal"
+                android:gravity="center"
+                android:text="Extra Dark"
+                android:textColor="@color/black"
+                android:textSize="11.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="5dp"
+            android:text="Controls marker visibility on E-Ink • PDF exports always keep full color"
+            android:textColor="@color/eink_muted"
+            android:textSize="11sp" />
 
         <!-- Section 2: Auto-Shape Hold Time -->
         <TextView
@@ -816,4 +898,28 @@
 
         </LinearLayout>
     </ScrollView>
+
+    <!-- Sticky E-Ink Scroll Indicator (auto-hides if all settings fit without scrolling) -->
+    <LinearLayout
+        android:id="@+id/editor_settings_scroll_hint_container"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="#FFD4D4D4" />
+
+        <TextView
+            android:id="@+id/txt_editor_settings_scroll_hint"
+            android:layout_width="match_parent"
+            android:layout_height="34dp"
+            android:gravity="center"
+            android:text="↓  Scroll down for more"
+            android:textColor="@color/black"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+    </LinearLayout>
 </LinearLayout>

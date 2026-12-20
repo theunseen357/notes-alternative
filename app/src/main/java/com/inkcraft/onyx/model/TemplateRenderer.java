@@ -80,6 +80,138 @@ public final class TemplateRenderer {
         drawTemplate(canvas, bounds.width(), bounds.height(), template, null);
     }
 
+    /**
+     * Pure JVM-testable helper returning the exact [GridLayout] used on a page of size
+     * [pageWidth] x [pageHeight] for grid templates (`GRID`, `MEDIUM_GRID`, `SMALL_GRID`),
+     * or `null` for non-grid templates. Shared by both full-page rendering and scaled thumbnails
+     * so Page Overview thumbnails match the live editor grid 1:1.
+     */
+    @Nullable
+    public static GridLayout computeTemplateGridForPage(int pageWidth,
+                                                        int pageHeight,
+                                                        @Nullable PageTemplate template) {
+        if (pageWidth <= 0 || pageHeight <= 0 || template == null) {
+            return null;
+        }
+        switch (template) {
+            case GRID:
+                return computeGridLayout(pageWidth, pageHeight, Math.max(44f, pageWidth / 24f));
+            case MEDIUM_GRID:
+                return computeGridLayout(pageWidth, pageHeight, Math.max(36f, pageWidth / 30f));
+            case SMALL_GRID:
+                return computeGridLayout(pageWidth, pageHeight, Math.max(28f, pageWidth / 38f));
+            default:
+                return null;
+        }
+    }
+
+    /**
+     * Draws an exact 1:1 scaled projection of [template] from real page space
+     * ([pageWidth] x [pageHeight], e.g. 1754x2480 ISO A4) into thumbnail pixel space
+     * ([thumbWidth] x [thumbHeight]), using crisp hairline widths so every grid square, ruled line,
+     * dot, and Cornell divider aligns identically with the handwriting on the real page.
+     */
+    public static void drawScaledThumbnailTemplate(@NonNull Canvas canvas,
+                                                   int thumbWidth,
+                                                   int thumbHeight,
+                                                   int pageWidth,
+                                                   int pageHeight,
+                                                   @Nullable PageTemplate template) {
+        if (thumbWidth <= 0 || thumbHeight <= 0) {
+            return;
+        }
+        int safePageW = pageWidth > 0 ? pageWidth : 1754;
+        int safePageH = pageHeight > 0 ? pageHeight : 2480;
+        float sx = (float) thumbWidth / (float) safePageW;
+        float sy = (float) thumbHeight / (float) safePageH;
+
+        canvas.drawColor(Color.WHITE);
+        PageTemplate effective = template != null ? template : PageTemplate.BLANK;
+
+        Paint linePaint = createLinePaint(0xFFC2C2C2, Math.max(0.75f, thumbWidth / 420f));
+        Paint dividerPaint = createLinePaint(MARGIN_COLOR, Math.max(1.2f, thumbWidth / 240f));
+
+        switch (effective) {
+            case LINED:
+                drawScaledLined(canvas, safePageW, safePageH, Math.max(48f, safePageH / 28f), sx, sy, linePaint);
+                break;
+            case WIDE_LINED:
+                drawScaledLined(canvas, safePageW, safePageH, Math.max(64f, safePageH / 20f), sx, sy, linePaint);
+                break;
+            case GRID:
+            case MEDIUM_GRID:
+            case SMALL_GRID: {
+                GridLayout g = computeTemplateGridForPage(safePageW, safePageH, effective);
+                if (g != null) {
+                    float left = g.left * sx;
+                    float right = g.right * sx;
+                    float top = g.top * sy;
+                    float bottom = g.bottom * sy;
+                    for (int c = 0; c <= g.cols; c++) {
+                        float x = (g.left + c * g.step) * sx;
+                        canvas.drawLine(x, top, x, bottom, linePaint);
+                    }
+                    for (int r = 0; r <= g.rows; r++) {
+                        float y = (g.top + r * g.step) * sy;
+                        canvas.drawLine(left, y, right, y, linePaint);
+                    }
+                }
+                break;
+            }
+            case DOTTED: {
+                float step = Math.max(44f, safePageW / 24f);
+                Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                dotPaint.setColor(DOT_COLOR);
+                dotPaint.setStyle(Paint.Style.FILL);
+                float radius = Math.max(0.8f, step * sx * 0.08f);
+                float marginX = step * 0.7f;
+                float marginY = step * 0.7f;
+                for (float y = marginY; y <= safePageH - marginY; y += step) {
+                    for (float x = marginX; x <= safePageW - marginX; x += step) {
+                        canvas.drawCircle(x * sx, y * sy, radius, dotPaint);
+                    }
+                }
+                break;
+            }
+            case CORNELL: {
+                float headerY = safePageH * 0.10f;
+                float summaryY = safePageH * 0.82f;
+                float cueX = safePageW * 0.28f;
+                float spacing = Math.max(48f, (summaryY - headerY) / 22f);
+                for (float y = headerY + spacing; y < summaryY - spacing * 0.3f; y += spacing) {
+                    canvas.drawLine((cueX + 12f) * sx, y * sy, (safePageW * 0.96f) * sx, y * sy, linePaint);
+                }
+                for (float y = summaryY + spacing; y < safePageH - spacing * 0.4f; y += spacing) {
+                    canvas.drawLine((safePageW * 0.04f) * sx, y * sy, (safePageW * 0.96f) * sx, y * sy, linePaint);
+                }
+                canvas.drawLine((safePageW * 0.04f) * sx, headerY * sy, (safePageW * 0.96f) * sx, headerY * sy, dividerPaint);
+                canvas.drawLine((safePageW * 0.04f) * sx, summaryY * sy, (safePageW * 0.96f) * sx, summaryY * sy, dividerPaint);
+                canvas.drawLine(cueX * sx, headerY * sy, cueX * sx, summaryY * sy, dividerPaint);
+                break;
+            }
+            case BLANK:
+            default:
+                break;
+        }
+    }
+
+    private static void drawScaledLined(Canvas canvas,
+                                        int pageWidth,
+                                        int pageHeight,
+                                        float spacing,
+                                        float sx,
+                                        float sy,
+                                        Paint linePaint) {
+        float topMargin = spacing * 1.8f;
+        float marginX = pageWidth * 0.04f;
+        float left = marginX * sx;
+        float right = (pageWidth - marginX) * sx;
+        for (float y = topMargin; y < pageHeight - spacing * 0.5f; y += spacing) {
+            float ty = y * sy;
+            canvas.drawLine(left, ty, right, ty, linePaint);
+        }
+    }
+
     private static void drawLined(Canvas canvas, int width, int height, float spacing, boolean withMargin) {
         Paint linePaint = createLinePaint(LINE_COLOR, 1.5f);
         float topMargin = spacing * 1.8f;

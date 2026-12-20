@@ -3350,6 +3350,32 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         sheetBinding.segDeghostGc.setOnClickListener { applyDeghostMode(true) }
         syncDeghostSegments()
 
+        // Highlighter E-Ink Darkness Selector (Light / Medium / Dark / Extra Dark)
+        fun syncHighlighterDarknessSegments() {
+            val mode = AppUiPrefs.getHighlighterDarkness(this)
+            EditorialSheetHelper.styleSegment(sheetBinding.segHlLight, mode == AppUiPrefs.HighlighterDarkness.LIGHT)
+            EditorialSheetHelper.styleSegment(sheetBinding.segHlMedium, mode == AppUiPrefs.HighlighterDarkness.MEDIUM)
+            EditorialSheetHelper.styleSegment(sheetBinding.segHlDark, mode == AppUiPrefs.HighlighterDarkness.DARK)
+            EditorialSheetHelper.styleSegment(sheetBinding.segHlExtra, mode == AppUiPrefs.HighlighterDarkness.EXTRA_DARK)
+        }
+
+        fun applyHighlighterDarkness(next: AppUiPrefs.HighlighterDarkness) {
+            if (AppUiPrefs.getHighlighterDarkness(this) == next) return
+            AppUiPrefs.setHighlighterDarkness(this, next)
+            NotebookThumbnailCache.invalidateAll(this)
+            syncHighlighterDarknessSegments()
+            EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+            runOnPenThread { pm ->
+                pm.refreshHighlighterDisplayAndRedraw()
+            }
+        }
+
+        sheetBinding.segHlLight.setOnClickListener { applyHighlighterDarkness(AppUiPrefs.HighlighterDarkness.LIGHT) }
+        sheetBinding.segHlMedium.setOnClickListener { applyHighlighterDarkness(AppUiPrefs.HighlighterDarkness.MEDIUM) }
+        sheetBinding.segHlDark.setOnClickListener { applyHighlighterDarkness(AppUiPrefs.HighlighterDarkness.DARK) }
+        sheetBinding.segHlExtra.setOnClickListener { applyHighlighterDarkness(AppUiPrefs.HighlighterDarkness.EXTRA_DARK) }
+        syncHighlighterDarknessSegments()
+
         fun syncAutoShapeSegments() {
             val enabled = penBundle.isEnableAutoShape
             val ms = penBundle.autoShapeHoldMs
@@ -3615,6 +3641,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             dialog.dismiss()
         }
 
+        EditorialSheetHelper.attachEinkScrollIndicator(
+            scrollView = sheetBinding.editorSettingsScroll,
+            indicatorContainer = sheetBinding.editorSettingsScrollHintContainer,
+            indicatorLabel = sheetBinding.txtEditorSettingsScrollHint,
+            rootToInvalidate = sheetBinding.root,
+        )
+
         showCustomDialogPausingRawDrawing(dialog)
     }
 
@@ -3690,6 +3723,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         }
 
         syncSheetState()
+        EditorialSheetHelper.attachEinkScrollIndicator(
+            scrollView = sheetBinding.storageSettingsScroll,
+            indicatorContainer = sheetBinding.storageSettingsScrollHintContainer,
+            indicatorLabel = sheetBinding.txtStorageSettingsScrollHint,
+            rootToInvalidate = sheetBinding.root,
+        )
+
         showCustomDialogPausingRawDrawing(dialog)
     }
 

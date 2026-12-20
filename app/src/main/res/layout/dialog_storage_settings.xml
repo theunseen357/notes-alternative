@@ -59,11 +59,16 @@
 
     <!-- Bounded Scrollable Body -->
     <ScrollView
+        android:id="@+id/storage_settings_scroll"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_weight="1"
         android:fadeScrollbars="false"
         android:overScrollMode="never"
+        android:scrollbarSize="6dp"
+        android:scrollbarStyle="insideOverlay"
+        android:scrollbarThumbVertical="@drawable/scrollbar_eink_thumb"
+        android:scrollbarTrackVertical="@drawable/scrollbar_eink_track"
         android:scrollbars="vertical">
 
         <LinearLayout
@@ -512,4 +517,28 @@
 
         </LinearLayout>
     </ScrollView>
+
+    <!-- Sticky E-Ink Scroll Indicator (auto-hides if all settings fit without scrolling) -->
+    <LinearLayout
+        android:id="@+id/storage_settings_scroll_hint_container"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="#FFD4D4D4" />
+
+        <TextView
+            android:id="@+id/txt_storage_settings_scroll_hint"
+            android:layout_width="match_parent"
+            android:layout_height="34dp"
+            android:gravity="center"
+            android:text="↓  Scroll down for more"
+            android:textColor="@color/black"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+    </LinearLayout>
 </LinearLayout>

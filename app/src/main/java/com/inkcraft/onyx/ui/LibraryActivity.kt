@@ -1841,6 +1841,13 @@ class LibraryActivity : AppCompatActivity() {
             restoreZipBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
         }
 
+        EditorialSheetHelper.attachEinkScrollIndicator(
+            scrollView = sheetBinding.storageSettingsScroll,
+            indicatorContainer = sheetBinding.storageSettingsScrollHintContainer,
+            indicatorLabel = sheetBinding.txtStorageSettingsScrollHint,
+            rootToInvalidate = sheetBinding.root,
+        )
+
         syncSheetState()
         dialog.show()
     }

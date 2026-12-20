@@ -2,6 +2,7 @@ package com.inkcraft.onyx;
 
 import com.inkcraft.onyx.model.PageHistory;
 import com.inkcraft.onyx.model.PageTemplate;
+import com.inkcraft.onyx.model.TemplateRenderer;
 
 import org.junit.Test;
 
@@ -11,6 +12,7 @@ import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -82,5 +84,24 @@ public class PageHistoryAndTemplateTest {
         assertEquals(PageTemplate.DOTTED, PageTemplate.fromId("dotted"));
         assertEquals(PageTemplate.BLANK, PageTemplate.fromId("unknown_id"));
         assertEquals(PageTemplate.BLANK, PageTemplate.fromId(null));
+    }
+
+    @Test
+    public void templateGridGeometryMatchesExactIsoA4ForFullPageAndThumbnails() {
+        int a4W = 1754;
+        int a4H = 2480;
+        TemplateRenderer.GridLayout gLarge = TemplateRenderer.computeTemplateGridForPage(a4W, a4H, PageTemplate.GRID);
+        TemplateRenderer.GridLayout gMed = TemplateRenderer.computeTemplateGridForPage(a4W, a4H, PageTemplate.MEDIUM_GRID);
+        TemplateRenderer.GridLayout gSmall = TemplateRenderer.computeTemplateGridForPage(a4W, a4H, PageTemplate.SMALL_GRID);
+
+        assertNotNull(gLarge);
+        assertNotNull(gMed);
+        assertNotNull(gSmall);
+        assertTrue(gLarge.cols < gMed.cols && gMed.cols < gSmall.cols);
+        assertTrue(gLarge.rows < gMed.rows && gMed.rows < gSmall.rows);
+        assertEquals(gMed.left, a4W - gMed.right, 0.01f);
+        assertEquals(gMed.top, a4H - gMed.bottom, 0.01f);
+        assertNull(TemplateRenderer.computeTemplateGridForPage(a4W, a4H, PageTemplate.BLANK));
+        assertNull(TemplateRenderer.computeTemplateGridForPage(a4W, a4H, PageTemplate.LINED));
     }
 }

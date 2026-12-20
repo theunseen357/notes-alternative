@@ -4,8 +4,10 @@ import android.app.Application;
 import android.content.Context;
 import android.os.Build;
 
+import com.inkcraft.onyx.data.AppUiPrefs;
 import com.inkcraft.onyx.data.NotebookThumbnailCache;
 import com.inkcraft.onyx.data.PdfPageRenderer;
+import com.inkcraft.onyx.pen.data.StrokeColor;
 import com.inkcraft.onyx.ui.FullscreenHelper;
 import com.onyx.android.sdk.rx.RxBaseAction;
 import com.onyx.android.sdk.utils.ResManager;
@@ -31,6 +33,7 @@ public class InkCraftApplication extends Application {
         checkHiddenApiBypass();
         ResManager.init(this);
         RxBaseAction.init(this);
+        StrokeColor.setHighlighterDarknessLevel(AppUiPrefs.INSTANCE.getHighlighterDarknessLevel(this));
         FullscreenHelper.registerAppLifecycleGuard(this);
     }
 

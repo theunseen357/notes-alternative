@@ -149,7 +149,7 @@ public class PenSettingPopup extends BasePopup {
         ColorSettingAdapter adapter = new ColorSettingAdapter(
                 Arrays.asList(StrokeColor.values()),
                 current);
-        binding.colorList.setLayoutManager(new GridLayoutManager(context, 8));
+        binding.colorList.setLayoutManager(new GridLayoutManager(context, 6));
         binding.colorList.setAdapter(adapter);
     }
 

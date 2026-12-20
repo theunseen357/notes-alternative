@@ -2,6 +2,7 @@ package com.inkcraft.onyx.ui
 
 import android.app.Activity
 import android.graphics.Typeface
+import android.os.Build
 import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
@@ -114,8 +115,7 @@ object EditorialSheetHelper {
         // Scrollable action list
         val scroll = ScrollView(activity).apply {
             overScrollMode = View.OVER_SCROLL_NEVER
-            isVerticalScrollBarEnabled = true
-            isScrollbarFadingEnabled = false
+            applyEinkScrollbarStyle(this)
         }
         val listCol = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -281,6 +281,7 @@ object EditorialSheetHelper {
 
         val scroll = ScrollView(activity).apply {
             overScrollMode = View.OVER_SCROLL_NEVER
+            applyEinkScrollbarStyle(this)
         }
         val listCol = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -1141,6 +1142,95 @@ object EditorialSheetHelper {
             cancelBtn = btnCancel,
             cancelledFlag = cancelledFlag,
         )
+    }
+
+    /**
+     * Configures a high-contrast, always-visible monochrome E-Ink vertical scrollbar
+     * (pitch-black thumb on a crisp light-gray track) so scrollable sheets are unmistakable on E-Ink.
+     */
+    fun applyEinkScrollbarStyle(scrollView: ScrollView) {
+        val ctx = scrollView.context
+        val dp = ctx.resources.displayMetrics.density
+        scrollView.isVerticalScrollBarEnabled = true
+        scrollView.isScrollbarFadingEnabled = false
+        scrollView.scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
+        scrollView.scrollBarSize = (6 * dp).toInt().coerceAtLeast(4)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContextCompat.getDrawable(ctx, R.drawable.scrollbar_eink_thumb)?.let {
+                scrollView.verticalScrollbarThumbDrawable = it
+            }
+            ContextCompat.getDrawable(ctx, R.drawable.scrollbar_eink_track)?.let {
+                scrollView.verticalScrollbarTrackDrawable = it
+            }
+        }
+    }
+
+    /**
+     * Attaches a dynamic, tappable E-Ink scroll indicator bar beneath [scrollView] (plus crisp
+     * always-visible pitch-black scrollbar). Hides automatically if all content fits without
+     * scrolling; shows scroll progress & direction otherwise, and jumps smoothly on tap.
+     */
+    fun attachEinkScrollIndicator(
+        scrollView: ScrollView,
+        indicatorContainer: View,
+        indicatorLabel: TextView,
+        rootToInvalidate: View? = null,
+    ) {
+        applyEinkScrollbarStyle(scrollView)
+
+        fun updateIndicator(invalidateEink: Boolean) {
+            val child = scrollView.getChildAt(0)
+            if (child == null || scrollView.height <= 0) {
+                indicatorContainer.visibility = View.GONE
+                return
+            }
+            val scrollRange = (child.height - scrollView.height).coerceAtLeast(0)
+            val canDown = scrollView.canScrollVertically(1)
+            val canUp = scrollView.canScrollVertically(-1)
+            if (scrollRange <= 4 && !canDown && !canUp) {
+                if (indicatorContainer.visibility != View.GONE) {
+                    indicatorContainer.visibility = View.GONE
+                }
+                return
+            }
+            indicatorContainer.visibility = View.VISIBLE
+            val pct = if (scrollRange > 0) {
+                ((scrollView.scrollY * 100f) / scrollRange).toInt().coerceIn(0, 100)
+            } else {
+                0
+            }
+            val nextText = when {
+                canDown && !canUp -> "\u2193  Scroll down for more"
+                canDown && canUp -> "\u2193  More below  \u2022  $pct%"
+                else -> "\u2191  Back to top  \u2022  100%"
+            }
+            if (indicatorLabel.text?.toString() != nextText) {
+                indicatorLabel.text = nextText
+                if (invalidateEink) {
+                    invalidateSheetOnEink(indicatorContainer)
+                }
+            }
+        }
+
+        indicatorContainer.setOnClickListener {
+            val canDown = scrollView.canScrollVertically(1)
+            if (canDown) {
+                val jump = (scrollView.height * 0.72f).toInt().coerceAtLeast(120)
+                scrollView.scrollBy(0, jump)
+            } else {
+                scrollView.scrollTo(0, 0)
+            }
+            updateIndicator(invalidateEink = false)
+            invalidateSheetOnEink(rootToInvalidate ?: scrollView)
+        }
+
+        scrollView.setOnScrollChangeListener { _, _, _, _, _ ->
+            updateIndicator(invalidateEink = true)
+        }
+        scrollView.viewTreeObserver.addOnGlobalLayoutListener {
+            updateIndicator(invalidateEink = false)
+        }
+        scrollView.post { updateIndicator(invalidateEink = false) }
     }
 
     fun invalidateSheetOnEink(root: View) {

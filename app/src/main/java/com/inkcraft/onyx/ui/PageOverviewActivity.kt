@@ -508,12 +508,12 @@ class PageOverviewActivity : AppCompatActivity() {
             val page = pages[position]
             val b = holder.binding
 
-            // Maintain clean ~3:4 portrait page ratio for 2, 3, or 4 columns
+            // Maintain exact ISO A4 portrait ratio (1 : 1.414) matching the 1754x2480 editor canvas
             val dm = resources.displayMetrics
             val horizontalPadPx = (28 * dm.density).toInt()
             val cardMarginsPx = (14 * dm.density).toInt() * spanCount
             val cardW = ((dm.widthPixels - horizontalPadPx - cardMarginsPx) / spanCount).coerceAtLeast(100)
-            val thumbH = (cardW * 1.32f).toInt().coerceIn((130 * dm.density).toInt(), (380 * dm.density).toInt())
+            val thumbH = (cardW * 1.414f).toInt().coerceIn((130 * dm.density).toInt(), (430 * dm.density).toInt())
             val lp = b.overviewThumbFrame.layoutParams
             if (lp.height != thumbH) {
                 lp.height = thumbH

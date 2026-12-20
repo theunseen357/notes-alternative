@@ -6,6 +6,7 @@ import com.inkcraft.onyx.model.LibrarySortOrder
 import com.inkcraft.onyx.model.LibraryViewMode
 import com.inkcraft.onyx.model.PageTemplate
 import com.inkcraft.onyx.model.PdfExportQuality
+import com.inkcraft.onyx.pen.data.StrokeColor
 import kotlin.math.roundToInt
 
 /**
@@ -24,6 +25,21 @@ object AppUiPrefs {
     private const val KEY_LIBRARY_SORT = "library_sort_order"
     private const val KEY_LIBRARY_VIEW_MODE = "library_view_mode"
     private const val KEY_PDF_EXPORT_QUALITY = "pdf_export_quality"
+    private const val KEY_HIGHLIGHTER_DARKNESS = "highlighter_eink_darkness"
+
+    enum class HighlighterDarkness(val id: String, val label: String, val level: Int) {
+        LIGHT("light", "Light", StrokeColor.DARKNESS_LIGHT),
+        MEDIUM("medium", "Medium", StrokeColor.DARKNESS_MEDIUM),
+        DARK("dark", "Dark", StrokeColor.DARKNESS_DARK),
+        EXTRA_DARK("extra_dark", "Extra Dark", StrokeColor.DARKNESS_EXTRA_DARK),
+        ;
+
+        companion object {
+            fun fromId(raw: String?): HighlighterDarkness {
+                return values().firstOrNull { it.id == raw } ?: DARK
+            }
+        }
+    }
 
     enum class UiScale(val id: String, val label: String, val factor: Float) {
         COMPACT("compact", "Standard", 1.0f),
@@ -101,6 +117,24 @@ object AppUiPrefs {
             .edit()
             .putString(KEY_PDF_EXPORT_QUALITY, quality.id)
             .apply()
+    }
+
+    fun getHighlighterDarkness(context: Context): HighlighterDarkness {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_HIGHLIGHTER_DARKNESS, HighlighterDarkness.DARK.id)
+        return HighlighterDarkness.fromId(raw)
+    }
+
+    fun getHighlighterDarknessLevel(context: Context): Int {
+        return getHighlighterDarkness(context).level
+    }
+
+    fun setHighlighterDarkness(context: Context, mode: HighlighterDarkness) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_HIGHLIGHTER_DARKNESS, mode.id)
+            .apply()
+        StrokeColor.setHighlighterDarknessLevel(mode.level)
     }
 
     /**

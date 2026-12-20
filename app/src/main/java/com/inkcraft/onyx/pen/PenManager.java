@@ -1539,6 +1539,21 @@ public class PenManager {
     }
 
     @WorkerThread
+    public void refreshHighlighterDisplayAndRedraw() {
+        boolean wasRenderEnabled = isRawDrawingRenderEnabled();
+        PenBundle pb = PenBundle.getInstance();
+        boolean isMarker = pb.getCurrentShapeType() == ShapeFactory.SHAPE_MARKER_SCRIBBLE;
+        setStrokeColor(StrokeColor.toEinkDisplayColor(pb.getCurrentStrokeColor(), isMarker));
+        setRawDrawingRenderEnabled(false);
+        getRenderContext().eraseArgs = null;
+        redrawAllShapesToBitmap();
+        renderToScreen();
+        if (wasRenderEnabled) {
+            setRawDrawingRenderEnabled(true);
+        }
+    }
+
+    @WorkerThread
     public void loadPageContent(List<Shape> shapes, PageTemplate template) {
         loadPageContent(shapes, template, null, -1, null);
     }

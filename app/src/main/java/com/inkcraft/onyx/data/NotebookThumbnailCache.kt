@@ -14,7 +14,9 @@ import android.util.LruCache
 import com.inkcraft.onyx.model.NotebookRecord
 import com.inkcraft.onyx.model.PageRecord
 import com.inkcraft.onyx.model.PageTemplate
+import com.inkcraft.onyx.model.TemplateRenderer
 import com.inkcraft.onyx.pen.data.ShapeFactory
+import com.inkcraft.onyx.pen.data.StrokeColor
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
@@ -27,27 +29,31 @@ import kotlin.math.roundToInt
  */
 object NotebookThumbnailCache {
 
-    private const val THUMB_W = 300
-    private const val THUMB_H = 400
-    private const val DEFAULT_PAGE_W = 1860f
+    // Exact ISO A4 ratio (1754:2480 = 1:1.4139) so thumbnails match editor grids 1:1 without cropping
+    private const val THUMB_W = 340
+    private const val THUMB_H = 481
+    private const val DEFAULT_PAGE_W = 1754f
     private const val DEFAULT_PAGE_H = 2480f
+    private const val THUMB_RENDER_VERSION = 2
 
     private val executor = Executors.newFixedThreadPool(2)
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    // Up to 16 MB of crisp 300x400 thumbnails in RAM (~34 thumbnails at 480 KB each)
-    private val memoryCache = object : LruCache<String, Bitmap>(16 * 1024) {
+    // Up to 20 MB of crisp 340x481 A4 thumbnails in RAM
+    private val memoryCache = object : LruCache<String, Bitmap>(20 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int {
             return (value.allocationByteCount / 1024).coerceAtLeast(1)
         }
     }
 
     fun buildNotebookKey(notebook: NotebookRecord): String {
-        return "nb_${notebook.id}_${notebook.updatedAt}_${notebook.defaultTemplate.id}"
+        val hl = StrokeColor.getHighlighterDarknessLevel()
+        return "nb${THUMB_RENDER_VERSION}_${notebook.id}_${notebook.updatedAt}_${notebook.defaultTemplate.id}_h$hl"
     }
 
     fun buildPageKey(page: PageRecord): String {
-        return "pg_${page.id}_${page.updatedAt}_${page.template.id}_${page.pdfPageIndex}"
+        val hl = StrokeColor.getHighlighterDarknessLevel()
+        return "pg${THUMB_RENDER_VERSION}_${page.id}_${page.updatedAt}_${page.template.id}_${page.pdfPageIndex}_h$hl"
     }
 
     fun getCached(key: String): Bitmap? {
@@ -59,17 +65,29 @@ object NotebookThumbnailCache {
         memoryCache.evictAll()
     }
 
+    fun invalidateAll(context: Context) {
+        memoryCache.evictAll()
+        val appContext = context.applicationContext
+        executor.execute {
+            val dir = File(appContext.cacheDir, "thumbs")
+            dir.listFiles()?.forEach { it.delete() }
+        }
+    }
+
     fun invalidateNotebook(context: Context, notebookId: String) {
         val snap = memoryCache.snapshot()
+        val oldPrefix = "nb_${notebookId}_"
+        val curPrefix = "nb${THUMB_RENDER_VERSION}_${notebookId}_"
         for (k in snap.keys) {
-            if (k.startsWith("nb_${notebookId}_")) {
+            if (k.startsWith(curPrefix) || k.startsWith(oldPrefix)) {
                 memoryCache.remove(k)
             }
         }
+        val appContext = context.applicationContext
         executor.execute {
-            val dir = File(context.cacheDir, "thumbs")
+            val dir = File(appContext.cacheDir, "thumbs")
             dir.listFiles()?.forEach { f ->
-                if (f.name.startsWith("nb_${notebookId}_")) {
+                if (f.name.startsWith(curPrefix) || f.name.startsWith(oldPrefix)) {
                     f.delete()
                 }
             }
@@ -138,7 +156,7 @@ object NotebookThumbnailCache {
                 renderTemplateOnlyBitmap(notebook.defaultTemplate)
             }
             memoryCache.put(key, bmp)
-            saveDiskAndCleanup(dir, "nb_${notebook.id}_", diskFile, bmp)
+            saveDiskAndCleanup(dir, "nb${THUMB_RENDER_VERSION}_${notebook.id}_", diskFile, bmp)
             bmp
         } catch (t: Throwable) {
             t.printStackTrace()
@@ -165,7 +183,7 @@ object NotebookThumbnailCache {
         return try {
             val bmp = renderPageThumbnailBitmap(repository, pdfPath, page)
             memoryCache.put(key, bmp)
-            saveDiskAndCleanup(dir, "pg_${page.id}_", diskFile, bmp)
+            saveDiskAndCleanup(dir, "pg${THUMB_RENDER_VERSION}_${page.id}_", diskFile, bmp)
             bmp
         } catch (t: Throwable) {
             t.printStackTrace()
@@ -191,7 +209,14 @@ object NotebookThumbnailCache {
     private fun renderTemplateOnlyBitmap(template: PageTemplate): Bitmap {
         val bmp = Bitmap.createBitmap(THUMB_W, THUMB_H, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
-        drawMiniTemplate(canvas, THUMB_W, THUMB_H, template)
+        TemplateRenderer.drawScaledThumbnailTemplate(
+            canvas,
+            THUMB_W,
+            THUMB_H,
+            DEFAULT_PAGE_W.toInt(),
+            DEFAULT_PAGE_H.toInt(),
+            template,
+        )
         return bmp
     }
 
@@ -204,19 +229,26 @@ object NotebookThumbnailCache {
         val canvas = Canvas(bmp)
         canvas.drawColor(Color.WHITE)
 
+        val pageW = if (page.widthPx > 0) page.widthPx.toFloat() else DEFAULT_PAGE_W
+        val pageH = if (page.heightPx > 0) page.heightPx.toFloat() else DEFAULT_PAGE_H
+        val sx = THUMB_W.toFloat() / pageW
+        val sy = THUMB_H.toFloat() / pageH
+
         val drewPdf = if (!pdfPath.isNullOrBlank() && page.pdfPageIndex >= 0) {
             PdfPageRenderer.drawPdfPageOnCanvas(canvas, pdfPath, page.pdfPageIndex, THUMB_W, THUMB_H)
         } else {
             false
         }
         if (!drewPdf) {
-            drawMiniTemplate(canvas, THUMB_W, THUMB_H, page.template)
+            TemplateRenderer.drawScaledThumbnailTemplate(
+                canvas,
+                THUMB_W,
+                THUMB_H,
+                pageW.toInt(),
+                pageH.toInt(),
+                page.template,
+            )
         }
-
-        val pageW = if (page.widthPx > 0) page.widthPx.toFloat() else DEFAULT_PAGE_W
-        val pageH = if (page.heightPx > 0) page.heightPx.toFloat() else DEFAULT_PAGE_H
-        val sx = THUMB_W.toFloat() / pageW
-        val sy = THUMB_H.toFloat() / pageH
 
         // 1. Draw placed images & PDF snips
         val images = repository.listPageImages(page.id)
@@ -265,8 +297,8 @@ object NotebookThumbnailCache {
                     max(1.35f, rawWidthPx.coerceAtMost(7f))
                 }
 
-                strokePaint.color = shape.strokeColor
-                strokePaint.alpha = if (isMarker) 96 else 255
+                strokePaint.color = StrokeColor.toEinkDisplayColor(shape.strokeColor, isMarker)
+                strokePaint.alpha = if (isMarker) 140 else 255
                 strokePaint.strokeWidth = strokeW
                 strokePaint.strokeCap = if (isMarker) Paint.Cap.SQUARE else Paint.Cap.ROUND
 
