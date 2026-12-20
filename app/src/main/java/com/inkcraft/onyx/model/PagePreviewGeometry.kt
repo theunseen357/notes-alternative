@@ -88,4 +88,24 @@ object PagePreviewGeometry {
             .coerceIn(280, 960)
         return thumbW to thumbH
     }
+
+    /**
+     * Computes high-contrast E-Ink thumbnail stroke width in thumbnail pixels (`540x764` space).
+     * Regular ink gets a crisp floor (`>= 2.35 px`) and gentle boost so thin 0.30–0.50 mm pens
+     * retain solid pitch-black (`#000000`) core pixels even after 4-column / Compact Grid downscaling
+     * instead of bilinear-averaging into washed-out gray.
+     */
+    @JvmStatic
+    fun computeThumbnailStrokeWidthPx(
+        strokeWidthMm: Float,
+        scaleX: Float,
+        isMarker: Boolean,
+    ): Float {
+        val rawWidthPx = (strokeWidthMm * 11.8f) * scaleX
+        return if (isMarker) {
+            maxOf(6.5f, rawWidthPx)
+        } else {
+            maxOf(2.35f, (rawWidthPx * 1.45f).coerceAtMost(11f))
+        }
+    }
 }

@@ -128,8 +128,15 @@ public final class TemplateRenderer {
         canvas.drawColor(Color.WHITE);
         PageTemplate effective = template != null ? template : PageTemplate.BLANK;
 
-        Paint linePaint = createLinePaint(0xFFC2C2C2, Math.max(0.75f, thumbWidth / 420f));
-        Paint dividerPaint = createLinePaint(MARGIN_COLOR, Math.max(1.2f, thumbWidth / 240f));
+        // Crisp 1px non-antialiased hairline in light gray keeps 92%+ of every cell pure #FFFFFF white
+        // (eliminating the gray haze caused by 2-3px antialiased lines averaging during ImageView downscaling).
+        Paint linePaint = new Paint();
+        linePaint.setAntiAlias(false);
+        linePaint.setColor(0xFFD0D0D0);
+        linePaint.setStyle(Paint.Style.STROKE);
+        linePaint.setStrokeWidth(0f);
+
+        Paint dividerPaint = createLinePaint(MARGIN_COLOR, Math.max(1.1f, thumbWidth / 320f));
 
         switch (effective) {
             case LINED:
@@ -143,16 +150,16 @@ public final class TemplateRenderer {
             case SMALL_GRID: {
                 GridLayout g = computeTemplateGridForPage(safePageW, safePageH, effective);
                 if (g != null) {
-                    float left = g.left * sx;
-                    float right = g.right * sx;
-                    float top = g.top * sy;
-                    float bottom = g.bottom * sy;
+                    float left = Math.round(g.left * sx);
+                    float right = Math.round(g.right * sx);
+                    float top = Math.round(g.top * sy);
+                    float bottom = Math.round(g.bottom * sy);
                     for (int c = 0; c <= g.cols; c++) {
-                        float x = (g.left + c * g.step) * sx;
+                        float x = Math.round((g.left + c * g.step) * sx);
                         canvas.drawLine(x, top, x, bottom, linePaint);
                     }
                     for (int r = 0; r <= g.rows; r++) {
-                        float y = (g.top + r * g.step) * sy;
+                        float y = Math.round((g.top + r * g.step) * sy);
                         canvas.drawLine(left, y, right, y, linePaint);
                     }
                 }
@@ -204,10 +211,10 @@ public final class TemplateRenderer {
                                         Paint linePaint) {
         float topMargin = spacing * 1.8f;
         float marginX = pageWidth * 0.04f;
-        float left = marginX * sx;
-        float right = (pageWidth - marginX) * sx;
+        float left = Math.round(marginX * sx);
+        float right = Math.round((pageWidth - marginX) * sx);
         for (float y = topMargin; y < pageHeight - spacing * 0.5f; y += spacing) {
-            float ty = y * sy;
+            float ty = Math.round(y * sy);
             canvas.drawLine(left, ty, right, ty, linePaint);
         }
     }

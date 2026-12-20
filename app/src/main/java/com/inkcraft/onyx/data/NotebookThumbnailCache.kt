@@ -49,7 +49,7 @@ object NotebookThumbnailCache {
     private const val THUMB_H = 764
     private const val DEFAULT_PAGE_W = PagePreviewGeometry.DEFAULT_A4_WIDTH_PX.toFloat()
     private const val DEFAULT_PAGE_H = PagePreviewGeometry.DEFAULT_A4_HEIGHT_PX.toFloat()
-    private const val THUMB_RENDER_VERSION = 4
+    private const val THUMB_RENDER_VERSION = 5
     private const val STROKE_DECIMATE_DIST_SQ = 0.36f // 0.6 px in 540x764 thumbnail space (< 2px on page)
 
     private const val PRIORITY_VISIBLE = 1
@@ -140,9 +140,11 @@ object NotebookThumbnailCache {
         val oldPrefix1 = "nb_${notebookId}_"
         val oldPrefix2 = "nb2_${notebookId}_"
         val oldPrefix3 = "nb3_${notebookId}_"
+        val oldPrefix4 = "nb4_${notebookId}_"
         val curPrefix = "nb${THUMB_RENDER_VERSION}_${notebookId}_"
         for (k in snap.keys) {
             if (k.startsWith(curPrefix) ||
+                k.startsWith(oldPrefix4) ||
                 k.startsWith(oldPrefix3) ||
                 k.startsWith(oldPrefix2) ||
                 k.startsWith(oldPrefix1)
@@ -155,8 +157,8 @@ object NotebookThumbnailCache {
             val dir = File(appContext.cacheDir, "thumbs")
             dir.listFiles()?.forEach { f ->
                 val n = f.name
-                val isStaleVersion = n.startsWith("nb_") || n.startsWith("nb2_") || n.startsWith("nb3_") ||
-                    n.startsWith("pg_") || n.startsWith("pg2_") || n.startsWith("pg3_")
+                val isStaleVersion = n.startsWith("nb_") || n.startsWith("nb2_") || n.startsWith("nb3_") || n.startsWith("nb4_") ||
+                    n.startsWith("pg_") || n.startsWith("pg2_") || n.startsWith("pg3_") || n.startsWith("pg4_")
                 if (isStaleVersion || n.startsWith(curPrefix)) {
                     f.delete()
                 }
@@ -487,22 +489,21 @@ object NotebookThumbnailCache {
                         if (count <= 0) continue
                         val xy = stroke.xy
 
-                        val rawWidthPx = (stroke.strokeWidth * 11.8f) * sx
-                        val strokeW = if (isMarker) {
-                            max(6.5f, rawWidthPx)
-                        } else {
-                            max(1.45f, rawWidthPx.coerceAtMost(10f))
-                        }
+                        val strokeW = PagePreviewGeometry.computeThumbnailStrokeWidthPx(
+                            strokeWidthMm = stroke.strokeWidth,
+                            scaleX = sx,
+                            isMarker = isMarker,
+                        )
 
                         strokePaint.color = StrokeColor.toEinkDisplayColor(stroke.strokeColor, isMarker)
-                        strokePaint.alpha = if (isMarker) 140 else 255
+                        strokePaint.alpha = if (isMarker) 150 else 255
                         strokePaint.strokeWidth = strokeW
                         strokePaint.strokeCap = if (isMarker) Paint.Cap.SQUARE else Paint.Cap.ROUND
 
                         if (count == 1) {
                             dotPaint.color = strokePaint.color
                             dotPaint.alpha = strokePaint.alpha
-                            canvas.drawCircle(xy[0], xy[1], strokeW * 0.6f, dotPaint)
+                            canvas.drawCircle(xy[0], xy[1], strokeW * 0.55f, dotPaint)
                             continue
                         }
 

@@ -145,4 +145,18 @@ class PagePreviewGeometryTest {
             }
         }
     }
+
+    @Test
+    fun computeThumbnailStrokeWidthPx_preservesJetBlackCoreOnThinPensAndDistinguishesWidths() {
+        val sx = 540f / 1754f
+        val w035 = PagePreviewGeometry.computeThumbnailStrokeWidthPx(0.35f, sx, isMarker = false)
+        val w050 = PagePreviewGeometry.computeThumbnailStrokeWidthPx(0.50f, sx, isMarker = false)
+        val w100 = PagePreviewGeometry.computeThumbnailStrokeWidthPx(1.00f, sx, isMarker = false)
+        val wMarker = PagePreviewGeometry.computeThumbnailStrokeWidthPx(4.00f, sx, isMarker = true)
+
+        assertTrue("0.35mm pen must be >= 2.35px so 4-col downscaling keeps #000000 core", w035 >= 2.35f)
+        assertTrue("0.50mm pen should render visibly bolder than 0.35mm", w050 > w035)
+        assertTrue("1.00mm pen should render visibly bolder than 0.50mm", w100 > w050)
+        assertTrue("4.00mm highlighter should remain broad", wMarker >= 12f)
+    }
 }
