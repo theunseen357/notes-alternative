@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
 import com.inkcraft.onyx.model.NotebookRecord
+import com.inkcraft.onyx.model.PagePreviewGeometry
 import com.inkcraft.onyx.model.PageRecord
 import com.inkcraft.onyx.model.PageTemplate
 import com.inkcraft.onyx.model.TemplateRenderer
@@ -44,12 +45,12 @@ import kotlin.math.roundToInt
 object NotebookThumbnailCache {
 
     // Exact ISO A4 ratio (1754:2480 = 1:1.4139) at razor-sharp 540x764 in compact RGB_565 (~825 KB)
-    private const val THUMB_W = 540
+    private const val THUMB_W = PagePreviewGeometry.BASE_THUMB_WIDTH_PX
     private const val THUMB_H = 764
-    private const val DEFAULT_PAGE_W = 1754f
-    private const val DEFAULT_PAGE_H = 2480f
-    private const val THUMB_RENDER_VERSION = 3
-    private const val STROKE_DECIMATE_DIST_SQ = 2.25f // 1.5 px in 540x764 thumbnail space
+    private const val DEFAULT_PAGE_W = PagePreviewGeometry.DEFAULT_A4_WIDTH_PX.toFloat()
+    private const val DEFAULT_PAGE_H = PagePreviewGeometry.DEFAULT_A4_HEIGHT_PX.toFloat()
+    private const val THUMB_RENDER_VERSION = 4
+    private const val STROKE_DECIMATE_DIST_SQ = 0.36f // 0.6 px in 540x764 thumbnail space (< 2px on page)
 
     private const val PRIORITY_VISIBLE = 1
     private const val PRIORITY_PREFETCH = 0
@@ -102,9 +103,18 @@ object NotebookThumbnailCache {
         return "nb${THUMB_RENDER_VERSION}_${notebook.id}_${notebook.updatedAt}_${notebook.defaultTemplate.id}_h$hl"
     }
 
-    fun buildPageKey(page: PageRecord): String {
+    fun buildPageKey(
+        page: PageRecord,
+        editorWidthPx: Int = 0,
+        editorHeightPx: Int = 0,
+    ): String {
         val hl = StrokeColor.getHighlighterDarknessLevel()
-        return "pg${THUMB_RENDER_VERSION}_${page.id}_${page.updatedAt}_${page.template.id}_${page.pdfPageIndex}_h$hl"
+        val dimTag = if (editorWidthPx > 0 && editorHeightPx > 0) {
+            "${editorWidthPx}x${editorHeightPx}"
+        } else {
+            "${page.widthPx}x${page.heightPx}"
+        }
+        return "pg${THUMB_RENDER_VERSION}_${page.id}_${page.updatedAt}_${page.template.id}_${page.pdfPageIndex}_${dimTag}_h$hl"
     }
 
     fun getCached(key: String): Bitmap? {
@@ -129,9 +139,14 @@ object NotebookThumbnailCache {
         val snap = memoryCache.snapshot()
         val oldPrefix1 = "nb_${notebookId}_"
         val oldPrefix2 = "nb2_${notebookId}_"
+        val oldPrefix3 = "nb3_${notebookId}_"
         val curPrefix = "nb${THUMB_RENDER_VERSION}_${notebookId}_"
         for (k in snap.keys) {
-            if (k.startsWith(curPrefix) || k.startsWith(oldPrefix2) || k.startsWith(oldPrefix1)) {
+            if (k.startsWith(curPrefix) ||
+                k.startsWith(oldPrefix3) ||
+                k.startsWith(oldPrefix2) ||
+                k.startsWith(oldPrefix1)
+            ) {
                 memoryCache.remove(k)
             }
         }
@@ -140,7 +155,9 @@ object NotebookThumbnailCache {
             val dir = File(appContext.cacheDir, "thumbs")
             dir.listFiles()?.forEach { f ->
                 val n = f.name
-                if (n.startsWith(curPrefix) || n.startsWith(oldPrefix2) || n.startsWith(oldPrefix1)) {
+                val isStaleVersion = n.startsWith("nb_") || n.startsWith("nb2_") || n.startsWith("nb3_") ||
+                    n.startsWith("pg_") || n.startsWith("pg2_") || n.startsWith("pg3_")
+                if (isStaleVersion || n.startsWith(curPrefix)) {
                     f.delete()
                 }
             }
@@ -176,10 +193,12 @@ object NotebookThumbnailCache {
         repository: NoteRepository,
         pdfPath: String?,
         page: PageRecord,
+        editorWidthPx: Int = 0,
+        editorHeightPx: Int = 0,
         isStillNeeded: () -> Boolean = { true },
         onReady: (cacheKey: String, bitmap: Bitmap?) -> Unit,
     ) {
-        val key = buildPageKey(page)
+        val key = buildPageKey(page, editorWidthPx, editorHeightPx)
         getCached(key)?.let { cached ->
             onReady(key, cached)
             return
@@ -192,7 +211,7 @@ object NotebookThumbnailCache {
             isStillNeeded = isStillNeeded,
             onReady = onReady,
         ) {
-            loadOrRenderPageThumbnail(appContext, repository, pdfPath, page, key)
+            loadOrRenderPageThumbnail(appContext, repository, pdfPath, page, key, editorWidthPx, editorHeightPx)
         }
     }
 
@@ -204,8 +223,10 @@ object NotebookThumbnailCache {
         repository: NoteRepository,
         pdfPath: String?,
         page: PageRecord,
+        editorWidthPx: Int = 0,
+        editorHeightPx: Int = 0,
     ) {
-        val key = buildPageKey(page)
+        val key = buildPageKey(page, editorWidthPx, editorHeightPx)
         if (getCached(key) != null || inFlightListeners.containsKey(key)) return
         val appContext = context.applicationContext
         enqueueRender(
@@ -214,7 +235,7 @@ object NotebookThumbnailCache {
             isStillNeeded = { getCached(key) == null },
             onReady = null,
         ) {
-            loadOrRenderPageThumbnail(appContext, repository, pdfPath, page, key)
+            loadOrRenderPageThumbnail(appContext, repository, pdfPath, page, key, editorWidthPx, editorHeightPx)
         }
     }
 
@@ -288,9 +309,9 @@ object NotebookThumbnailCache {
         return try {
             val firstPage = repository.listPages(notebook.id).firstOrNull()
             val bmp = if (firstPage != null) {
-                renderPageThumbnailBitmap(repository, notebook.pdfPath, firstPage)
+                renderPageThumbnailBitmap(context, repository, notebook.pdfPath, firstPage, 0, 0)
             } else {
-                renderTemplateOnlyBitmap(notebook.defaultTemplate)
+                renderTemplateOnlyBitmap(context, notebook.defaultTemplate)
             }
             memoryCache.put(key, bmp)
             saveDiskAsync(dir, diskFile, bmp)
@@ -307,6 +328,8 @@ object NotebookThumbnailCache {
         pdfPath: String?,
         page: PageRecord,
         key: String,
+        editorWidthPx: Int,
+        editorHeightPx: Int,
     ): Bitmap? {
         val dir = File(context.cacheDir, "thumbs")
         val diskFile = File(dir, "$key.png")
@@ -316,7 +339,7 @@ object NotebookThumbnailCache {
         }
 
         return try {
-            val bmp = renderPageThumbnailBitmap(repository, pdfPath, page)
+            val bmp = renderPageThumbnailBitmap(context, repository, pdfPath, page, editorWidthPx, editorHeightPx)
             memoryCache.put(key, bmp)
             saveDiskAsync(dir, diskFile, bmp)
             bmp
@@ -357,46 +380,63 @@ object NotebookThumbnailCache {
         }
     }
 
-    private fun renderTemplateOnlyBitmap(template: PageTemplate): Bitmap {
-        val bmp = Bitmap.createBitmap(THUMB_W, THUMB_H, Bitmap.Config.RGB_565)
+    private fun renderTemplateOnlyBitmap(context: Context, template: PageTemplate): Bitmap {
+        val (measuredW, measuredH) = AppUiPrefs.getLastMeasuredCanvasSizePx(context)
+        val effW = if (measuredW > 0) measuredW else DEFAULT_PAGE_W.toInt()
+        val effH = if (measuredH > 0) measuredH else DEFAULT_PAGE_H.toInt()
+        val (thumbW, thumbH) = PagePreviewGeometry.computeThumbnailPixelSize(effW, effH, THUMB_W)
+        val bmp = Bitmap.createBitmap(thumbW, thumbH, Bitmap.Config.RGB_565)
         val canvas = Canvas(bmp)
         TemplateRenderer.drawScaledThumbnailTemplate(
             canvas,
-            THUMB_W,
-            THUMB_H,
-            DEFAULT_PAGE_W.toInt(),
-            DEFAULT_PAGE_H.toInt(),
+            thumbW,
+            thumbH,
+            effW,
+            effH,
             template,
         )
         return bmp
     }
 
     private fun renderPageThumbnailBitmap(
+        context: Context,
         repository: NoteRepository,
         pdfPath: String?,
         page: PageRecord,
+        editorWidthPx: Int,
+        editorHeightPx: Int,
     ): Bitmap {
-        val bmp = Bitmap.createBitmap(THUMB_W, THUMB_H, Bitmap.Config.RGB_565)
+        val (measuredW, measuredH) = AppUiPrefs.getLastMeasuredCanvasSizePx(context)
+        val (effW, effH) = PagePreviewGeometry.resolveEffectivePageDimensions(
+            pageWidthPx = page.widthPx,
+            pageHeightPx = page.heightPx,
+            editorOverrideW = editorWidthPx,
+            editorOverrideH = editorHeightPx,
+            deviceMeasuredW = measuredW,
+            deviceMeasuredH = measuredH,
+        )
+        val (thumbW, thumbH) = PagePreviewGeometry.computeThumbnailPixelSize(effW, effH, THUMB_W)
+        val bmp = Bitmap.createBitmap(thumbW, thumbH, Bitmap.Config.RGB_565)
         val canvas = Canvas(bmp)
         canvas.drawColor(Color.WHITE)
 
-        val pageW = if (page.widthPx > 0) page.widthPx.toFloat() else DEFAULT_PAGE_W
-        val pageH = if (page.heightPx > 0) page.heightPx.toFloat() else DEFAULT_PAGE_H
-        val sx = THUMB_W.toFloat() / pageW
-        val sy = THUMB_H.toFloat() / pageH
+        val pageW = effW.toFloat()
+        val pageH = effH.toFloat()
+        val sx = thumbW.toFloat() / pageW
+        val sy = thumbH.toFloat() / pageH
 
         val drewPdf = if (!pdfPath.isNullOrBlank() && page.pdfPageIndex >= 0) {
-            PdfPageRenderer.drawPdfPageOnCanvas(canvas, pdfPath, page.pdfPageIndex, THUMB_W, THUMB_H)
+            PdfPageRenderer.drawPdfPageOnCanvas(canvas, pdfPath, page.pdfPageIndex, thumbW, thumbH)
         } else {
             false
         }
         if (!drewPdf) {
             TemplateRenderer.drawScaledThumbnailTemplate(
                 canvas,
-                THUMB_W,
-                THUMB_H,
-                pageW.toInt(),
-                pageH.toInt(),
+                thumbW,
+                thumbH,
+                effW,
+                effH,
                 page.template,
             )
         }

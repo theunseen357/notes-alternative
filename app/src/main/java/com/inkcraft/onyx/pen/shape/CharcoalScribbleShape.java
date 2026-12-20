@@ -1,5 +1,7 @@
 package com.inkcraft.onyx.pen.shape;
 
+import android.graphics.Matrix;
+
 import com.inkcraft.onyx.pen.data.ShapeFactory;
 import com.inkcraft.onyx.pen.helper.RendererHelper;
 import com.inkcraft.onyx.pen.util.RendererUtils;
@@ -45,14 +47,15 @@ public class CharcoalScribbleShape extends Shape {
             if (renderStrokeWidth <= PenConstant.CHARCOAL_SHAPE_DRAW_NORMAL_SCALE_WIDTH_THRESHOLD) {
                 NeoCharcoalPenV2Wrapper.drawNormalStroke(renderArgs);
             } else {
-                renderArgs.setRenderMatrix(RendererUtils.getPointMatrix(renderContext));
+                // TouchPoints are already in offscreen-bitmap local coordinates (0..canvasW), not screen coords
+                renderArgs.setRenderMatrix(new Matrix());
                 NeoCharcoalPenV2Wrapper.drawBigStroke(renderArgs);
             }
         } else {
             if (renderStrokeWidth <= PenConstant.CHARCOAL_SHAPE_DRAW_NORMAL_SCALE_WIDTH_THRESHOLD) {
                 NeoCharcoalPenWrapper.drawNormalStroke(renderArgs);
             } else {
-                renderArgs.setRenderMatrix(RendererUtils.getPointMatrix(renderContext));
+                renderArgs.setRenderMatrix(new Matrix());
                 NeoCharcoalPenWrapper.drawBigStroke(renderArgs);
             }
         }

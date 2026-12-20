@@ -1843,6 +1843,7 @@ class LibraryActivity : AppCompatActivity() {
 
         EditorialSheetHelper.attachEinkScrollIndicator(
             scrollView = sheetBinding.storageSettingsScroll,
+            scrollRail = sheetBinding.storageSettingsScrollRail,
             indicatorContainer = sheetBinding.storageSettingsScrollHintContainer,
             indicatorLabel = sheetBinding.txtStorageSettingsScrollHint,
             rootToInvalidate = sheetBinding.root,

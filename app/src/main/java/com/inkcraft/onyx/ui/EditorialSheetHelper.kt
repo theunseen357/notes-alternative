@@ -2,7 +2,6 @@ package com.inkcraft.onyx.ui
 
 import android.app.Activity
 import android.graphics.Typeface
-import android.os.Build
 import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
@@ -112,16 +111,17 @@ object EditorialSheetHelper {
         root.addView(header.first)
         root.addView(buildDivider(activity))
 
-        // Scrollable action list
+        // Scrollable action list with custom pure-Canvas E-Ink scroll rail
         val scroll = ScrollView(activity).apply {
             overScrollMode = View.OVER_SCROLL_NEVER
-            applyEinkScrollbarStyle(this)
+            isVerticalScrollBarEnabled = false
         }
         val listCol = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            val padH = (20 * dp).toInt()
+            val padStart = (20 * dp).toInt()
+            val padEnd = (12 * dp).toInt()
             val padV = (14 * dp).toInt()
-            setPadding(padH, padV, padH, padV)
+            setPadding(padStart, padV, padEnd, padV)
         }
 
         val dialogHolder = arrayOfNulls<AlertDialog>(1)
@@ -218,7 +218,7 @@ object EditorialSheetHelper {
 
         scroll.addView(listCol)
         root.addView(
-            scroll,
+            wrapScrollWithEinkRail(activity, scroll, root),
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
 
@@ -281,11 +281,11 @@ object EditorialSheetHelper {
 
         val scroll = ScrollView(activity).apply {
             overScrollMode = View.OVER_SCROLL_NEVER
-            applyEinkScrollbarStyle(this)
+            isVerticalScrollBarEnabled = false
         }
         val listCol = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding((20 * dp).toInt(), (14 * dp).toInt(), (20 * dp).toInt(), (14 * dp).toInt())
+            setPadding((20 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt())
         }
 
         items.forEachIndexed { idx, (label, _) ->
@@ -327,7 +327,7 @@ object EditorialSheetHelper {
 
         scroll.addView(listCol)
         root.addView(
-            scroll,
+            wrapScrollWithEinkRail(activity, scroll, root),
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
         root.addView(buildDivider(activity))
@@ -688,14 +688,14 @@ object EditorialSheetHelper {
 
         val scroll = ScrollView(activity).apply {
             overScrollMode = View.OVER_SCROLL_NEVER
-            isVerticalScrollBarEnabled = true
-            isScrollbarFadingEnabled = false
+            isVerticalScrollBarEnabled = false
         }
         val body = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            val padH = (20 * dp).toInt()
+            val padStart = (20 * dp).toInt()
+            val padEnd = (12 * dp).toInt()
             val padV = (14 * dp).toInt()
-            setPadding(padH, padV, padH, padV)
+            setPadding(padStart, padV, padEnd, padV)
         }
 
         // Sharpness & Live Estimated Size Card
@@ -922,7 +922,7 @@ object EditorialSheetHelper {
 
         scroll.addView(body)
         root.addView(
-            scroll,
+            wrapScrollWithEinkRail(activity, scroll, root),
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
 
@@ -1145,40 +1145,61 @@ object EditorialSheetHelper {
     }
 
     /**
-     * Configures a high-contrast, always-visible monochrome E-Ink vertical scrollbar
-     * (pitch-black thumb on a crisp light-gray track) so scrollable sheets are unmistakable on E-Ink.
+     * Wraps [scrollView] beside a crisp pure-Canvas [EinkScrollRailView] (white track with crisp
+     * dark outline + solid black thumb inset cleanly inside) and disables Android's tinted OEM
+     * vertical scrollbar so it can never render black-on-black on Boox E-Ink displays.
      */
-    fun applyEinkScrollbarStyle(scrollView: ScrollView) {
-        val ctx = scrollView.context
-        val dp = ctx.resources.displayMetrics.density
-        scrollView.isVerticalScrollBarEnabled = true
-        scrollView.isScrollbarFadingEnabled = false
-        scrollView.scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
-        scrollView.scrollBarSize = (6 * dp).toInt().coerceAtLeast(4)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ContextCompat.getDrawable(ctx, R.drawable.scrollbar_eink_thumb)?.let {
-                scrollView.verticalScrollbarThumbDrawable = it
-            }
-            ContextCompat.getDrawable(ctx, R.drawable.scrollbar_eink_track)?.let {
-                scrollView.verticalScrollbarTrackDrawable = it
-            }
+    fun wrapScrollWithEinkRail(
+        activity: Activity,
+        scrollView: ScrollView,
+        rootToInvalidate: View? = null,
+    ): LinearLayout {
+        val dp = activity.resources.displayMetrics.density
+        scrollView.isVerticalScrollBarEnabled = false
+        val rail = EinkScrollRailView(activity).apply {
+            visibility = View.GONE
         }
+        val row = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(
+                scrollView,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+            )
+            addView(
+                rail,
+                LinearLayout.LayoutParams((18 * dp).toInt(), ViewGroup.LayoutParams.MATCH_PARENT).apply {
+                    marginEnd = (6 * dp).toInt()
+                },
+            )
+        }
+        rail.attachTo(scrollView, rootToInvalidate)
+        scrollView.setOnScrollChangeListener { _, _, _, _, _ ->
+            rail.syncFromScrollView(invalidateEink = true)
+        }
+        scrollView.viewTreeObserver.addOnGlobalLayoutListener {
+            rail.syncFromScrollView(invalidateEink = false)
+        }
+        scrollView.post { rail.syncFromScrollView(invalidateEink = false) }
+        return row
     }
 
     /**
-     * Attaches a dynamic, tappable E-Ink scroll indicator bar beneath [scrollView] (plus crisp
-     * always-visible pitch-black scrollbar). Hides automatically if all content fits without
-     * scrolling; shows scroll progress & direction otherwise, and jumps smoothly on tap.
+     * Attaches our high-contrast pure-Canvas [EinkScrollRailView] and tappable bottom scroll hint
+     * bar to [scrollView]. Disables Android's OEM-tinted vertical scrollbar so both the vertical
+     * white-track/black-thumb rail and the sticky bottom scroll bar stay crisp and readable on E-Ink.
      */
     fun attachEinkScrollIndicator(
         scrollView: ScrollView,
+        scrollRail: EinkScrollRailView? = null,
         indicatorContainer: View,
         indicatorLabel: TextView,
         rootToInvalidate: View? = null,
     ) {
-        applyEinkScrollbarStyle(scrollView)
+        scrollView.isVerticalScrollBarEnabled = false
+        scrollRail?.attachTo(scrollView, rootToInvalidate)
 
         fun updateIndicator(invalidateEink: Boolean) {
+            scrollRail?.syncFromScrollView(invalidateEink = invalidateEink)
             val child = scrollView.getChildAt(0)
             if (child == null || scrollView.height <= 0) {
                 indicatorContainer.visibility = View.GONE

@@ -59,6 +59,8 @@ class PageOverviewActivity : AppCompatActivity() {
     private var pagesModified: Boolean = false
 
     private var spanCount: Int = 4
+    private var editorWidthPx: Int = 0
+    private var editorHeightPx: Int = 0
     private var multiSelectMode: Boolean = false
     private val selectedPageIds = LinkedHashSet<String>()
 
@@ -78,6 +80,16 @@ class PageOverviewActivity : AppCompatActivity() {
         repository = NoteRepository.getInstance(this)
         val notebookId = intent.getStringExtra(EXTRA_NOTEBOOK_ID)
         val initialIdx = intent.getIntExtra(EXTRA_CURRENT_PAGE_INDEX, 0)
+        val intentEditorW = intent.getIntExtra(EXTRA_EDITOR_WIDTH_PX, 0)
+        val intentEditorH = intent.getIntExtra(EXTRA_EDITOR_HEIGHT_PX, 0)
+        if (intentEditorW > 0 && intentEditorH > 0) {
+            editorWidthPx = intentEditorW
+            editorHeightPx = intentEditorH
+        } else {
+            val (measuredW, measuredH) = AppUiPrefs.getLastMeasuredCanvasSizePx(this)
+            editorWidthPx = measuredW
+            editorHeightPx = measuredH
+        }
 
         val nb = notebookId?.let { repository.getNotebook(it) }
         if (nb == null) {
@@ -508,12 +520,18 @@ class PageOverviewActivity : AppCompatActivity() {
             val page = pages[position]
             val b = holder.binding
 
-            // Maintain exact ISO A4 portrait ratio (1 : 1.414) matching the 1754x2480 editor canvas
+            // Maintain exact live editor page ratio (e.g. 1754x2480 ISO A4 -> 1 : 1.414) across 2/3/4 columns
             val dm = resources.displayMetrics
             val horizontalPadPx = (28 * dm.density).toInt()
             val cardMarginsPx = (14 * dm.density).toInt() * spanCount
             val cardW = ((dm.widthPixels - horizontalPadPx - cardMarginsPx) / spanCount).coerceAtLeast(100)
-            val thumbH = (cardW * 1.414f).toInt().coerceIn((130 * dm.density).toInt(), (480 * dm.density).toInt())
+            val pageAspect = if (editorWidthPx > 0 && editorHeightPx > 0) {
+                (editorHeightPx.toFloat() / editorWidthPx.toFloat()).coerceIn(0.65f, 1.85f)
+            } else {
+                1.414f
+            }
+            val maxThumbH = (dm.heightPixels * 0.62f).toInt().coerceAtLeast((480 * dm.density).toInt())
+            val thumbH = (cardW * pageAspect).toInt().coerceIn((130 * dm.density).toInt(), maxThumbH)
             val lp = b.overviewThumbFrame.layoutParams
             if (lp.height != thumbH) {
                 lp.height = thumbH
@@ -551,7 +569,7 @@ class PageOverviewActivity : AppCompatActivity() {
                 "${position + 1}"
             }
 
-            val cacheKey = NotebookThumbnailCache.buildPageKey(page)
+            val cacheKey = NotebookThumbnailCache.buildPageKey(page, editorWidthPx, editorHeightPx)
             b.overviewThumbImage.tag = cacheKey
             val cached = NotebookThumbnailCache.getCached(cacheKey)
             if (cached != null) {
@@ -564,6 +582,8 @@ class PageOverviewActivity : AppCompatActivity() {
                     repository = repository,
                     pdfPath = nb.pdfPath,
                     page = page,
+                    editorWidthPx = editorWidthPx,
+                    editorHeightPx = editorHeightPx,
                     isStillNeeded = { b.overviewThumbImage.tag == cacheKey },
                 ) { loadedKey, bmp ->
                     if (b.overviewThumbImage.tag == loadedKey && bmp != null && !bmp.isRecycled) {
@@ -582,6 +602,8 @@ class PageOverviewActivity : AppCompatActivity() {
                         repository = repository,
                         pdfPath = nb.pdfPath,
                         page = pages[pfIdx],
+                        editorWidthPx = editorWidthPx,
+                        editorHeightPx = editorHeightPx,
                     )
                 }
             }
@@ -618,6 +640,8 @@ class PageOverviewActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_NOTEBOOK_ID = "extra_notebook_id"
         const val EXTRA_CURRENT_PAGE_INDEX = "extra_current_page_index"
+        const val EXTRA_EDITOR_WIDTH_PX = "extra_editor_width_px"
+        const val EXTRA_EDITOR_HEIGHT_PX = "extra_editor_height_px"
         const val RESULT_SELECTED_PAGE_INDEX = "result_selected_page_index"
         const val RESULT_PAGES_MODIFIED = "result_pages_modified"
 

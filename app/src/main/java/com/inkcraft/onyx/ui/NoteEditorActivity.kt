@@ -53,6 +53,7 @@ import com.inkcraft.onyx.model.FolderRecord
 import com.inkcraft.onyx.model.NotebookRecord
 import com.inkcraft.onyx.model.NotebookScrollMode
 import com.inkcraft.onyx.model.PageImage
+import com.inkcraft.onyx.model.PagePreviewGeometry
 import com.inkcraft.onyx.model.PageRecord
 import com.inkcraft.onyx.model.PageTemplate
 import com.inkcraft.onyx.model.PdfExportQuality
@@ -2688,6 +2689,9 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         val isSplit = binding.splitTopPane.visibility == View.VISIBLE
         if (!isSplit && surfaceView.height > 0) {
             fullScreenCanvasHeightPx = maxOf(fullScreenCanvasHeightPx, surfaceView.height)
+            if (surfaceView.width > 0 && surfaceView.height >= surfaceView.width) {
+                AppUiPrefs.setLastMeasuredCanvasSizePx(this, surfaceView.width, surfaceView.height)
+            }
         }
         penManager.setLogicalPageHeightPx(computeLogicalPageHeightPx())
         val activePage = pages.getOrNull(currentPageIdx)
@@ -3129,7 +3133,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 .subscribe({ (allVirtualShapes, w, pageH) ->
                     currentPageDirty = false
                     val now = System.currentTimeMillis()
-                    val saveW = maxOf(w, pagesSnapshot.firstOrNull()?.widthPx ?: 0)
+                    val (saveW, _) = PagePreviewGeometry.resolveSaveDimensions(
+                        canvasWidthPx = w,
+                        canvasHeightPx = pageH,
+                        logicalPageHeightPx = pageH,
+                        existingPageWidthPx = pagesSnapshot.firstOrNull()?.widthPx ?: 0,
+                        existingPageHeightPx = pageH,
+                    )
                     val buckets = partitionVirtualShapesByPage(allVirtualShapes, pagesSnapshot.size, pageH)
                     ioExecutor.execute {
                         pagesSnapshot.forEachIndexed { idx, p ->
@@ -3157,8 +3167,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             .subscribe({ (shapes, w, h) ->
                 currentPageDirty = false
                 val now = System.currentTimeMillis()
-                val saveW = maxOf(page.widthPx, w)
-                val saveH = maxOf(page.heightPx, penManager.logicalPageHeightPx, h)
+                val (saveW, saveH) = PagePreviewGeometry.resolveSaveDimensions(
+                    canvasWidthPx = w,
+                    canvasHeightPx = h,
+                    logicalPageHeightPx = penManager.logicalPageHeightPx,
+                    existingPageWidthPx = page.widthPx,
+                    existingPageHeightPx = page.heightPx,
+                )
                 if (pageIdx in pages.indices && pages[pageIdx].id == pageId) {
                     pages[pageIdx] = pages[pageIdx].copy(updatedAt = now, widthPx = saveW, heightPx = saveH)
                 }
@@ -3191,7 +3206,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 val pagesSnapshot = pages.toList()
                 if (pagesSnapshot.isEmpty()) return
                 val a4H = penManager.continuousA4PageHeight
-                val saveW = maxOf(penManager.canvasWidth, pagesSnapshot.first().widthPx)
+                val (saveW, _) = PagePreviewGeometry.resolveSaveDimensions(
+                    canvasWidthPx = penManager.canvasWidth,
+                    canvasHeightPx = a4H,
+                    logicalPageHeightPx = a4H,
+                    existingPageWidthPx = pagesSnapshot.first().widthPx,
+                    existingPageHeightPx = a4H,
+                )
                 val buckets = partitionVirtualShapesByPage(penManager.snapshotShapesForSave(), pagesSnapshot.size, a4H)
                 currentPageDirty = false
                 pagesSnapshot.forEachIndexed { idx, p ->
@@ -3206,8 +3227,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         val page = pages.getOrNull(currentPageIdx) ?: return
         try {
             val shapes = penManager.snapshotShapesForSave()
-            val saveW = maxOf(page.widthPx, penManager.canvasWidth)
-            val saveH = maxOf(page.heightPx, penManager.logicalPageHeightPx, penManager.canvasHeight)
+            val (saveW, saveH) = PagePreviewGeometry.resolveSaveDimensions(
+                canvasWidthPx = penManager.canvasWidth,
+                canvasHeightPx = penManager.canvasHeight,
+                logicalPageHeightPx = penManager.logicalPageHeightPx,
+                existingPageWidthPx = page.widthPx,
+                existingPageHeightPx = page.heightPx,
+            )
             currentPageDirty = false
             repository.savePageShapes(nb.id, page.id, shapes, saveW, saveH)
             NotebookThumbnailCache.invalidateNotebook(this, nb.id)
@@ -3643,6 +3669,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
         EditorialSheetHelper.attachEinkScrollIndicator(
             scrollView = sheetBinding.editorSettingsScroll,
+            scrollRail = sheetBinding.editorSettingsScrollRail,
             indicatorContainer = sheetBinding.editorSettingsScrollHintContainer,
             indicatorLabel = sheetBinding.txtEditorSettingsScrollHint,
             rootToInvalidate = sheetBinding.root,
@@ -3725,6 +3752,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         syncSheetState()
         EditorialSheetHelper.attachEinkScrollIndicator(
             scrollView = sheetBinding.storageSettingsScroll,
+            scrollRail = sheetBinding.storageSettingsScrollRail,
             indicatorContainer = sheetBinding.storageSettingsScrollHintContainer,
             indicatorLabel = sheetBinding.txtStorageSettingsScrollHint,
             rootToInvalidate = sheetBinding.root,
@@ -3755,9 +3783,17 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         saveCurrentPageAsync {
             launchingExternalActivity = true
             pauseRawDrawing()
+            val editorW = penManager.canvasWidth.takeIf { it > 0 } ?: surfaceView.width
+            val editorH = if (isContinuousNotebook) {
+                penManager.continuousA4PageHeight
+            } else {
+                penManager.getLogicalPageHeight(penManager.canvasHeight).takeIf { it > 0 } ?: surfaceView.height
+            }
             val intent = Intent(this, PageOverviewActivity::class.java)
                 .putExtra(PageOverviewActivity.EXTRA_NOTEBOOK_ID, nb.id)
                 .putExtra(PageOverviewActivity.EXTRA_CURRENT_PAGE_INDEX, currentPageIdx)
+                .putExtra(PageOverviewActivity.EXTRA_EDITOR_WIDTH_PX, editorW)
+                .putExtra(PageOverviewActivity.EXTRA_EDITOR_HEIGHT_PX, editorH)
             pageOverviewLauncher.launch(intent)
         }
     }
@@ -4051,8 +4087,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             .subscribe({ (shapes, w, h) ->
                 splitPageDirty = false
                 val now = System.currentTimeMillis()
-                val saveW = maxOf(page.widthPx, w)
-                val saveH = maxOf(page.heightPx, penManager.logicalPageHeightPx, h)
+                val (saveW, saveH) = PagePreviewGeometry.resolveSaveDimensions(
+                    canvasWidthPx = w,
+                    canvasHeightPx = h,
+                    logicalPageHeightPx = penManager.logicalPageHeightPx,
+                    existingPageWidthPx = page.widthPx,
+                    existingPageHeightPx = page.heightPx,
+                )
                 if (pageIdx in splitPages.indices && splitPages[pageIdx].id == pageId) {
                     splitPages[pageIdx] = splitPages[pageIdx].copy(updatedAt = now, widthPx = saveW, heightPx = saveH)
                 }
@@ -4084,8 +4125,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         val page = splitPages.getOrNull(splitPageIdx) ?: return
         try {
             val shapes = penManager.snapshotSplitShapesForSave()
-            val saveW = maxOf(page.widthPx, penManager.canvasWidth)
-            val saveH = maxOf(page.heightPx, penManager.logicalPageHeightPx, penManager.canvasHeight)
+            val (saveW, saveH) = PagePreviewGeometry.resolveSaveDimensions(
+                canvasWidthPx = penManager.canvasWidth,
+                canvasHeightPx = penManager.canvasHeight,
+                logicalPageHeightPx = penManager.logicalPageHeightPx,
+                existingPageWidthPx = page.widthPx,
+                existingPageHeightPx = page.heightPx,
+            )
             splitPageDirty = false
             repository.savePageShapes(snb.id, page.id, shapes, saveW, saveH)
             NotebookThumbnailCache.invalidateNotebook(this, snb.id)
@@ -4292,8 +4338,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                             pdfPageIndex = topPage.pdfPageIndex,
                             images = images,
                             shapes = shapes,
-                            widthPx = if (topPage.widthPx > 0) topPage.widthPx else 1860,
-                            heightPx = if (topPage.heightPx > 0) topPage.heightPx else 2480,
+                            widthPx = if (topPage.widthPx > 0) topPage.widthPx else (penManager.canvasWidth.takeIf { it > 0 } ?: PagePreviewGeometry.DEFAULT_A4_WIDTH_PX),
+                            heightPx = if (topPage.heightPx > 0) topPage.heightPx else (penManager.getLogicalPageHeight(penManager.canvasHeight).takeIf { it > 0 } ?: PagePreviewGeometry.DEFAULT_A4_HEIGHT_PX),
                         )
                         mainHandler.post {
                             val intent = Intent(this, PdfSnipActivity::class.java)

@@ -26,6 +26,8 @@ object AppUiPrefs {
     private const val KEY_LIBRARY_VIEW_MODE = "library_view_mode"
     private const val KEY_PDF_EXPORT_QUALITY = "pdf_export_quality"
     private const val KEY_HIGHLIGHTER_DARKNESS = "highlighter_eink_darkness"
+    private const val KEY_MEASURED_CANVAS_W = "measured_canvas_width_px"
+    private const val KEY_MEASURED_CANVAS_H = "measured_canvas_height_px"
 
     enum class HighlighterDarkness(val id: String, val label: String, val level: Int) {
         LIGHT("light", "Light", StrokeColor.DARKNESS_LIGHT),
@@ -135,6 +137,27 @@ object AppUiPrefs {
             .putString(KEY_HIGHLIGHTER_DARKNESS, mode.id)
             .apply()
         StrokeColor.setHighlighterDarknessLevel(mode.level)
+    }
+
+    fun getLastMeasuredCanvasSizePx(context: Context): Pair<Int, Int> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val w = prefs.getInt(KEY_MEASURED_CANVAS_W, 0)
+        val h = prefs.getInt(KEY_MEASURED_CANVAS_H, 0)
+        return if (w > 0 && h > 0) w to h else 0 to 0
+    }
+
+    fun setLastMeasuredCanvasSizePx(context: Context, widthPx: Int, heightPx: Int) {
+        if (widthPx <= 0 || heightPx <= 0) return
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.getInt(KEY_MEASURED_CANVAS_W, 0) == widthPx &&
+            prefs.getInt(KEY_MEASURED_CANVAS_H, 0) == heightPx
+        ) {
+            return
+        }
+        prefs.edit()
+            .putInt(KEY_MEASURED_CANVAS_W, widthPx)
+            .putInt(KEY_MEASURED_CANVAS_H, heightPx)
+            .apply()
     }
 
     /**
