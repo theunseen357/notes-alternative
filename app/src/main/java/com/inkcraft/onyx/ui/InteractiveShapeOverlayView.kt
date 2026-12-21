@@ -27,6 +27,7 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
 ) : View(context, attrs) {
 
     private var activeState: AutoShapeRecognizer.InteractiveShapeState? = null
+    private var activeGridSnap: AutoShapeRecognizer.GridSnapSpec? = null
     private var viewport: ViewportState = ViewportState.IDENTITY
     private var paneOriginY: Float = 0f
     private var lastInvalidateUptimeMs: Long = 0L
@@ -71,8 +72,10 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
         strokeColor: Int,
         strokeWidthPx: Float,
         dashed: Boolean = false,
+        gridSnap: AutoShapeRecognizer.GridSnapSpec? = null,
     ) {
         activeState = initialState
+        activeGridSnap = gridSnap
         viewport = currentViewport
         paneOriginY = paneTopY
         shapePaint.color = strokeColor
@@ -95,9 +98,10 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
 
     fun updateLiveTip(pageX: Float, pageY: Float) {
         val current = activeState ?: return
-        val next = AutoShapeRecognizer.updateInteractiveTip(current, pageX, pageY)
+        val next = AutoShapeRecognizer.updateInteractiveTip(current, pageX, pageY, activeGridSnap)
         val snapChanged = next.snapOrientation != current.snapOrientation ||
-            next.isAspectSnapped != current.isAspectSnapped
+            next.isAspectSnapped != current.isAspectSnapped ||
+            (activeGridSnap != null && (next.endX != current.endX || next.endY != current.endY || next.rx != current.rx || next.ry != current.ry))
         activeState = next
         val now = SystemClock.uptimeMillis()
         if (snapChanged || now - lastInvalidateUptimeMs >= UPDATE_INTERVAL_MS) {
@@ -109,6 +113,7 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
     fun finishAndHide(): AutoShapeRecognizer.InteractiveShapeState? {
         val finalState = activeState
         activeState = null
+        activeGridSnap = null
         visibility = GONE
         invalidate()
         return finalState
@@ -116,6 +121,7 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
 
     fun cancelAndHide() {
         activeState = null
+        activeGridSnap = null
         visibility = GONE
         invalidate()
     }
@@ -133,6 +139,10 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
                 val x2 = toScreenX(s.endX)
                 val y2 = toScreenY(s.endY)
                 canvas.drawLine(x1, y1, x2, y2, shapePaint)
+                if (activeGridSnap != null) {
+                    canvas.drawCircle(x1, y1, 4.5f, anchorDotPaint)
+                    canvas.drawCircle(x2, y2, 4.5f, anchorDotPaint)
+                }
                 if (s.snapOrientation != AutoShapeRecognizer.SnapOrientation.NONE && hypot(x2 - x1, y2 - y1) >= 12f) {
                     drawSnapDashedGuides(canvas, x1, y1, x2, y2, s.snapOrientation)
                 }
@@ -147,6 +157,10 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
                 canvas.drawLine(x1, y1, x2, y2, shapePaint)
                 canvas.drawLine(x2, y2, toScreenX(w1.x), toScreenY(w1.y), shapePaint)
                 canvas.drawLine(x2, y2, toScreenX(w2.x), toScreenY(w2.y), shapePaint)
+                if (activeGridSnap != null) {
+                    canvas.drawCircle(x1, y1, 4.5f, anchorDotPaint)
+                    canvas.drawCircle(x2, y2, 4.5f, anchorDotPaint)
+                }
                 if (s.snapOrientation != AutoShapeRecognizer.SnapOrientation.NONE && hypot(x2 - x1, y2 - y1) >= 12f) {
                     drawSnapDashedGuides(canvas, x1, y1, x2, y2, s.snapOrientation)
                 }

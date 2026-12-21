@@ -6,15 +6,15 @@
     android:background="@drawable/bg_editorial_sheet"
     android:orientation="vertical">
 
-    <!-- Sticky Sheet Header (ALWAYS visible at Standard, Large, and Extra Large UI scales!) -->
+    <!-- Compact Sticky Sheet Header -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="20dp"
-        android:paddingTop="16dp"
-        android:paddingBottom="12dp">
+        android:paddingHorizontal="18dp"
+        android:paddingTop="12dp"
+        android:paddingBottom="10dp">
 
         <LinearLayout
             android:layout_width="0dp"
@@ -31,31 +31,31 @@
                 android:maxLines="1"
                 android:text="Notebook Settings"
                 android:textColor="@color/black"
-                android:textSize="18sp"
+                android:textSize="16sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/txt_settings_subtitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
+                android:layout_marginTop="1dp"
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:text="Page 1 of 1"
                 android:textColor="@color/eink_muted"
-                android:textSize="12sp" />
+                android:textSize="11.5sp" />
         </LinearLayout>
 
         <TextView
             android:id="@+id/btn_settings_done"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
+            android:layout_height="32dp"
             android:background="@drawable/bg_island_active"
             android:gravity="center"
-            android:paddingHorizontal="18dp"
+            android:paddingHorizontal="16dp"
             android:text="Done"
             android:textColor="@color/white"
-            android:textSize="13sp"
+            android:textSize="12.5sp"
             android:textStyle="bold" />
     </LinearLayout>
 
@@ -64,7 +64,7 @@
         android:layout_height="1dp"
         android:background="#FFD4D4D4" />
 
-    <!-- Bounded Scrollable Body + High-Contrast Pure-Canvas E-Ink Scroll Rail (never black-on-black!) -->
+    <!-- Bounded Scrollable Body + High-Contrast Pure-Canvas E-Ink Scroll Rail -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -83,887 +83,922 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:paddingStart="20dp"
-                android:paddingTop="14dp"
-                android:paddingEnd="12dp"
-                android:paddingBottom="20dp">
+                android:paddingStart="18dp"
+                android:paddingTop="10dp"
+                android:paddingEnd="10dp"
+                android:paddingBottom="14dp">
 
-        <!-- Section 0: Current Page Title & Bookmark (Outline & Tags) -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="14dp"
-            android:background="@drawable/bg_editorial_tile"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:padding="12dp">
+                <!-- ═══════════ 1. PAGE & NOTEBOOK ═══════════ -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_editorial_tile"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="10dp"
+                    android:paddingVertical="8dp">
 
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
-                android:layout_weight="1"
-                android:orientation="vertical">
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
 
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:letterSpacing="0.06"
+                            android:text="PAGE OUTLINE &amp; BOOKMARK"
+                            android:textColor="@color/eink_muted"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/txt_current_page_title"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1dp"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:text="Untitled page"
+                            android:textColor="@color/black"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/btn_toggle_page_bookmark"
+                        android:layout_width="wrap_content"
+                        android:layout_height="28dp"
+                        android:layout_marginEnd="5dp"
+                        android:background="@drawable/bg_seg_normal"
+                        android:gravity="center"
+                        android:paddingHorizontal="10dp"
+                        android:text="☆ Star"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btn_edit_page_title"
+                        android:layout_width="wrap_content"
+                        android:layout_height="28dp"
+                        android:background="@drawable/bg_editorial_pill_btn"
+                        android:gravity="center"
+                        android:paddingHorizontal="10dp"
+                        android:text="Title"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <!-- Page Flow + Visual Page Template Picker (hidden on PDF pages) -->
+                <LinearLayout
+                    android:id="@+id/section_page_template"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:orientation="vertical">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="10dp"
+                            android:letterSpacing="0.06"
+                            android:text="PAGE FLOW"
+                            android:textColor="@color/eink_muted"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/seg_editor_flow_paged"
+                            android:layout_width="0dp"
+                            android:layout_height="29dp"
+                            android:layout_marginEnd="5dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_seg_normal"
+                            android:gravity="center"
+                            android:text="Paged A4"
+                            android:textColor="@color/black"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/seg_editor_flow_continuous"
+                            android:layout_width="0dp"
+                            android:layout_height="29dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_seg_normal"
+                            android:gravity="center"
+                            android:text="Infinite Scroll"
+                            android:textColor="@color/black"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:letterSpacing="0.06"
+                            android:text="PAGE TEMPLATE"
+                            android:textColor="@color/eink_muted"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/seg_template_scope_page"
+                            android:layout_width="wrap_content"
+                            android:layout_height="25dp"
+                            android:layout_marginEnd="5dp"
+                            android:background="@drawable/bg_seg_selected"
+                            android:gravity="center"
+                            android:paddingHorizontal="9dp"
+                            android:text="This Page"
+                            android:textColor="@color/white"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/seg_template_scope_all"
+                            android:layout_width="wrap_content"
+                            android:layout_height="25dp"
+                            android:background="@drawable/bg_seg_normal"
+                            android:gravity="center"
+                            android:paddingHorizontal="9dp"
+                            android:text="All Pages"
+                            android:textColor="@color/black"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <HorizontalScrollView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:overScrollMode="never"
+                        android:scrollbars="none">
+
+                        <LinearLayout
+                            android:id="@+id/template_cards_container"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal" />
+                    </HorizontalScrollView>
+
+                    <TextView
+                        android:id="@+id/btn_apply_template_all_pages"
+                        android:layout_width="match_parent"
+                        android:layout_height="30dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_editorial_pill_btn"
+                        android:gravity="center"
+                        android:paddingHorizontal="12dp"
+                        android:text="Apply to Entire Notebook"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="11dp"
+                    android:background="#FFE0E0E0" />
+
+                <!-- ═══════════ 2. WRITING & SHAPES ═══════════ -->
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:letterSpacing="0.06"
-                    android:text="CURRENT PAGE OUTLINE &amp; BOOKMARK"
+                    android:text="AUTO-SHAPE HOLD TIME"
                     android:textColor="@color/eink_muted"
                     android:textSize="10sp"
                     android:textStyle="bold" />
 
-                <TextView
-                    android:id="@+id/txt_current_page_title"
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="3dp"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:text="Untitled page"
-                    android:textColor="@color/black"
-                    android:textSize="13.5sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
+                    android:layout_marginTop="5dp"
+                    android:orientation="horizontal">
 
-            <TextView
-                android:id="@+id/btn_toggle_page_bookmark"
-                android:layout_width="wrap_content"
-                android:layout_height="34dp"
-                android:layout_marginEnd="6dp"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:paddingHorizontal="12dp"
-                android:text="☆ Star"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
+                    <TextView
+                        android:id="@+id/seg_shape_off"
+                        android:layout_width="0dp"
+                        android:layout_height="30dp"
+                        android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_seg_normal"
+                        android:gravity="center"
+                        android:text="Off"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
 
-            <TextView
-                android:id="@+id/btn_edit_page_title"
-                android:layout_width="wrap_content"
-                android:layout_height="34dp"
-                android:background="@drawable/bg_editorial_pill_btn"
-                android:gravity="center"
-                android:paddingHorizontal="12dp"
-                android:text="Title"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-        </LinearLayout>
+                    <TextView
+                        android:id="@+id/seg_shape_350"
+                        android:layout_width="0dp"
+                        android:layout_height="30dp"
+                        android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_seg_normal"
+                        android:gravity="center"
+                        android:text="350ms"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
 
-        <!-- Section 1: Partial Pen-Up Refresh -->
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:letterSpacing="0.06"
-            android:text="PARTIAL PEN-UP REFRESH"
-            android:textColor="@color/eink_muted"
-            android:textSize="11sp"
-            android:textStyle="bold" />
+                    <TextView
+                        android:id="@+id/seg_shape_550"
+                        android:layout_width="0dp"
+                        android:layout_height="30dp"
+                        android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_seg_normal"
+                        android:gravity="center"
+                        android:text="550ms"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
 
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:orientation="horizontal">
+                    <TextView
+                        android:id="@+id/seg_shape_800"
+                        android:layout_width="0dp"
+                        android:layout_height="30dp"
+                        android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_seg_normal"
+                        android:gravity="center"
+                        android:text="800ms"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
 
-            <TextView
-                android:id="@+id/seg_refresh_off"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="Off"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
+                    <TextView
+                        android:id="@+id/seg_shape_1100"
+                        android:layout_width="0dp"
+                        android:layout_height="30dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_seg_normal"
+                        android:gravity="center"
+                        android:text="1100ms"
+                        android:textColor="@color/black"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
 
-            <TextView
-                android:id="@+id/seg_refresh_300"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="300ms"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/seg_refresh_450"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="450ms"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/seg_refresh_700"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="700ms"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-
-        <!-- Section 1.5: Post-Move / Zoom De-Ghosting Mode -->
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:letterSpacing="0.06"
-            android:text="CLEANUP AFTER ZOOM &amp; LASSO"
-            android:textColor="@color/eink_muted"
-            android:textSize="11sp"
-            android:textStyle="bold" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/seg_deghost_regal"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="Flashless Regal"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/seg_deghost_gc"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="Full Refresh (GC)"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-
-        <!-- Section 1.7: Highlighter E-Ink Darkness -->
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:letterSpacing="0.06"
-            android:text="HIGHLIGHTER E-INK DARKNESS"
-            android:textColor="@color/eink_muted"
-            android:textSize="11sp"
-            android:textStyle="bold" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/seg_hl_light"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="Light"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/seg_hl_medium"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="Medium"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/seg_hl_dark"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="Dark"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/seg_hl_extra"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="Extra Dark"
-                android:textColor="@color/black"
-                android:textSize="11.5sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="5dp"
-            android:text="Controls marker visibility on E-Ink • PDF exports always keep full color"
-            android:textColor="@color/eink_muted"
-            android:textSize="11sp" />
-
-        <!-- Section 2: Auto-Shape Hold Time -->
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:letterSpacing="0.06"
-            android:text="AUTO-SHAPE HOLD TIME"
-            android:textColor="@color/eink_muted"
-            android:textSize="11sp"
-            android:textStyle="bold" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/seg_shape_off"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="5dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="Off"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/seg_shape_350"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="5dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="350ms"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/seg_shape_550"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="5dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="550ms"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/seg_shape_800"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="5dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="800ms"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/seg_shape_1100"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="1100ms"
-                android:textColor="@color/black"
-                android:textSize="11sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-
-        <!-- Section 2.5: Stylus Side-Button Double-Click (Hover) -->
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:letterSpacing="0.06"
-            android:text="STYLUS BUTTON DOUBLE-CLICK (HOVER)"
-            android:textColor="@color/eink_muted"
-            android:textSize="11sp"
-            android:textStyle="bold" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/seg_btn_none"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="Off"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/seg_btn_undo"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="Undo"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/seg_btn_redo"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="Redo"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/seg_btn_lasso"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="Lasso"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/seg_btn_eraser"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="Eraser"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/seg_btn_last_pen"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="Last Pen"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/seg_btn_refresh"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="Refresh"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="5dp"
-            android:text="Double-click side button while hovering within ~1.5 cm of screen"
-            android:textColor="@color/eink_muted"
-            android:textSize="11sp" />
-
-        <!-- Section 3: Visual Page Template Picker -->
-        <LinearLayout
-            android:id="@+id/section_page_template"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:orientation="vertical">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:letterSpacing="0.06"
-                android:text="PAGE FLOW"
-                android:textColor="@color/eink_muted"
-                android:textSize="11sp"
-                android:textStyle="bold" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:layout_marginBottom="14dp"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/seg_editor_flow_paged"
-                    android:layout_width="0dp"
-                    android:layout_height="36dp"
-                    android:layout_marginEnd="6dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_seg_normal"
-                    android:gravity="center"
-                    android:text="Paged A4"
-                    android:textColor="@color/black"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/seg_editor_flow_continuous"
-                    android:layout_width="0dp"
-                    android:layout_height="36dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_seg_normal"
-                    android:gravity="center"
-                    android:text="Infinite Scroll A4"
-                    android:textColor="@color/black"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:layout_width="0dp"
+                <!-- Side-by-side compact toggles: Snap to Grid + Scribble Erase -->
+                <LinearLayout
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="6dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_editorial_tile"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="10dp"
+                        android:paddingVertical="7dp">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:text="Snap to Grid"
+                            android:textColor="@color/black"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btn_toggle_snap_to_grid"
+                            android:layout_width="46dp"
+                            android:layout_height="26dp"
+                            android:background="@drawable/bg_seg_selected"
+                            android:gravity="center"
+                            android:text="ON"
+                            android:textColor="@color/white"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_editorial_tile"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="10dp"
+                        android:paddingVertical="7dp">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:text="Scribble Erase"
+                            android:textColor="@color/black"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btn_toggle_scribble_erase"
+                            android:layout_width="46dp"
+                            android:layout_height="26dp"
+                            android:background="@drawable/bg_seg_normal"
+                            android:gravity="center"
+                            android:text="ON"
+                            android:textColor="@color/black"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Stylus Side-Button Double-Click (Hover) -->
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
                     android:letterSpacing="0.06"
-                    android:text="PAGE TEMPLATE"
+                    android:text="STYLUS BUTTON 2× CLICK (HOVER)"
                     android:textColor="@color/eink_muted"
-                    android:textSize="11sp"
+                    android:textSize="10sp"
                     android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/seg_template_scope_page"
-                    android:layout_width="wrap_content"
-                    android:layout_height="28dp"
-                    android:layout_marginEnd="6dp"
-                    android:background="@drawable/bg_seg_selected"
-                    android:gravity="center"
-                    android:paddingHorizontal="10dp"
-                    android:text="This Page"
-                    android:textColor="@color/white"
-                    android:textSize="11sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/seg_template_scope_all"
-                    android:layout_width="wrap_content"
-                    android:layout_height="28dp"
-                    android:background="@drawable/bg_seg_normal"
-                    android:gravity="center"
-                    android:paddingHorizontal="10dp"
-                    android:text="All Pages"
-                    android:textColor="@color/black"
-                    android:textSize="11sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <HorizontalScrollView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:overScrollMode="never"
-                android:scrollbars="none">
 
                 <LinearLayout
-                    android:id="@+id/template_cards_container"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="horizontal" />
-            </HorizontalScrollView>
+                    android:layout_marginTop="5dp"
+                    android:orientation="horizontal">
 
-            <TextView
-                android:id="@+id/btn_apply_template_all_pages"
-                android:layout_width="match_parent"
-                android:layout_height="38dp"
-                android:layout_marginTop="10dp"
-                android:background="@drawable/bg_editorial_pill_btn"
-                android:gravity="center"
-                android:paddingHorizontal="14dp"
-                android:text="Apply to Entire Notebook"
-                android:textColor="@color/black"
-                android:textSize="12.5sp"
-                android:textStyle="bold" />
-        </LinearLayout>
+                    <TextView
+                        android:id="@+id/seg_btn_none"
+                        android:layout_width="0dp"
+                        android:layout_height="28dp"
+                        android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_seg_normal"
+                        android:gravity="center"
+                        android:text="Off"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
 
-        <!-- Section 4: Scribble-to-Erase Toggle -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:background="@drawable/bg_editorial_tile"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="14dp"
-            android:paddingVertical="12dp">
+                    <TextView
+                        android:id="@+id/seg_btn_undo"
+                        android:layout_width="0dp"
+                        android:layout_height="28dp"
+                        android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_seg_normal"
+                        android:gravity="center"
+                        android:text="Undo"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
 
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:orientation="vertical">
+                    <TextView
+                        android:id="@+id/seg_btn_redo"
+                        android:layout_width="0dp"
+                        android:layout_height="28dp"
+                        android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_seg_normal"
+                        android:gravity="center"
+                        android:text="Redo"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
 
+                    <TextView
+                        android:id="@+id/seg_btn_lasso"
+                        android:layout_width="0dp"
+                        android:layout_height="28dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_seg_normal"
+                        android:gravity="center"
+                        android:text="Lasso"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/seg_btn_eraser"
+                        android:layout_width="0dp"
+                        android:layout_height="28dp"
+                        android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_seg_normal"
+                        android:gravity="center"
+                        android:text="Eraser"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/seg_btn_last_pen"
+                        android:layout_width="0dp"
+                        android:layout_height="28dp"
+                        android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_seg_normal"
+                        android:gravity="center"
+                        android:text="Last Pen"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/seg_btn_refresh"
+                        android:layout_width="0dp"
+                        android:layout_height="28dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_seg_normal"
+                        android:gravity="center"
+                        android:text="Refresh"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="11dp"
+                    android:background="#FFE0E0E0" />
+
+                <!-- ═══════════ 3. E-INK DISPLAY ═══════════ -->
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Scribble to Erase"
-                    android:textColor="@color/black"
-                    android:textSize="14sp"
+                    android:letterSpacing="0.06"
+                    android:text="PEN-UP PARTIAL REFRESH"
+                    android:textColor="@color/eink_muted"
+                    android:textSize="10sp"
                     android:textStyle="bold" />
 
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="5dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/seg_refresh_off"
+                        android:layout_width="0dp"
+                        android:layout_height="30dp"
+                        android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_seg_normal"
+                        android:gravity="center"
+                        android:text="Off"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/seg_refresh_300"
+                        android:layout_width="0dp"
+                        android:layout_height="30dp"
+                        android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_seg_normal"
+                        android:gravity="center"
+                        android:text="300ms"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/seg_refresh_450"
+                        android:layout_width="0dp"
+                        android:layout_height="30dp"
+                        android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_seg_normal"
+                        android:gravity="center"
+                        android:text="450ms"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/seg_refresh_700"
+                        android:layout_width="0dp"
+                        android:layout_height="30dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_seg_normal"
+                        android:gravity="center"
+                        android:text="700ms"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="8dp"
+                        android:letterSpacing="0.05"
+                        android:text="AFTER MOVE"
+                        android:textColor="@color/eink_muted"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/seg_deghost_regal"
+                        android:layout_width="0dp"
+                        android:layout_height="29dp"
+                        android:layout_marginEnd="5dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_seg_normal"
+                        android:gravity="center"
+                        android:text="Flashless Regal"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/seg_deghost_gc"
+                        android:layout_width="0dp"
+                        android:layout_height="29dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_seg_normal"
+                        android:gravity="center"
+                        android:text="Full Refresh (GC)"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:text="Scribble back-and-forth over ink to erase it instantly"
+                    android:layout_marginTop="9dp"
+                    android:letterSpacing="0.06"
+                    android:text="MARKER E-INK DARKNESS (PDF STAYS COLOR)"
                     android:textColor="@color/eink_muted"
-                    android:textSize="11sp" />
-            </LinearLayout>
-
-            <TextView
-                android:id="@+id/btn_toggle_scribble_erase"
-                android:layout_width="64dp"
-                android:layout_height="32dp"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="ON"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-
-        <!-- Section 4.1: Pen Proximity Indicator Toggle -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:background="@drawable/bg_editorial_tile"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="14dp"
-            android:paddingVertical="12dp">
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:orientation="vertical">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Pen Proximity Indicator"
-                    android:textColor="@color/black"
-                    android:textSize="14sp"
+                    android:textSize="10sp"
                     android:textStyle="bold" />
 
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="5dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/seg_hl_light"
+                        android:layout_width="0dp"
+                        android:layout_height="29dp"
+                        android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_seg_normal"
+                        android:gravity="center"
+                        android:text="Light"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/seg_hl_medium"
+                        android:layout_width="0dp"
+                        android:layout_height="29dp"
+                        android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_seg_normal"
+                        android:gravity="center"
+                        android:text="Medium"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/seg_hl_dark"
+                        android:layout_width="0dp"
+                        android:layout_height="29dp"
+                        android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_seg_normal"
+                        android:gravity="center"
+                        android:text="Dark"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/seg_hl_extra"
+                        android:layout_width="0dp"
+                        android:layout_height="29dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_seg_normal"
+                        android:gravity="center"
+                        android:text="Extra Dark"
+                        android:textColor="@color/black"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="11dp"
+                    android:background="#FFE0E0E0" />
+
+                <!-- ═══════════ 4. INTERFACE & LAYOUT ═══════════ -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="2"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:letterSpacing="0.06"
+                            android:text="SIDE RAIL"
+                            android:textColor="@color/eink_muted"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="5dp"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/seg_rail_left"
+                                android:layout_width="0dp"
+                                android:layout_height="29dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_seg_normal"
+                                android:gravity="center"
+                                android:text="Left"
+                                android:textColor="@color/black"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/seg_rail_right"
+                                android:layout_width="0dp"
+                                android:layout_height="29dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_seg_normal"
+                                android:gravity="center"
+                                android:text="Right"
+                                android:textColor="@color/black"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="3"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:letterSpacing="0.06"
+                            android:text="UI SIZE"
+                            android:textColor="@color/eink_muted"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="5dp"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/seg_editor_ui_standard"
+                                android:layout_width="0dp"
+                                android:layout_height="29dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_seg_normal"
+                                android:gravity="center"
+                                android:text="Std"
+                                android:textColor="@color/black"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/seg_editor_ui_large"
+                                android:layout_width="0dp"
+                                android:layout_height="29dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_seg_normal"
+                                android:gravity="center"
+                                android:text="Large"
+                                android:textColor="@color/black"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/seg_editor_ui_xlarge"
+                                android:layout_width="0dp"
+                                android:layout_height="29dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_seg_normal"
+                                android:gravity="center"
+                                android:text="XL"
+                                android:textColor="@color/black"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+                    </LinearLayout>
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_editorial_tile"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="10dp"
+                    android:paddingVertical="7dp">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:text="Pen Proximity Indicator (AWAY / NEAR / DOWN)"
+                        android:textColor="@color/black"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btn_toggle_pen_proximity"
+                        android:layout_width="46dp"
+                        android:layout_height="26dp"
+                        android:background="@drawable/bg_seg_normal"
+                        android:gravity="center"
+                        android:text="OFF"
+                        android:textColor="@color/black"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="11dp"
+                    android:background="#FFE0E0E0" />
+
+                <!-- ═══════════ 5. QUICK ACTIONS (Compact 3×2 Grid) ═══════════ -->
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:text="Live PEN: AWAY / NEAR / DOWN badge"
+                    android:letterSpacing="0.06"
+                    android:text="QUICK ACTIONS"
                     android:textColor="@color/eink_muted"
-                    android:textSize="11sp" />
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/tile_customize_toolbar"
+                        android:layout_width="0dp"
+                        android:layout_height="32dp"
+                        android:layout_marginEnd="5dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_editorial_pill_btn"
+                        android:gravity="center"
+                        android:text="Customize Rail"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tile_storage_settings"
+                        android:layout_width="0dp"
+                        android:layout_height="32dp"
+                        android:layout_marginEnd="5dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_editorial_pill_btn"
+                        android:gravity="center"
+                        android:text="Storage &amp; PDFs"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tile_pen_settings"
+                        android:layout_width="0dp"
+                        android:layout_height="32dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_editorial_pill_btn"
+                        android:gravity="center"
+                        android:text="Pen &amp; Brush"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="5dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/tile_lasso"
+                        android:layout_width="0dp"
+                        android:layout_height="32dp"
+                        android:layout_marginEnd="5dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_editorial_pill_btn"
+                        android:gravity="center"
+                        android:text="Lasso Select"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tile_zen_mode"
+                        android:layout_width="0dp"
+                        android:layout_height="32dp"
+                        android:layout_marginEnd="5dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_editorial_pill_btn"
+                        android:gravity="center"
+                        android:text="Zen Mode"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tile_clear_page"
+                        android:layout_width="0dp"
+                        android:layout_height="32dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_editorial_pill_btn"
+                        android:gravity="center"
+                        android:text="Clear Page"
+                        android:textColor="@color/black"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
             </LinearLayout>
-
-            <TextView
-                android:id="@+id/btn_toggle_pen_proximity"
-                android:layout_width="64dp"
-                android:layout_height="32dp"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="OFF"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-
-        <!-- Section 4.4: Side Rail Position -->
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:letterSpacing="0.06"
-            android:text="SIDE RAIL POSITION"
-            android:textColor="@color/eink_muted"
-            android:textSize="11sp"
-            android:textStyle="bold" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/seg_rail_left"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="Left Side"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/seg_rail_right"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="Right Side"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-
-        <!-- Section 4.5: UI Size -->
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:letterSpacing="0.06"
-            android:text="UI SIZE"
-            android:textColor="@color/eink_muted"
-            android:textSize="11sp"
-            android:textStyle="bold" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/seg_editor_ui_standard"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="Standard"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/seg_editor_ui_large"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="Large"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/seg_editor_ui_xlarge"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_seg_normal"
-                android:gravity="center"
-                android:text="Extra Large"
-                android:textColor="@color/black"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-
-        <!-- Section 5: Tools & Storage Action Tiles (2-column grid) -->
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:letterSpacing="0.06"
-            android:text="TOOLS &amp; ACTIONS"
-            android:textColor="@color/eink_muted"
-            android:textSize="11sp"
-            android:textStyle="bold" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/tile_customize_toolbar"
-                android:layout_width="0dp"
-                android:layout_height="44dp"
-                android:layout_marginEnd="8dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_editorial_tile"
-                android:gravity="center"
-                android:text="Customize Side Rail"
-                android:textColor="@color/black"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/tile_storage_settings"
-                android:layout_width="0dp"
-                android:layout_height="44dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_editorial_tile"
-                android:gravity="center"
-                android:text="Storage &amp; PDFs"
-                android:textColor="@color/black"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/tile_pen_settings"
-                android:layout_width="0dp"
-                android:layout_height="44dp"
-                android:layout_marginEnd="8dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_editorial_tile"
-                android:gravity="center"
-                android:text="Pen &amp; Brush"
-                android:textColor="@color/black"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/tile_lasso"
-                android:layout_width="0dp"
-                android:layout_height="44dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_editorial_tile"
-                android:gravity="center"
-                android:text="Lasso Select"
-                android:textColor="@color/black"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/tile_zen_mode"
-                android:layout_width="0dp"
-                android:layout_height="44dp"
-                android:layout_marginEnd="8dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_editorial_tile"
-                android:gravity="center"
-                android:text="Zen Fullscreen"
-                android:textColor="@color/black"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/tile_clear_page"
-                android:layout_width="0dp"
-                android:layout_height="44dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_editorial_tile"
-                android:gravity="center"
-                android:text="Clear Page Ink"
-                android:textColor="@color/black"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-
-        </LinearLayout>
         </ScrollView>
 
         <com.inkcraft.onyx.ui.EinkScrollRailView
@@ -993,11 +1028,11 @@
         <TextView
             android:id="@+id/txt_editor_settings_scroll_hint"
             android:layout_width="match_parent"
-            android:layout_height="34dp"
+            android:layout_height="30dp"
             android:gravity="center"
             android:text="↓  Scroll down for more"
             android:textColor="@color/black"
-            android:textSize="12sp"
+            android:textSize="11.5sp"
             android:textStyle="bold" />
     </LinearLayout>
 </LinearLayout>

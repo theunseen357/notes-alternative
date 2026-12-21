@@ -6,9 +6,11 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.round
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -35,6 +37,153 @@ object AutoShapeRecognizer {
     }
 
     data class Pt(val x: Float, val y: Float)
+
+    /**
+     * Exact page-space grid/line lattice matching [TemplateRenderer] so Hold-to-Snap shapes
+     * align with 0.0 px precision onto Grid, Medium Grid, Small Grid, Dotted, Lined, and Cornell pages.
+     * Supports repeated A4 pages in Infinite Scroll notebooks via [repeatPageHeight].
+     */
+    data class GridSnapSpec(
+        val originX: Float,
+        val originY: Float,
+        val stepX: Float,
+        val stepY: Float,
+        val minX: Float,
+        val maxX: Float,
+        val minY: Float,
+        val maxY: Float,
+        val repeatPageHeight: Float = 0f,
+    ) {
+        fun snapX(x: Float): Float {
+            if (stepX <= 0f) return x
+            val snapped = originX + round((x - originX) / stepX) * stepX
+            return snapped.coerceIn(minX, maxX)
+        }
+
+        fun snapY(y: Float): Float {
+            if (stepY <= 0f) return y
+            if (repeatPageHeight > 0f) {
+                val pageIdx = floor((y / repeatPageHeight).toDouble()).toInt().coerceAtLeast(0)
+                val pageBaseY = pageIdx * repeatPageHeight
+                val localY = y - pageBaseY
+                val localSnapped = (originY + round((localY - originY) / stepY) * stepY)
+                    .coerceIn(minY, maxY)
+                return pageBaseY + localSnapped
+            }
+            val snapped = originY + round((y - originY) / stepY) * stepY
+            return snapped.coerceIn(minY, maxY)
+        }
+
+        fun snapPoint(p: Pt): Pt = Pt(snapX(p.x), snapY(p.y))
+
+        val primaryStep: Float
+            get() = when {
+                stepX > 0f && stepY > 0f -> min(stepX, stepY)
+                stepX > 0f -> stepX
+                else -> stepY
+            }
+    }
+
+    fun buildGridSnapSpec(
+        pageWidth: Int,
+        pageHeight: Int,
+        template: PageTemplate?,
+        repeatPageHeight: Float = 0f,
+    ): GridSnapSpec? {
+        if (pageWidth <= 0 || pageHeight <= 0 || template == null) return null
+        return when (template) {
+            PageTemplate.GRID,
+            PageTemplate.MEDIUM_GRID,
+            PageTemplate.SMALL_GRID,
+            -> {
+                val g = TemplateRenderer.computeTemplateGridForPage(pageWidth, pageHeight, template) ?: return null
+                GridSnapSpec(
+                    originX = g.left,
+                    originY = g.top,
+                    stepX = g.step,
+                    stepY = g.step,
+                    minX = g.left,
+                    maxX = g.right,
+                    minY = g.top,
+                    maxY = g.bottom,
+                    repeatPageHeight = repeatPageHeight,
+                )
+            }
+
+            PageTemplate.DOTTED -> {
+                val step = max(44f, pageWidth / 24f)
+                val margin = step * 0.7f
+                val maxCol = floor(((pageWidth - margin - margin) / step).toDouble()).toInt().coerceAtLeast(0)
+                val maxRow = floor(((pageHeight - margin - margin) / step).toDouble()).toInt().coerceAtLeast(0)
+                GridSnapSpec(
+                    originX = margin,
+                    originY = margin,
+                    stepX = step,
+                    stepY = step,
+                    minX = margin,
+                    maxX = margin + maxCol * step,
+                    minY = margin,
+                    maxY = margin + maxRow * step,
+                    repeatPageHeight = repeatPageHeight,
+                )
+            }
+
+            PageTemplate.LINED -> {
+                val spacing = max(48f, pageHeight / 28f)
+                val topMargin = spacing * 1.8f
+                val maxRow = floor(((pageHeight - spacing * 0.5f - topMargin) / spacing).toDouble()).toInt().coerceAtLeast(0)
+                GridSnapSpec(
+                    originX = 0f,
+                    originY = topMargin,
+                    stepX = 0f,
+                    stepY = spacing,
+                    minX = 0f,
+                    maxX = pageWidth.toFloat(),
+                    minY = topMargin,
+                    maxY = topMargin + maxRow * spacing,
+                    repeatPageHeight = repeatPageHeight,
+                )
+            }
+
+            PageTemplate.WIDE_LINED -> {
+                val spacing = max(64f, pageHeight / 20f)
+                val topMargin = spacing * 1.8f
+                val maxRow = floor(((pageHeight - spacing * 0.5f - topMargin) / spacing).toDouble()).toInt().coerceAtLeast(0)
+                GridSnapSpec(
+                    originX = 0f,
+                    originY = topMargin,
+                    stepX = 0f,
+                    stepY = spacing,
+                    minX = 0f,
+                    maxX = pageWidth.toFloat(),
+                    minY = topMargin,
+                    maxY = topMargin + maxRow * spacing,
+                    repeatPageHeight = repeatPageHeight,
+                )
+            }
+
+            PageTemplate.CORNELL -> {
+                val headerY = pageHeight * 0.10f
+                val summaryY = pageHeight * 0.82f
+                val spacing = max(48f, (summaryY - headerY) / 22f)
+                val startY = headerY + spacing
+                val maxRow = floor(((pageHeight - spacing * 0.4f - startY) / spacing).toDouble()).toInt().coerceAtLeast(0)
+                GridSnapSpec(
+                    originX = 0f,
+                    originY = startY,
+                    stepX = 0f,
+                    stepY = spacing,
+                    minX = 0f,
+                    maxX = pageWidth.toFloat(),
+                    minY = headerY,
+                    maxY = startY + maxRow * spacing,
+                    repeatPageHeight = repeatPageHeight,
+                )
+            }
+
+            PageTemplate.BLANK -> null
+        }
+    }
 
     data class RecognitionResult(
         val kind: RecognizedKind,
@@ -70,7 +219,10 @@ object AutoShapeRecognizer {
         val triNormPts: List<Pt> = emptyList(),
     )
 
-    fun recognizeInteractive(source: TouchPointList): InteractiveShapeState? {
+    fun recognizeInteractive(
+        source: TouchPointList,
+        gridSnap: GridSnapSpec? = null,
+    ): InteractiveShapeState? {
         val raw = source.points
         if (raw == null || raw.size < 6) return null
         val pts = raw.mapNotNull { p -> if (p != null) Pt(p.x, p.y) else null }
@@ -82,11 +234,16 @@ object AutoShapeRecognizer {
         val lastTip = pts.last()
 
         return if (recognized.kind == RecognizedKind.LINE || recognized.kind == RecognizedKind.ARROW) {
-            val first = recognized.points.first()
-            val endPt = if (recognized.kind == RecognizedKind.ARROW) {
+            val rawFirst = recognized.points.first()
+            val rawEnd = if (recognized.kind == RecognizedKind.ARROW) {
                 recognized.arrowTip ?: recognized.points.last()
             } else {
                 recognized.points.last()
+            }
+            val first = gridSnap?.snapPoint(rawFirst) ?: rawFirst
+            var endPt = gridSnap?.snapPoint(rawEnd) ?: rawEnd
+            if (hypot(endPt.x - first.x, endPt.y - first.y) < 12f) {
+                endPt = rawEnd
             }
             val snap = detectLineSnapOrientation(first.x, first.y, endPt.x, endPt.y)
             InteractiveShapeState(
@@ -110,24 +267,55 @@ object AutoShapeRecognizer {
             var minY = Float.MAX_VALUE
             var maxX = -Float.MAX_VALUE
             var maxY = -Float.MAX_VALUE
-            for (p in recognized.points) {
+            val snappedTriVerts = if (recognized.kind == RecognizedKind.TRIANGLE && recognized.triangleVertices.size == 3 && gridSnap != null) {
+                val cand = recognized.triangleVertices.map { gridSnap.snapPoint(it) }
+                val area2 = abs((cand[1].x - cand[0].x) * (cand[2].y - cand[0].y) - (cand[1].y - cand[0].y) * (cand[2].x - cand[0].x))
+                if (area2 >= 400f) cand else recognized.triangleVertices
+            } else {
+                recognized.triangleVertices
+            }
+            val boundsSource = if (snappedTriVerts.size == 3) snappedTriVerts else recognized.points
+            for (p in boundsSource) {
                 if (p.x < minX) minX = p.x
                 if (p.y < minY) minY = p.y
                 if (p.x > maxX) maxX = p.x
                 if (p.y > maxY) maxY = p.y
             }
-            val cx = (minX + maxX) * 0.5f
-            val cy = (minY + maxY) * 0.5f
-            val rx = ((maxX - minX) * 0.5f).coerceAtLeast(16f)
-            val ry = ((maxY - minY) * 0.5f).coerceAtLeast(16f)
+            if (gridSnap != null && recognized.kind != RecognizedKind.TRIANGLE && recognized.kind != RecognizedKind.CIRCLE) {
+                val sMinX = gridSnap.snapX(minX)
+                val sMaxX = gridSnap.snapX(maxX)
+                val sMinY = gridSnap.snapY(minY)
+                val sMaxY = gridSnap.snapY(maxY)
+                if (sMaxX - sMinX >= 24f) {
+                    minX = sMinX
+                    maxX = sMaxX
+                }
+                if (sMaxY - sMinY >= 24f) {
+                    minY = sMinY
+                    maxY = sMaxY
+                }
+            }
+            var cx = (minX + maxX) * 0.5f
+            var cy = (minY + maxY) * 0.5f
+            var rx = ((maxX - minX) * 0.5f).coerceAtLeast(16f)
+            var ry = ((maxY - minY) * 0.5f).coerceAtLeast(16f)
+
+            if (gridSnap != null && recognized.kind == RecognizedKind.CIRCLE) {
+                cx = gridSnap.snapX(cx)
+                cy = gridSnap.snapY(cy)
+                val halfStep = (gridSnap.primaryStep * 0.5f).coerceAtLeast(16f)
+                val snappedR = (round(rx / halfStep) * halfStep).coerceAtLeast(halfStep)
+                rx = snappedR
+                ry = snappedR
+            }
             val initDist = hypot(lastTip.x - cx, lastTip.y - cy).coerceAtLeast(24f)
 
-            val triNorms = if (recognized.kind == RecognizedKind.TRIANGLE && recognized.triangleVertices.size == 3) {
+            val triNorms = if (recognized.kind == RecognizedKind.TRIANGLE && snappedTriVerts.size == 3) {
                 val boxW = (rx * 2f).coerceAtLeast(1f)
                 val boxH = (ry * 2f).coerceAtLeast(1f)
                 val left = cx - rx
                 val top = cy - ry
-                recognized.triangleVertices.map { v ->
+                snappedTriVerts.map { v ->
                     Pt(((v.x - left) / boxW).coerceIn(0f, 1f), ((v.y - top) / boxH).coerceIn(0f, 1f))
                 }
             } else {
@@ -205,25 +393,42 @@ object AutoShapeRecognizer {
     }
 
     /**
-     * Updates a live snapped shape as the user keeps holding and drags the stylus tip:
-     *  - LINE / ARROW: keeps start point anchored, freely adjusts length & angle, snapping cleanly
-     *    within ±4.5° to exact HORIZONTAL or VERTICAL with snapOrientation reported for guides.
-     *  - RECTANGLE / SQUARE / ELLIPSE / TRIANGLE: keeps the diagonally opposite corner anchored and lets
-     *    the user freely reshape width AND height independently with a gentle ±4.5% 1:1 aspect snap guide.
-     *  - CIRCLE: keeps center anchored and smoothly scales radius uniformly.
+     * Updates a live snapped shape as the user keeps holding and drags the stylus tip.
+     * When [gridSnap] is provided, endpoints / corners / circle radius snap magnetically to exact
+     * template grid intersections and ruled lines.
      */
-    fun updateInteractiveTip(state: InteractiveShapeState, tipX: Float, tipY: Float): InteractiveShapeState {
+    fun updateInteractiveTip(
+        state: InteractiveShapeState,
+        tipX: Float,
+        tipY: Float,
+        gridSnap: GridSnapSpec? = null,
+    ): InteractiveShapeState {
         return when (state.kind) {
             RecognizedKind.LINE,
             RecognizedKind.ARROW,
             -> {
-                val dx = tipX - state.anchorX
-                val dy = tipY - state.anchorY
-                val len = hypot(dx, dy)
-                val snap = if (len >= 20f) detectLineSnapOrientation(state.anchorX, state.anchorY, tipX, tipY, 4.5) else SnapOrientation.NONE
-                val endX = if (snap == SnapOrientation.VERTICAL) state.anchorX else tipX
-                val endY = if (snap == SnapOrientation.HORIZONTAL) state.anchorY else tipY
-                state.copy(endX = endX, endY = endY, snapOrientation = snap)
+                if (gridSnap != null) {
+                    var sx = gridSnap.snapX(tipX)
+                    var sy = gridSnap.snapY(tipY)
+                    // Still allow H/V orthogonal snapping on single-axis templates (e.g. Lined paper)
+                    val len = hypot(sx - state.anchorX, sy - state.anchorY)
+                    val snap = if (len >= 16f) {
+                        detectLineSnapOrientation(state.anchorX, state.anchorY, sx, sy, 4.5)
+                    } else {
+                        SnapOrientation.NONE
+                    }
+                    if (snap == SnapOrientation.VERTICAL && gridSnap.stepX <= 0f) sx = state.anchorX
+                    if (snap == SnapOrientation.HORIZONTAL && gridSnap.stepY <= 0f) sy = state.anchorY
+                    state.copy(endX = sx, endY = sy, snapOrientation = snap)
+                } else {
+                    val dx = tipX - state.anchorX
+                    val dy = tipY - state.anchorY
+                    val len = hypot(dx, dy)
+                    val snap = if (len >= 20f) detectLineSnapOrientation(state.anchorX, state.anchorY, tipX, tipY, 4.5) else SnapOrientation.NONE
+                    val endX = if (snap == SnapOrientation.VERTICAL) state.anchorX else tipX
+                    val endY = if (snap == SnapOrientation.HORIZONTAL) state.anchorY else tipY
+                    state.copy(endX = endX, endY = endY, snapOrientation = snap)
+                }
             }
 
             RecognizedKind.RECTANGLE,
@@ -231,26 +436,37 @@ object AutoShapeRecognizer {
             RecognizedKind.ELLIPSE,
             RecognizedKind.TRIANGLE,
             -> {
-                val fx = if (state.fixedCornerX.isFinite()) state.fixedCornerX else (state.anchorX - state.rx)
-                val fy = if (state.fixedCornerY.isFinite()) state.fixedCornerY else (state.anchorY - state.ry)
-                val dragX = tipX + state.grabOffsetX
-                val dragY = tipY + state.grabOffsetY
+                val rawFx = if (state.fixedCornerX.isFinite()) state.fixedCornerX else (state.anchorX - state.rx)
+                val rawFy = if (state.fixedCornerY.isFinite()) state.fixedCornerY else (state.anchorY - state.ry)
+                val fx = gridSnap?.snapX(rawFx) ?: rawFx
+                val fy = gridSnap?.snapY(rawFy) ?: rawFy
+                val rawDragX = tipX + state.grabOffsetX
+                val rawDragY = tipY + state.grabOffsetY
+                val dragX = gridSnap?.snapX(rawDragX) ?: rawDragX
+                val dragY = gridSnap?.snapY(rawDragY) ?: rawDragY
 
                 val rawDx = dragX - fx
                 val rawDy = dragY - fy
                 val signX = if (rawDx >= 0f) 1f else -1f
                 val signY = if (rawDy >= 0f) 1f else -1f
-                var width = abs(rawDx).coerceAtLeast(32f)
-                var height = abs(rawDy).coerceAtLeast(32f)
+                val minW = if (gridSnap != null && gridSnap.stepX > 0f) max(32f, gridSnap.stepX) else 32f
+                val minH = if (gridSnap != null && gridSnap.stepY > 0f) max(32f, gridSnap.stepY) else 32f
+                var width = abs(rawDx).coerceAtLeast(minW)
+                var height = abs(rawDy).coerceAtLeast(minH)
 
                 val maxSide = max(width, height)
                 val nearSquare = state.kind != RecognizedKind.TRIANGLE &&
                     maxSide >= 48f &&
                     (abs(width - height) / maxSide) <= 0.045f
-                if (nearSquare) {
+                if (nearSquare && gridSnap == null) {
                     val side = (width + height) * 0.5f
                     width = side
                     height = side
+                } else if (nearSquare && gridSnap != null && gridSnap.stepX > 0f && gridSnap.stepY > 0f) {
+                    // Snap to exact equal grid cell count when square-locked on square grids
+                    val cells = round(((width + height) * 0.5f) / gridSnap.stepX).coerceAtLeast(1f)
+                    width = cells * gridSnap.stepX
+                    height = cells * gridSnap.stepY
                 }
 
                 val signedW = signX * width
@@ -278,7 +494,13 @@ object AutoShapeRecognizer {
             RecognizedKind.CIRCLE -> {
                 val curDist = hypot(tipX - state.anchorX, tipY - state.anchorY).coerceAtLeast(16f)
                 val scale = (curDist / state.initialTipDist.coerceAtLeast(16f)).coerceIn(0.20f, 5.0f)
-                val radius = (state.baseRx * scale).coerceAtLeast(16f)
+                val rawRadius = (state.baseRx * scale).coerceAtLeast(16f)
+                val radius = if (gridSnap != null && gridSnap.primaryStep > 0f) {
+                    val halfStep = (gridSnap.primaryStep * 0.5f).coerceAtLeast(16f)
+                    (round(rawRadius / halfStep) * halfStep).coerceAtLeast(halfStep)
+                } else {
+                    rawRadius
+                }
                 state.copy(
                     endX = tipX,
                     endY = tipY,
@@ -362,7 +584,14 @@ object AutoShapeRecognizer {
         }
     }
 
-    fun recognizeTouchPoints(source: TouchPointList): Pair<RecognizedKind, TouchPointList>? {
+    fun recognizeTouchPoints(
+        source: TouchPointList,
+        gridSnap: GridSnapSpec? = null,
+    ): Pair<RecognizedKind, TouchPointList>? {
+        if (gridSnap != null) {
+            val state = recognizeInteractive(source, gridSnap) ?: return null
+            return state.kind to buildTouchPoints(state)
+        }
         val raw = source.points
         if (raw == null || raw.size < 6) return null
         val pts = raw.mapNotNull { p -> if (p != null) Pt(p.x, p.y) else null }

@@ -425,6 +425,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         penBundle.penUpRefreshTimeMs = prefs.getInt(KEY_PEN_UP_DELAY_MS, 450)
         penBundle.isEnableAutoShape = prefs.getBoolean(KEY_AUTO_SHAPE_ENABLED, true)
         penBundle.autoShapeHoldMs = prefs.getInt(KEY_AUTO_SHAPE_HOLD_MS, 550)
+        penBundle.isEnableSnapToGrid = prefs.getBoolean(KEY_SNAP_TO_GRID, true)
         penBundle.isEnableScribbleToErase = prefs.getBoolean(KEY_SCRIBBLE_TO_ERASE, true)
         showPenProximityIndicator = prefs.getBoolean(KEY_SHOW_PEN_PROXIMITY, true)
         fullRefreshAfterMotion = prefs.getBoolean(KEY_FULL_REFRESH_AFTER_MOTION, false)
@@ -445,6 +446,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             .putInt(KEY_PEN_UP_DELAY_MS, penBundle.penUpRefreshTimeMs)
             .putBoolean(KEY_AUTO_SHAPE_ENABLED, penBundle.isEnableAutoShape)
             .putInt(KEY_AUTO_SHAPE_HOLD_MS, penBundle.autoShapeHoldMs)
+            .putBoolean(KEY_SNAP_TO_GRID, penBundle.isEnableSnapToGrid)
             .putBoolean(KEY_SCRIBBLE_TO_ERASE, penBundle.isEnableScribbleToErase)
             .putBoolean(KEY_SHOW_PEN_PROXIMITY, showPenProximityIndicator)
             .putBoolean(KEY_FULL_REFRESH_AFTER_MOTION, fullRefreshAfterMotion)
@@ -3774,6 +3776,15 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             sheetBinding.sectionPageTemplate.visibility = View.GONE
         }
 
+        // Snap to Grid Toggle (Auto-Shapes magnetically align to template grid lines/dots)
+        EditorialSheetHelper.styleTogglePill(sheetBinding.btnToggleSnapToGrid, penBundle.isEnableSnapToGrid)
+        sheetBinding.btnToggleSnapToGrid.setOnClickListener {
+            penBundle.isEnableSnapToGrid = !penBundle.isEnableSnapToGrid
+            saveUserPrefs()
+            EditorialSheetHelper.styleTogglePill(sheetBinding.btnToggleSnapToGrid, penBundle.isEnableSnapToGrid)
+            EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+        }
+
         // Scribble-to-Erase Toggle
         EditorialSheetHelper.styleTogglePill(sheetBinding.btnToggleScribbleErase, penBundle.isEnableScribbleToErase)
         sheetBinding.btnToggleScribbleErase.setOnClickListener {
@@ -5254,11 +5265,30 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         return drawEraseHandler!!
     }
 
+    private fun buildActiveGridSnapSpec(topPane: Boolean): AutoShapeRecognizer.GridSnapSpec? {
+        if (!penBundle.isEnableSnapToGrid) return null
+        val activePage = if (topPane) {
+            splitPages.getOrNull(splitPageIdx)
+        } else {
+            pages.getOrNull(currentPageIdx)
+        }
+        if (activePage == null || activePage.isPdfPage) return null
+        val pageW = penManager.canvasWidth.takeIf { it > 0 } ?: surfaceView.width
+        val pageH = if (!topPane && isContinuousNotebook) {
+            penManager.continuousA4PageHeight
+        } else {
+            penManager.getLogicalPageHeight(penManager.canvasHeight).takeIf { it > 0 } ?: surfaceView.height
+        }
+        val repeatH = if (!topPane && isContinuousNotebook) pageH.toFloat() else 0f
+        return AutoShapeRecognizer.buildGridSnapSpec(pageW, pageH, activePage.template, repeatH)
+    }
+
     private fun trySnapShapeLiveWhileHolding(liveSnapshot: TouchPointList): Boolean {
         if (!penBundle.isEnableAutoShape) return false
         val topPane = penManager.isActiveInputOnTopPane
         val pagePoints = penManager.screenToPanePagePoints(liveSnapshot, topPane)
-        val spec = AutoShapeRecognizer.recognizeInteractive(pagePoints) ?: return false
+        val gridSpec = buildActiveGridSnapSpec(topPane)
+        val spec = AutoShapeRecognizer.recognizeInteractive(pagePoints, gridSpec) ?: return false
         liveShapeAdjustTopPane = topPane
         liveShapeRoughBounds = ShapeUtils.getBoundingRect(pagePoints)
         val vp = penManager.getViewportState(topPane)
@@ -5282,6 +5312,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 strokeColor = displayColor,
                 strokeWidthPx = strokePx,
                 dashed = com.inkcraft.onyx.pen.data.ShapeTexture.isDashed(penBundle.currentTexture),
+                gridSnap = gridSpec,
             )
         }
         return true
@@ -5331,11 +5362,12 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         val pagePoints = penManager.screenToPagePoints(touchPointList)
         val currentShapeType = penBundle.currentShapeType
         if (heldForAutoShape && penBundle.isEnableAutoShape) {
-            val recognized = AutoShapeRecognizer.recognizeTouchPoints(pagePoints)
+            val targetTopPane = penManager.isActiveInputOnTopPane
+            val gridSpec = buildActiveGridSnapSpec(targetTopPane)
+            val recognized = AutoShapeRecognizer.recognizeTouchPoints(pagePoints, gridSpec)
             if (recognized != null) {
                 val roughBounds = ShapeUtils.getBoundingRect(pagePoints)
                 val snappedShape = ShapeUtils.createShape(penBundle, currentShapeType, recognized.second)
-                val targetTopPane = penManager.isActiveInputOnTopPane
                 penManager.createObservable()
                     .map { pm ->
                         pm.commitSnappedShapeAndRefresh(snappedShape, roughBounds, false)
@@ -5577,6 +5609,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         private const val KEY_PEN_UP_DELAY_MS = "pen_up_delay_ms"
         private const val KEY_AUTO_SHAPE_ENABLED = "auto_shape_enabled"
         private const val KEY_AUTO_SHAPE_HOLD_MS = "auto_shape_hold_ms"
+        private const val KEY_SNAP_TO_GRID = "snap_to_grid_enabled"
         private const val KEY_SCRIBBLE_TO_ERASE = "scribble_to_erase_enabled"
         private const val KEY_SHOW_PEN_PROXIMITY = "show_pen_proximity_indicator"
         private const val KEY_FULL_REFRESH_AFTER_MOTION = "full_refresh_after_motion"

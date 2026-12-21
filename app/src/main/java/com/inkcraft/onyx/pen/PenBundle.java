@@ -40,6 +40,7 @@ public class PenBundle {
     private int penUpRefreshTimeMs = 450;
     private boolean enableAutoShape = true;
     private int autoShapeHoldMs = 550;
+    private boolean enableSnapToGrid = true;
     private boolean enableScribbleToErase = true;
 
     private List<Rect> excludeRectList;
@@ -247,6 +248,14 @@ public class PenBundle {
 
     public void setAutoShapeHoldMs(int autoShapeHoldMs) {
         this.autoShapeHoldMs = autoShapeHoldMs;
+    }
+
+    public boolean isEnableSnapToGrid() {
+        return enableSnapToGrid;
+    }
+
+    public void setEnableSnapToGrid(boolean enableSnapToGrid) {
+        this.enableSnapToGrid = enableSnapToGrid;
     }
 
     public boolean isEnableScribbleToErase() {

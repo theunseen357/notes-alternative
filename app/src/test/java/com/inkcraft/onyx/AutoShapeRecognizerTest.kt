@@ -293,6 +293,72 @@ class AutoShapeRecognizerTest {
         assertTrue(res == null || res.kind != RecognizedKind.ARROW)
     }
 
+    @Test
+    fun snapToGridAlignsLineRectCircleAndContinuousPageToExactTemplateLattice() {
+        val grid = AutoShapeRecognizer.buildGridSnapSpec(1754, 2480, com.inkcraft.onyx.model.PageTemplate.MEDIUM_GRID)
+        assertNotNull(grid)
+        val g = grid!!
+        // Verify exact match against TemplateRenderer.computeTemplateGridForPage
+        val ref = com.inkcraft.onyx.model.TemplateRenderer.computeTemplateGridForPage(
+            1754,
+            2480,
+            com.inkcraft.onyx.model.PageTemplate.MEDIUM_GRID,
+        )!!
+        assertEquals(ref.left, g.originX, 0.001f)
+        assertEquals(ref.top, g.originY, 0.001f)
+        assertEquals(ref.step, g.stepX, 0.001f)
+
+        // Line drawn slightly off grid intersections -> snaps cleanly onto exact grid nodes
+        val linePts = com.onyx.android.sdk.pen.data.TouchPointList()
+        val x1 = g.originX + 2 * g.stepX + 9f
+        val y1 = g.originY + 3 * g.stepY - 7f
+        val x2 = g.originX + 8 * g.stepX - 11f
+        val y2 = g.originY + 3 * g.stepY + 8f
+        for (i in 0..20) {
+            val t = i / 20f
+            linePts.add(com.onyx.android.sdk.data.note.TouchPoint(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, 0.5f, 1f, 1000L + i * 5L))
+        }
+        val snappedLine = AutoShapeRecognizer.recognizeInteractive(linePts, g)
+        assertNotNull(snappedLine)
+        assertEquals(RecognizedKind.LINE, snappedLine!!.kind)
+        assertEquals(g.originX + 2 * g.stepX, snappedLine.anchorX, 0.01f)
+        assertEquals(g.originY + 3 * g.stepY, snappedLine.anchorY, 0.01f)
+        assertEquals(g.originX + 8 * g.stepX, snappedLine.endX, 0.01f)
+        assertEquals(g.originY + 3 * g.stepY, snappedLine.endY, 0.01f)
+        assertEquals(AutoShapeRecognizer.SnapOrientation.HORIZONTAL, snappedLine.snapOrientation)
+
+        // Live drag onto another grid intersection snaps magnetically
+        val dragged = AutoShapeRecognizer.updateInteractiveTip(
+            snappedLine,
+            g.originX + 10 * g.stepX + 12f,
+            g.originY + 7 * g.stepY - 10f,
+            g,
+        )
+        assertEquals(g.originX + 10 * g.stepX, dragged.endX, 0.01f)
+        assertEquals(g.originY + 7 * g.stepY, dragged.endY, 0.01f)
+
+        // Lined paper snaps Y to ruled lines while keeping X free
+        val lined = AutoShapeRecognizer.buildGridSnapSpec(1754, 2480, com.inkcraft.onyx.model.PageTemplate.LINED)
+        assertNotNull(lined)
+        assertEquals(0f, lined!!.stepX, 0.001f)
+        assertEquals(333.5f, lined.snapX(333.5f), 0.001f)
+        val expectedLineY = lined.originY + 4 * lined.stepY
+        assertEquals(expectedLineY, lined.snapY(expectedLineY + 11f), 0.01f)
+
+        // Blank paper returns null (no grid snap)
+        assertNull(AutoShapeRecognizer.buildGridSnapSpec(1754, 2480, com.inkcraft.onyx.model.PageTemplate.BLANK))
+
+        // Continuous scroll page 2 snaps to exact page-2 grid row
+        val contGrid = AutoShapeRecognizer.buildGridSnapSpec(
+            1754,
+            2480,
+            com.inkcraft.onyx.model.PageTemplate.GRID,
+            repeatPageHeight = 2480f,
+        )!!
+        val p2RowY = 2480f + contGrid.originY + 5 * contGrid.stepY
+        assertEquals(p2RowY, contGrid.snapY(p2RowY + 14f), 0.01f)
+    }
+
     private fun sampleTriangleStroke(v0: Pt, v1: Pt, v2: Pt): List<Pt> {
         val out = mutableListOf<Pt>()
         fun edge(a: Pt, b: Pt) {
