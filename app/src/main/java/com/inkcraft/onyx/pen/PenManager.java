@@ -667,12 +667,24 @@ public class PenManager {
 
     /**
      * Renders the clean page WITHOUT the selected items ONCE directly to SurfaceView when a Lasso
-     * drag/resize starts, so the lightweight UI-thread floating ImageView glides smoothly on top.
+     * drag/resize starts, boosting template grid contrast so grid lines stay razor-visible while
+     * Onyx A2 / UpdateMode.ANIMATION_QUALITY is active (without modifying the normal Regal bitmap).
      */
     @WorkerThread
     public void liftSelectedOffSurface(
             @NonNull List<Shape> unselectedShapes,
             @NonNull List<PageImage> unselectedImages) {
+        renderFastModeSurface(unselectedShapes, unselectedImages);
+    }
+
+    /**
+     * Renders a temporary one-shot SurfaceView frame using high-contrast A2-proof template lines
+     * behind all images and strokes, leaving the permanent Regal renderContext.bitmap untouched.
+     */
+    @WorkerThread
+    private void renderFastModeSurface(
+            @NonNull List<Shape> activePaneShapes,
+            @NonNull List<PageImage> activePaneImages) {
         int w = getCanvasWidth();
         int h = getCanvasHeight();
         SurfaceView sv = getSurfaceView();
@@ -688,23 +700,23 @@ public class PenManager {
             if (splitModeEnabled) {
                 // Draw the OTHER pane intact first
                 boolean otherTop = !activeTop;
-                drawPaneBackgroundAndImages(baseCanvas, otherTop, w, h, null, getPaneImagesSnapshot(otherTop));
+                drawPaneBackgroundAndImages(baseCanvas, otherTop, w, h, null, getPaneImagesSnapshot(otherTop), true);
                 List<Shape> otherShapes = otherTop ? splitDrawShape : drawShape;
                 if (!otherShapes.isEmpty()) {
                     renderShapesIntoPaneCanvas(baseBmp, baseCanvas, otherTop, otherShapes);
                 }
                 drawPaneStudyTapes(baseCanvas, otherTop, w, h);
-                // Draw the ACTIVE pane WITHOUT the selected items
-                drawPaneBackgroundAndImages(baseCanvas, activeTop, w, h, null, unselectedImages);
-                if (!unselectedShapes.isEmpty()) {
-                    renderShapesIntoPaneCanvas(baseBmp, baseCanvas, activeTop, unselectedShapes);
+                // Draw the ACTIVE pane with requested shapes/images + bold A2-safe template
+                drawPaneBackgroundAndImages(baseCanvas, activeTop, w, h, null, activePaneImages, true);
+                if (!activePaneShapes.isEmpty()) {
+                    renderShapesIntoPaneCanvas(baseBmp, baseCanvas, activeTop, activePaneShapes);
                 }
                 drawPaneStudyTapes(baseCanvas, activeTop, w, h);
                 drawSplitDividerLine(baseCanvas, w);
             } else {
-                drawPaneBackgroundAndImages(baseCanvas, false, w, h, null, unselectedImages);
-                if (!unselectedShapes.isEmpty()) {
-                    renderShapesIntoPaneCanvas(baseBmp, baseCanvas, false, unselectedShapes);
+                drawPaneBackgroundAndImages(baseCanvas, false, w, h, null, activePaneImages, true);
+                if (!activePaneShapes.isEmpty()) {
+                    renderShapesIntoPaneCanvas(baseBmp, baseCanvas, false, activePaneShapes);
                 }
                 drawPaneStudyTapes(baseCanvas, false, w, h);
             }
@@ -1141,7 +1153,7 @@ public class PenManager {
                 c.translate(0f, -originY);
 
                 for (int p = winStart; p <= winEnd; p++) {
-                    drawSingleContinuousA4PageOnly(c, metas.get(p), p, fullW, a4H);
+                    drawSingleContinuousA4PageOnly(c, metas.get(p), p, fullW, a4H, true);
                 }
                 for (int p = Math.max(0, winStart - 1); p <= winEnd; p++) {
                     drawContinuousPageBreakDivider(c, p, metas.size(), fullW, a4H);
@@ -1188,8 +1200,15 @@ public class PenManager {
         snap.setDensity(Bitmap.DENSITY_NONE);
         Canvas c = new Canvas(snap);
 
+        String pdfPath = targetTop ? splitPdfPath : currentPdfPath;
+        int pdfIdx = targetTop ? splitPdfPageIndex : currentPdfPageIndex;
+        PageTemplate tpl = targetTop ? splitPageTemplate : pageTemplate;
+        boolean hasPdfBackground = pdfPath != null && !pdfPath.isEmpty() && pdfIdx >= 0;
+        boolean needsBoldTemplate = !hasPdfBackground && tpl != null && tpl != PageTemplate.BLANK;
+
         Bitmap existing = getRenderContext().bitmap;
-        if (!splitModeEnabled
+        if (!needsBoldTemplate
+                && !splitModeEnabled
                 && !viewportState.isZoomed()
                 && existing != null
                 && !existing.isRecycled()
@@ -1204,15 +1223,12 @@ public class PenManager {
         int save = c.save();
         c.scale(bmpW / (float) fullW, bmpH / (float) pageH);
 
-        String pdfPath = targetTop ? splitPdfPath : currentPdfPath;
-        int pdfIdx = targetTop ? splitPdfPageIndex : currentPdfPageIndex;
-        PageTemplate tpl = targetTop ? splitPageTemplate : pageTemplate;
         boolean drewPdf = false;
-        if (pdfPath != null && !pdfPath.isEmpty() && pdfIdx >= 0) {
+        if (hasPdfBackground) {
             drewPdf = PdfPageRenderer.INSTANCE.drawPdfPageOnCanvas(c, pdfPath, pdfIdx, fullW, pageH);
         }
         if (!drewPdf) {
-            TemplateRenderer.drawTemplate(c, fullW, pageH, tpl, null);
+            TemplateRenderer.drawTemplate(c, fullW, pageH, tpl, null, true);
         }
 
         List<PageImage> imgs = targetTop ? getSplitPageImagesSnapshot() : getPageImagesSnapshot();
@@ -1771,6 +1787,17 @@ public class PenManager {
             int fullH,
             @Nullable RectF screenClipRect,
             @Nullable List<PageImage> imgs) {
+        drawPaneBackgroundAndImages(canvas, topPane, fullW, fullH, screenClipRect, imgs, false);
+    }
+
+    private void drawPaneBackgroundAndImages(
+            @NonNull Canvas canvas,
+            boolean topPane,
+            int fullW,
+            int fullH,
+            @Nullable RectF screenClipRect,
+            @Nullable List<PageImage> imgs,
+            boolean fastModeHighContrast) {
         Rect paneRect = splitModeEnabled ? getPaneRect(topPane) : new Rect(0, 0, fullW, fullH);
         int clipSave = canvas.save();
         canvas.clipRect(paneRect);
@@ -1807,7 +1834,7 @@ public class PenManager {
                 int startIdx = Math.max(0, ContinuousPageMapper.pageIndexForVirtualY(visTop, a4H, metas.size()));
                 int endIdx = Math.min(metas.size() - 1, ContinuousPageMapper.pageIndexForVirtualY(visBottom, a4H, metas.size()));
                 for (int p = startIdx; p <= endIdx; p++) {
-                    drawSingleContinuousA4PageOnly(canvas, metas.get(p), p, fullW, a4H);
+                    drawSingleContinuousA4PageOnly(canvas, metas.get(p), p, fullW, a4H, fastModeHighContrast);
                 }
                 for (int p = Math.max(0, startIdx - 1); p <= endIdx; p++) {
                     drawContinuousPageBreakDivider(canvas, p, metas.size(), fullW, a4H);
@@ -1837,7 +1864,7 @@ public class PenManager {
             drewPdf = PdfPageRenderer.INSTANCE.drawPdfPageOnCanvas(canvas, pdfPath, pdfIdx, fullW, pageH);
         }
         if (!drewPdf) {
-            TemplateRenderer.drawTemplate(canvas, fullW, pageH, tpl, null);
+            TemplateRenderer.drawTemplate(canvas, fullW, pageH, tpl, null, fastModeHighContrast);
         }
 
         if (imgs != null && !imgs.isEmpty()) {
@@ -1858,7 +1885,8 @@ public class PenManager {
             @NonNull ContinuousPageMeta meta,
             int pageIdx,
             int fullW,
-            int a4H) {
+            int a4H,
+            boolean fastModeHighContrast) {
         float originY = pageIdx * (float) a4H;
         int save = canvas.save();
         canvas.translate(0f, originY);
@@ -1868,7 +1896,7 @@ public class PenManager {
             drewPdf = PdfPageRenderer.INSTANCE.drawPdfPageOnCanvas(canvas, meta.pdfPath, meta.pdfPageIndex, fullW, a4H);
         }
         if (!drewPdf) {
-            TemplateRenderer.drawTemplate(canvas, fullW, a4H, meta.template, null);
+            TemplateRenderer.drawTemplate(canvas, fullW, a4H, meta.template, null, fastModeHighContrast);
         }
         canvas.restoreToCount(save);
     }
@@ -2839,13 +2867,14 @@ public class PenManager {
 
     /**
      * Wipes the rough freehand Onyx hardware ink off the glass while keeping the raw pen input
-     * reader ACTIVE, so the user can smoothly drag-resize / rotate the snapped shape on the
-     * lightweight GPU overlay until lifting the pen.
+     * reader ACTIVE, and posts a transient high-contrast A2-safe template SurfaceView frame so
+     * grid squares stay razor-visible while resizing/adjusting the shape in UpdateMode.ANIMATION_QUALITY.
      */
     @WorkerThread
     public void clearRawOverlayForLiveShape() {
-        setRawDrawingRenderEnabled(false);
-        renderToScreen();
+        boolean activeTop = isActiveInputOnTopPane();
+        List<Shape> activeShapes = (splitModeEnabled && activeTop) ? splitDrawShape : drawShape;
+        renderFastModeSurface(activeShapes, getPaneImagesSnapshot(activeTop));
     }
 
     @WorkerThread

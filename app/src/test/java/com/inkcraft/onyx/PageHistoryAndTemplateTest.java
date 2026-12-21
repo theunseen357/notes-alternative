@@ -104,4 +104,18 @@ public class PageHistoryAndTemplateTest {
         assertNull(TemplateRenderer.computeTemplateGridForPage(a4W, a4H, PageTemplate.BLANK));
         assertNull(TemplateRenderer.computeTemplateGridForPage(a4W, a4H, PageTemplate.LINED));
     }
+
+    @Test
+    public void fastModeTemplateContrastSurvivesEinkA2ThresholdWithoutAlteringNormalPaper() {
+        int normalColor = TemplateRenderer.resolveLineColor(false);
+        int fastColor = TemplateRenderer.resolveLineColor(true);
+        int normalLum = normalColor & 0xFF;
+        int fastLum = fastColor & 0xFF;
+
+        // Normal paper grid stays subtle gray (> 160), while A2 fast-motion grid drops well below
+        // Onyx Carta 1200's A2 white cutoff (< 100) yet stays lighter than pure black ink (> 40).
+        assertTrue(normalLum > 160);
+        assertTrue(fastLum > 40 && fastLum < 100);
+        assertTrue(TemplateRenderer.resolveGridStrokeWidth(true) > TemplateRenderer.resolveGridStrokeWidth(false));
+    }
 }

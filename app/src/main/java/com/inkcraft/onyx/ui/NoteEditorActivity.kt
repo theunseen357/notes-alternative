@@ -5430,7 +5430,10 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             val finalSpec = binding.interactiveShapeOverlay.finishAndHide()
             if (finalSpec == null) {
                 runCatching { EpdController.clearTransientUpdate(true) }
-                runOnPenThread { pm -> pm.setRawDrawingRenderEnabled(true) }
+                runOnPenThread { pm ->
+                    pm.renderToScreen()
+                    pm.setRawDrawingRenderEnabled(true)
+                }
                 return@post
             }
             val finalPoints = AutoShapeRecognizer.buildTouchPoints(finalSpec)

@@ -15,11 +15,23 @@ import androidx.annotation.Nullable;
  */
 public final class TemplateRenderer {
 
-    private static final int LINE_COLOR = 0xFFB8B8B8;
+    public static final int NORMAL_LINE_COLOR = 0xFFB8B8B8;
+    public static final int FAST_MODE_LINE_COLOR = 0xFF4E4E4E;
+    private static final int LINE_COLOR = NORMAL_LINE_COLOR;
     private static final int MARGIN_COLOR = 0xFF888888;
+    private static final int FAST_MODE_MARGIN_COLOR = 0xFF333333;
     private static final int DOT_COLOR = 0xFF8C8C8C;
+    private static final int FAST_MODE_DOT_COLOR = 0xFF3E3E3E;
 
     private TemplateRenderer() {
+    }
+
+    public static int resolveLineColor(boolean fastModeHighContrast) {
+        return fastModeHighContrast ? FAST_MODE_LINE_COLOR : NORMAL_LINE_COLOR;
+    }
+
+    public static float resolveGridStrokeWidth(boolean fastModeHighContrast) {
+        return fastModeHighContrast ? 2.2f : 1.25f;
     }
 
     public static void drawTemplate(@NonNull Canvas canvas,
@@ -27,6 +39,21 @@ public final class TemplateRenderer {
                                     int height,
                                     @Nullable PageTemplate template,
                                     @Nullable RectF clipRect) {
+        drawTemplate(canvas, width, height, template, clipRect, false);
+    }
+
+    /**
+     * Draws [template] onto [canvas]. When [fastModeHighContrast] is true (used transiently during
+     * Onyx A2 / UpdateMode.ANIMATION_QUALITY gestures such as Hold-to-Snap shape adjustment, Lasso
+     * drag/resize, and 2-finger zoom/pan), lines and dots are drawn darker and pixel-snapped without
+     * anti-alias dilution so grid squares stay razor-visible instead of crossing the A2 white cutoff.
+     */
+    public static void drawTemplate(@NonNull Canvas canvas,
+                                    int width,
+                                    int height,
+                                    @Nullable PageTemplate template,
+                                    @Nullable RectF clipRect,
+                                    boolean fastModeHighContrast) {
         if (width <= 0 || height <= 0) {
             return;
         }
@@ -47,25 +74,25 @@ public final class TemplateRenderer {
         PageTemplate effective = template != null ? template : PageTemplate.BLANK;
         switch (effective) {
             case LINED:
-                drawLined(canvas, width, height, Math.max(48f, height / 28f), false);
+                drawLined(canvas, width, height, Math.max(48f, height / 28f), false, fastModeHighContrast);
                 break;
             case WIDE_LINED:
-                drawLined(canvas, width, height, Math.max(64f, height / 20f), false);
+                drawLined(canvas, width, height, Math.max(64f, height / 20f), false, fastModeHighContrast);
                 break;
             case GRID:
-                drawGrid(canvas, width, height, Math.max(44f, width / 24f));
+                drawGrid(canvas, width, height, Math.max(44f, width / 24f), fastModeHighContrast);
                 break;
             case MEDIUM_GRID:
-                drawGrid(canvas, width, height, Math.max(36f, width / 30f));
+                drawGrid(canvas, width, height, Math.max(36f, width / 30f), fastModeHighContrast);
                 break;
             case SMALL_GRID:
-                drawGrid(canvas, width, height, Math.max(28f, width / 38f));
+                drawGrid(canvas, width, height, Math.max(28f, width / 38f), fastModeHighContrast);
                 break;
             case DOTTED:
-                drawDotted(canvas, width, height, Math.max(44f, width / 24f));
+                drawDotted(canvas, width, height, Math.max(44f, width / 24f), fastModeHighContrast);
                 break;
             case CORNELL:
-                drawCornell(canvas, width, height);
+                drawCornell(canvas, width, height, fastModeHighContrast);
                 break;
             case BLANK:
             default:
@@ -219,16 +246,26 @@ public final class TemplateRenderer {
         }
     }
 
-    private static void drawLined(Canvas canvas, int width, int height, float spacing, boolean withMargin) {
-        Paint linePaint = createLinePaint(LINE_COLOR, 1.5f);
+    private static void drawLined(Canvas canvas,
+                                  int width,
+                                  int height,
+                                  float spacing,
+                                  boolean withMargin,
+                                  boolean fastModeHighContrast) {
+        Paint linePaint = fastModeHighContrast
+                ? createFastLinePaint(FAST_MODE_LINE_COLOR, 2.4f)
+                : createLinePaint(LINE_COLOR, 1.5f);
         float topMargin = spacing * 1.8f;
         float marginX = width * 0.04f;
         for (float y = topMargin; y < height - spacing * 0.5f; y += spacing) {
-            canvas.drawLine(marginX, y, width - marginX, y, linePaint);
+            float drawY = fastModeHighContrast ? Math.round(y) : y;
+            canvas.drawLine(marginX, drawY, width - marginX, drawY, linePaint);
         }
         if (withMargin) {
-            Paint marginPaint = createLinePaint(MARGIN_COLOR, 2.0f);
-            float cueX = width * 0.14f;
+            Paint marginPaint = fastModeHighContrast
+                    ? createFastLinePaint(FAST_MODE_MARGIN_COLOR, 2.6f)
+                    : createLinePaint(MARGIN_COLOR, 2.0f);
+            float cueX = fastModeHighContrast ? Math.round(width * 0.14f) : width * 0.14f;
             canvas.drawLine(cueX, 0f, cueX, height, marginPaint);
         }
     }
@@ -270,24 +307,34 @@ public final class TemplateRenderer {
         return new GridLayout(cols, rows, safeStep, left, top, left + gridW, top + gridH);
     }
 
-    private static void drawGrid(Canvas canvas, int width, int height, float step) {
-        Paint linePaint = createLinePaint(LINE_COLOR, 1.25f);
+    private static void drawGrid(Canvas canvas, int width, int height, float step, boolean fastModeHighContrast) {
+        Paint linePaint = fastModeHighContrast
+                ? createFastLinePaint(FAST_MODE_LINE_COLOR, resolveGridStrokeWidth(true))
+                : createLinePaint(LINE_COLOR, resolveGridStrokeWidth(false));
         GridLayout g = computeGridLayout(width, height, step);
+        float left = fastModeHighContrast ? Math.round(g.left) : g.left;
+        float right = fastModeHighContrast ? Math.round(g.right) : g.right;
+        float top = fastModeHighContrast ? Math.round(g.top) : g.top;
+        float bottom = fastModeHighContrast ? Math.round(g.bottom) : g.bottom;
         for (int c = 0; c <= g.cols; c++) {
             float x = g.left + c * g.step;
-            canvas.drawLine(x, g.top, x, g.bottom, linePaint);
+            float drawX = fastModeHighContrast ? Math.round(x) : x;
+            canvas.drawLine(drawX, top, drawX, bottom, linePaint);
         }
         for (int r = 0; r <= g.rows; r++) {
             float y = g.top + r * g.step;
-            canvas.drawLine(g.left, y, g.right, y, linePaint);
+            float drawY = fastModeHighContrast ? Math.round(y) : y;
+            canvas.drawLine(left, drawY, right, drawY, linePaint);
         }
     }
 
-    private static void drawDotted(Canvas canvas, int width, int height, float step) {
-        Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        dotPaint.setColor(DOT_COLOR);
+    private static void drawDotted(Canvas canvas, int width, int height, float step, boolean fastModeHighContrast) {
+        Paint dotPaint = new Paint(fastModeHighContrast ? 0 : Paint.ANTI_ALIAS_FLAG);
+        dotPaint.setColor(fastModeHighContrast ? FAST_MODE_DOT_COLOR : DOT_COLOR);
         dotPaint.setStyle(Paint.Style.FILL);
-        float radius = Math.max(1.8f, step * 0.04f);
+        float radius = fastModeHighContrast
+                ? Math.max(2.8f, step * 0.06f)
+                : Math.max(1.8f, step * 0.04f);
         float marginX = step * 0.7f;
         float marginY = step * 0.7f;
         for (float y = marginY; y <= height - marginY; y += step) {
@@ -297,21 +344,27 @@ public final class TemplateRenderer {
         }
     }
 
-    private static void drawCornell(Canvas canvas, int width, int height) {
+    private static void drawCornell(Canvas canvas, int width, int height, boolean fastModeHighContrast) {
         float headerY = height * 0.10f;
         float summaryY = height * 0.82f;
         float cueX = width * 0.28f;
         float spacing = Math.max(48f, (summaryY - headerY) / 22f);
 
-        Paint linePaint = createLinePaint(LINE_COLOR, 1.4f);
+        Paint linePaint = fastModeHighContrast
+                ? createFastLinePaint(FAST_MODE_LINE_COLOR, 2.2f)
+                : createLinePaint(LINE_COLOR, 1.4f);
         for (float y = headerY + spacing; y < summaryY - spacing * 0.3f; y += spacing) {
-            canvas.drawLine(cueX + 12f, y, width * 0.96f, y, linePaint);
+            float drawY = fastModeHighContrast ? Math.round(y) : y;
+            canvas.drawLine(cueX + 12f, drawY, width * 0.96f, drawY, linePaint);
         }
         for (float y = summaryY + spacing; y < height - spacing * 0.4f; y += spacing) {
-            canvas.drawLine(width * 0.04f, y, width * 0.96f, y, linePaint);
+            float drawY = fastModeHighContrast ? Math.round(y) : y;
+            canvas.drawLine(width * 0.04f, drawY, width * 0.96f, drawY, linePaint);
         }
 
-        Paint dividerPaint = createLinePaint(MARGIN_COLOR, 2.5f);
+        Paint dividerPaint = fastModeHighContrast
+                ? createFastLinePaint(FAST_MODE_MARGIN_COLOR, 3.0f)
+                : createLinePaint(MARGIN_COLOR, 2.5f);
         canvas.drawLine(width * 0.04f, headerY, width * 0.96f, headerY, dividerPaint);
         canvas.drawLine(width * 0.04f, summaryY, width * 0.96f, summaryY, dividerPaint);
         canvas.drawLine(cueX, headerY, cueX, summaryY, dividerPaint);
@@ -319,6 +372,15 @@ public final class TemplateRenderer {
 
     private static Paint createLinePaint(int color, float strokeWidth) {
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(color);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(strokeWidth);
+        return paint;
+    }
+
+    private static Paint createFastLinePaint(int color, float strokeWidth) {
+        Paint paint = new Paint();
+        paint.setAntiAlias(false);
         paint.setColor(color);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(strokeWidth);
