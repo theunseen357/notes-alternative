@@ -1168,6 +1168,18 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         binding.lassoOverlay.onSelectionChanged = { summary ->
             updateLassoActionBar(summary)
         }
+        binding.lassoOverlay.onDragActiveChanged = { dragging ->
+            if (lassoMode) {
+                if (dragging) {
+                    if (binding.lassoActionBar.visibility == View.VISIBLE) {
+                        binding.lassoActionBar.visibility = View.INVISIBLE
+                    }
+                } else {
+                    val summary = binding.lassoOverlay.getSelectionSummary()
+                    updateLassoActionBar(summary)
+                }
+            }
+        }
         binding.lassoOverlay.onDeselectedToDrawLoop = {
             if (lassoMode) {
                 armHardwareLassoDash()
@@ -1669,10 +1681,14 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             0
         }
         val actionBarTop = splitStripH + (8 * dp).toInt()
-        (binding.lassoActionBar.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
-            if (lp.topMargin != actionBarTop) {
-                lp.topMargin = actionBarTop
-                binding.lassoActionBar.layoutParams = lp
+        if (binding.lassoActionBar.visibility == View.VISIBLE) {
+            positionLassoActionBarNearSelection()
+        } else {
+            (binding.lassoActionBar.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                if (lp.topMargin != actionBarTop) {
+                    lp.topMargin = actionBarTop
+                    binding.lassoActionBar.layoutParams = lp
+                }
             }
         }
         (binding.studyTapeBar.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
@@ -2103,6 +2119,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             // When nothing is selected: show ONLY Paste (if clipboard has content); otherwise hide the bar completely!
             binding.lassoActionBar.visibility = if (hasClip) View.VISIBLE else View.GONE
             if (hasClip) {
+                positionLassoActionBarNearSelection()
                 refreshLassoActionBarOnEink()
             } else {
                 runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.DU) }
@@ -2119,7 +2136,78 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         binding.btnLassoDuplicate.visibility = View.VISIBLE
         binding.btnLassoCopy.visibility = View.VISIBLE
         binding.btnLassoDelete.visibility = View.VISIBLE
+        positionLassoActionBarNearSelection()
         refreshLassoActionBarOnEink()
+    }
+
+    /**
+     * Positions the floating Lasso action island right above the selected bounding box (clearing
+     * the rotation handle). Automatically flips below the selection if near the top edge, and
+     * shifts horizontally left/right so it never clips outside the canvas edges.
+     */
+    private fun positionLassoActionBarNearSelection() {
+        val bar = binding.lassoActionBar
+        val dp = resources.displayMetrics.density
+        val containerW = binding.surfaceViewRoot.width.takeIf { it > 0 }
+            ?: surfaceView.width.takeIf { it > 0 }
+            ?: return
+        val containerH = binding.surfaceViewRoot.height.takeIf { it > 0 }
+            ?: surfaceView.height.takeIf { it > 0 }
+            ?: return
+
+        val splitStripH = if (binding.splitTopPane.visibility == View.VISIBLE) {
+            binding.splitTopPane.height.takeIf { it > 0 } ?: (38 * dp).toInt()
+        } else {
+            0
+        }
+        val edgeMarginPx = (10 * dp).toInt()
+        val minTopPx = splitStripH + (8 * dp).toInt()
+        val maxBarW = (containerW - edgeMarginPx * 2).coerceAtLeast((120 * dp).toInt())
+        val barHSpec = (48 * dp).toInt()
+
+        bar.measure(
+            View.MeasureSpec.makeMeasureSpec(maxBarW, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(barHSpec, View.MeasureSpec.EXACTLY),
+        )
+        val measuredW = bar.measuredWidth.coerceIn(1, maxBarW)
+        val measuredH = bar.measuredHeight.takeIf { it > 0 } ?: barHSpec
+
+        val selRect = binding.lassoOverlay.getSelectionScreenBounds()
+        val (leftPx, topPx) = if (selRect != null) {
+            val rotateOnBottom = binding.lassoOverlay.isRotateHandleOnBottom(selRect.top)
+            val aboveClearance = if (rotateOnBottom) (26 + (8 * dp).toInt()) else (78 + (8 * dp).toInt())
+            val belowClearance = if (rotateOnBottom) (78 + (8 * dp).toInt()) else (26 + (8 * dp).toInt())
+            val pos = com.inkcraft.onyx.model.LassoTransformMath.computeFloatingBarPosition(
+                selectionLeft = selRect.left,
+                selectionTop = selRect.top,
+                selectionRight = selRect.right,
+                selectionBottom = selRect.bottom,
+                barWidth = measuredW,
+                barHeight = measuredH,
+                containerWidth = containerW,
+                containerHeight = containerH,
+                minTopPx = minTopPx,
+                edgeMarginPx = edgeMarginPx,
+                aboveClearancePx = aboveClearance,
+                belowClearancePx = belowClearance,
+            )
+            pos.leftPx to pos.topPx
+        } else {
+            val centeredLeft = ((containerW - measuredW) / 2).coerceAtLeast(edgeMarginPx)
+            centeredLeft to minTopPx
+        }
+
+        (bar.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            val desiredW = if (measuredW >= maxBarW) maxBarW else FrameLayout.LayoutParams.WRAP_CONTENT
+            if (lp.leftMargin != leftPx || lp.topMargin != topPx || lp.width != desiredW) {
+                lp.leftMargin = leftPx
+                lp.topMargin = topPx
+                lp.width = desiredW
+                bar.layoutParams = lp
+                binding.surfaceViewRoot.invalidate()
+                runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.DU) }
+            }
+        }
     }
 
     private fun refreshLassoActionBarOnEink() {

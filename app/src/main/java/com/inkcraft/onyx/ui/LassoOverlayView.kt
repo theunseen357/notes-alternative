@@ -104,6 +104,7 @@ class LassoOverlayView @JvmOverloads constructor(
     private var livePivotY = 0f
 
     var onSelectionChanged: ((SelectionSummary) -> Unit)? = null
+    var onDragActiveChanged: ((Boolean) -> Unit)? = null
     var onMutationCommitted: ((updatedShapes: List<Shape>, updatedImages: List<PageImage>, shapesChanged: Boolean, deletedImages: List<PageImage>) -> Unit)? = null
     /** Persists a newly rotated or flipped image bitmap into notebook storage and returns its file. */
     var saveTransformedBitmap: ((Bitmap) -> File?)? = null
@@ -1057,6 +1058,7 @@ class LassoOverlayView @JvmOverloads constructor(
                 val hit = hitTestSelection(sx, sy)
                 if (hit != DragMode.NONE) {
                     dragMode = hit
+                    onDragActiveChanged?.invoke(true)
                     origBounds.set(selectionPageBounds)
                     when (hit) {
                         DragMode.RESIZE_TL -> { anchorPageX = origBounds.right; anchorPageY = origBounds.bottom }
@@ -1220,15 +1222,21 @@ class LassoOverlayView @JvmOverloads constructor(
                     if (!wasFloating) {
                         invalidate()
                     }
+                    onDragActiveChanged?.invoke(false)
                 } else if (wasFloating) {
                     val restoreCb = onRestoreSurfaceAfterNoOpDrag
                     if (restoreCb != null) {
-                        restoreCb.invoke { finishFloatingDragCleanup() }
+                        restoreCb.invoke {
+                            finishFloatingDragCleanup()
+                            onDragActiveChanged?.invoke(false)
+                        }
                     } else {
                         finishFloatingDragCleanup()
                         runCatching { EpdController.clearTransientUpdate(true) }
+                        onDragActiveChanged?.invoke(false)
                     }
                 } else {
+                    if (activeDrag) onDragActiveChanged?.invoke(false)
                     invalidate()
                 }
             }
@@ -1605,6 +1613,16 @@ class LassoOverlayView @JvmOverloads constructor(
             segmentsIntersect(x1, y1, x2, y2, r.right, r.top, r.right, r.bottom) ||
             segmentsIntersect(x1, y1, x2, y2, r.right, r.bottom, r.left, r.bottom) ||
             segmentsIntersect(x1, y1, x2, y2, r.left, r.bottom, r.left, r.top)
+    }
+
+    fun getSelectionScreenBounds(): RectF? {
+        if (selectedShapeIndices.isEmpty() && selectedImageIds.isEmpty()) return null
+        if (selectionPageBounds.isEmpty) return null
+        return toScreenRect(selectionPageBounds)
+    }
+
+    fun isRotateHandleOnBottom(selectionScreenTop: Float): Boolean {
+        return (selectionScreenTop - 6f) < ROTATE_HANDLE_TOP_CLEARANCE_PX
     }
 
     private fun notifySelection() {

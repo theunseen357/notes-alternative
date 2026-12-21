@@ -2,6 +2,7 @@ package com.inkcraft.onyx.model
 
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -130,5 +131,65 @@ object LassoTransformMath {
             right = newIcx + imgWidth * 0.5f,
             bottom = newIcy + imgHeight * 0.5f,
         )
+    }
+
+    data class FloatingBarPosition(
+        val leftPx: Int,
+        val topPx: Int,
+        val placedBelow: Boolean,
+    )
+
+    /**
+     * Anchors the floating Lasso action bar centered ABOVE the active selection bounding box.
+     *  - If placing above would clip past [minTopPx] (top edge / split strip), flips BELOW the selection.
+     *  - If placing below would also clip past the bottom edge (e.g. full-page selection), clamps inside
+     *    the visible vertical range `[minTopPx, maxTopPx]` so the bar is always fully reachable.
+     *  - Shifts horizontally left/right so the bar never clips past `[edgeMarginPx, containerWidth - edgeMarginPx]`.
+     */
+    fun computeFloatingBarPosition(
+        selectionLeft: Float,
+        selectionTop: Float,
+        selectionRight: Float,
+        selectionBottom: Float,
+        barWidth: Int,
+        barHeight: Int,
+        containerWidth: Int,
+        containerHeight: Int,
+        minTopPx: Int,
+        edgeMarginPx: Int,
+        aboveClearancePx: Int,
+        belowClearancePx: Int,
+    ): FloatingBarPosition {
+        val safeBarW = barWidth.coerceAtLeast(1)
+        val safeBarH = barHeight.coerceAtLeast(1)
+        val maxLeft = (containerWidth - safeBarW - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+        val selCenterX = (selectionLeft + selectionRight) * 0.5f
+        val desiredLeft = (selCenterX - safeBarW * 0.5f).roundToInt()
+        val leftPx = desiredLeft.coerceIn(edgeMarginPx, maxLeft)
+
+        val maxTop = (containerHeight - safeBarH - edgeMarginPx).coerceAtLeast(minTopPx)
+        val aboveTop = (selectionTop - aboveClearancePx - safeBarH).roundToInt()
+        val belowTop = (selectionBottom + belowClearancePx).roundToInt()
+
+        return when {
+            aboveTop >= minTopPx -> FloatingBarPosition(
+                leftPx = leftPx,
+                topPx = aboveTop.coerceAtMost(maxTop),
+                placedBelow = false,
+            )
+            belowTop <= maxTop -> FloatingBarPosition(
+                leftPx = leftPx,
+                topPx = belowTop.coerceAtLeast(minTopPx),
+                placedBelow = true,
+            )
+            else -> {
+                // Full-height selection touches both top and bottom edges: dock cleanly at top inside viewport
+                FloatingBarPosition(
+                    leftPx = leftPx,
+                    topPx = minTopPx.coerceAtMost(maxTop),
+                    placedBelow = false,
+                )
+            }
+        }
     }
 }

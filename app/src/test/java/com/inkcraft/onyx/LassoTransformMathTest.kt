@@ -106,4 +106,98 @@ class LassoTransformMathTest {
         assertEquals(520f, flippedV.top, 0.01f)
         assertEquals(600f, flippedV.bottom, 0.01f)
     }
+
+    @Test
+    fun floatingLassoBarPlacesAboveSelectionAndFlipsOrShiftsAtEdges() {
+        // 1. Mid-page selection -> centered directly ABOVE selection
+        val mid = LassoTransformMath.computeFloatingBarPosition(
+            selectionLeft = 600f,
+            selectionTop = 800f,
+            selectionRight = 1000f,
+            selectionBottom = 1100f,
+            barWidth = 700,
+            barHeight = 96,
+            containerWidth = 1754,
+            containerHeight = 2480,
+            minTopPx = 16,
+            edgeMarginPx = 20,
+            aboveClearancePx = 94,
+            belowClearancePx = 42,
+        )
+        assertEquals(false, mid.placedBelow)
+        assertEquals(450, mid.leftPx) // centerX=800 -> 800 - 350 = 450
+        assertEquals(610, mid.topPx)  // 800 - 94 - 96 = 610
+
+        // 2. Selection near TOP edge -> flips cleanly BELOW selection
+        val nearTop = LassoTransformMath.computeFloatingBarPosition(
+            selectionLeft = 700f,
+            selectionTop = 60f,
+            selectionRight = 1000f,
+            selectionBottom = 260f,
+            barWidth = 700,
+            barHeight = 96,
+            containerWidth = 1754,
+            containerHeight = 2480,
+            minTopPx = 16,
+            edgeMarginPx = 20,
+            aboveClearancePx = 42,
+            belowClearancePx = 94,
+        )
+        assertEquals(true, nearTop.placedBelow)
+        assertEquals(354, nearTop.topPx) // 260 + 94
+
+        // 3. Selection at LEFT edge -> shifts right to edgeMarginPx
+        val nearLeft = LassoTransformMath.computeFloatingBarPosition(
+            selectionLeft = 30f,
+            selectionTop = 900f,
+            selectionRight = 180f,
+            selectionBottom = 1100f,
+            barWidth = 700,
+            barHeight = 96,
+            containerWidth = 1754,
+            containerHeight = 2480,
+            minTopPx = 16,
+            edgeMarginPx = 20,
+            aboveClearancePx = 94,
+            belowClearancePx = 42,
+        )
+        assertEquals(false, nearLeft.placedBelow)
+        assertEquals(20, nearLeft.leftPx)
+
+        // 4. Selection at TOP-RIGHT corner -> flips BELOW AND shifts left inside right edge
+        val topRight = LassoTransformMath.computeFloatingBarPosition(
+            selectionLeft = 1520f,
+            selectionTop = 40f,
+            selectionRight = 1720f,
+            selectionBottom = 220f,
+            barWidth = 700,
+            barHeight = 96,
+            containerWidth = 1754,
+            containerHeight = 2480,
+            minTopPx = 16,
+            edgeMarginPx = 20,
+            aboveClearancePx = 42,
+            belowClearancePx = 94,
+        )
+        assertEquals(true, topRight.placedBelow)
+        assertEquals(1754 - 700 - 20, topRight.leftPx)
+        assertEquals(314, topRight.topPx)
+
+        // 5. Full-page selection hitting BOTH top & bottom -> stays clamped safely on-screen
+        val huge = LassoTransformMath.computeFloatingBarPosition(
+            selectionLeft = 100f,
+            selectionTop = 20f,
+            selectionRight = 1650f,
+            selectionBottom = 2460f,
+            barWidth = 700,
+            barHeight = 96,
+            containerWidth = 1754,
+            containerHeight = 2480,
+            minTopPx = 16,
+            edgeMarginPx = 20,
+            aboveClearancePx = 94,
+            belowClearancePx = 94,
+        )
+        assertEquals(16, huge.topPx)
+    }
 }

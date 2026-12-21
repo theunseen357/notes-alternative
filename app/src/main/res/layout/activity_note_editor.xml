@@ -624,13 +624,12 @@
                 android:scaleType="fitXY"
                 android:visibility="gone" />
 
-            <!-- Floating Lasso Action Island -->
+            <!-- Floating Lasso Action Island (dynamically anchored above/below active selection) -->
             <HorizontalScrollView
                 android:id="@+id/lasso_action_bar"
                 android:layout_width="wrap_content"
                 android:layout_height="48dp"
-                android:layout_gravity="top|center_horizontal"
-                android:layout_marginHorizontal="14dp"
+                android:layout_gravity="top|start"
                 android:layout_marginTop="8dp"
                 android:background="@drawable/bg_island_card"
                 android:overScrollMode="never"
