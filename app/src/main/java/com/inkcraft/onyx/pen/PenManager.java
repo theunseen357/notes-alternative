@@ -2619,6 +2619,21 @@ public class PenManager {
     }
 
     /**
+     * Lightweight tool switch (Pen <-> Pen or Pen <-> Eraser): updates ONLY TouchHelper pen/eraser
+     * parameters without re-rendering or blitting the full SurfaceView bitmap (zero canvas refresh!).
+     */
+    @WorkerThread
+    public void applyToolSwitchLight() {
+        if (getTouchHelper() == null) {
+            return;
+        }
+        getRenderContext().eraseArgs = null;
+        activeRenderMode(InteractiveMode.SCRIBBLE);
+        applyErasePenParams();
+        setRawInputReaderEnable(true);
+    }
+
+    /**
      * Tool brush/erase switch: keep shape bitmap, apply current pen attrs, then blit to screen.
      */
     @WorkerThread

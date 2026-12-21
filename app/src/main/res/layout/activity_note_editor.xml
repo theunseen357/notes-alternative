@@ -226,7 +226,7 @@
                             android:layout_height="34dp"
                             android:layout_marginHorizontal="3dp"
                             android:layout_marginVertical="1.5dp"
-                            android:background="@android:color/transparent"
+                            android:background="@drawable/bg_side_rail_tool_selector"
                             android:contentDescription="Eraser">
 
                             <ImageView
@@ -245,7 +245,7 @@
                             android:layout_height="34dp"
                             android:layout_marginHorizontal="3dp"
                             android:layout_marginVertical="1.5dp"
-                            android:background="@android:color/transparent"
+                            android:background="@drawable/bg_side_rail_tool_selector"
                             android:contentDescription="Lasso Select">
 
                             <ImageView
@@ -264,7 +264,7 @@
                             android:layout_height="34dp"
                             android:layout_marginHorizontal="3dp"
                             android:layout_marginVertical="1.5dp"
-                            android:background="@android:color/transparent"
+                            android:background="@drawable/bg_side_rail_tool_selector"
                             android:contentDescription="Study Tape">
 
                             <ImageView
@@ -337,7 +337,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="30dp"
                     android:layout_marginHorizontal="3dp"
-                    android:background="@android:color/transparent"
+                    android:background="@drawable/bg_side_rail_tool_selector"
                     android:contentDescription="Toggle Palm Lock">
 
                     <ImageView
