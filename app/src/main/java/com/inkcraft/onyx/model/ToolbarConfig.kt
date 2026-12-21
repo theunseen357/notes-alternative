@@ -86,6 +86,16 @@ data class ToolbarConfig(
         return copy(penSlots = next)
     }
 
+    fun reorderPenSlots(fromIndex: Int, toIndex: Int): ToolbarConfig {
+        if (fromIndex !in penSlots.indices || toIndex !in penSlots.indices || fromIndex == toIndex) {
+            return this
+        }
+        val next = penSlots.toMutableList()
+        val item = next.removeAt(fromIndex)
+        next.add(toIndex, item)
+        return copy(penSlots = next)
+    }
+
     fun updatePenSlot(
         slotId: String,
         shapeType: Int,

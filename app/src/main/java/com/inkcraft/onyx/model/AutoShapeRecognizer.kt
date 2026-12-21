@@ -584,6 +584,103 @@ object AutoShapeRecognizer {
         }
     }
 
+    /**
+     * Fast pure-geometry check identifying whether a stroke's points form a closed circle or ellipse
+     * (including ellipses that have been rotated or scaled in Lasso) so Lasso can display the exact
+     * horizontal & vertical dashed center axes + center dot while positioning it.
+     */
+    fun isClosedOvalPoints(points: List<Pt>): Boolean {
+        if (points.size < 24) return false
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        for (p in points) {
+            if (p.x < minX) minX = p.x
+            if (p.y < minY) minY = p.y
+            if (p.x > maxX) maxX = p.x
+            if (p.y > maxY) maxY = p.y
+        }
+        val w = maxX - minX
+        val h = maxY - minY
+        if (w < 28f || h < 28f) return false
+        val maxDim = max(w, h)
+        val closeGap = hypot(points.last().x - points.first().x, points.last().y - points.first().y)
+        if (closeGap > max(24f, maxDim * 0.16f)) return false
+
+        // 1. Axis-aligned circle / ellipse fit
+        val cx = (minX + maxX) * 0.5f
+        val cy = (minY + maxY) * 0.5f
+        val rx = w * 0.5f
+        val ry = h * 0.5f
+        var qMask = 0
+        var sumSq = 0.0
+        for (p in points) {
+            val dx = p.x - cx
+            val dy = p.y - cy
+            val q = (if (dx >= 0f) 1 else 0) or (if (dy >= 0f) 2 else 0)
+            qMask = qMask or (1 shl q)
+            val err = hypot(dx / rx, dy / ry) - 1f
+            sumSq += err * err
+        }
+        if (qMask != 0b1111) return false
+        val axisRms = sqrt(sumSq / points.size).toFloat()
+        if (axisRms <= 0.10f) return true
+
+        // 2. Rotated ellipse fit via 2x2 principal-axis orientation (handles ellipses rotated in Lasso)
+        var meanX = 0.0
+        var meanY = 0.0
+        for (p in points) {
+            meanX += p.x
+            meanY += p.y
+        }
+        meanX /= points.size
+        meanY /= points.size
+        var cxx = 0.0
+        var cyy = 0.0
+        var cxy = 0.0
+        for (p in points) {
+            val dx = p.x - meanX
+            val dy = p.y - meanY
+            cxx += dx * dx
+            cyy += dy * dy
+            cxy += dx * dy
+        }
+        val theta = 0.5 * atan2(2.0 * cxy, cxx - cyy)
+        val cosT = cos(theta).toFloat()
+        val sinT = sin(theta).toFloat()
+        var minU = Float.MAX_VALUE
+        var maxU = -Float.MAX_VALUE
+        var minV = Float.MAX_VALUE
+        var maxV = -Float.MAX_VALUE
+        for (p in points) {
+            val dx = p.x - meanX.toFloat()
+            val dy = p.y - meanY.toFloat()
+            val u = dx * cosT + dy * sinT
+            val v = -dx * sinT + dy * cosT
+            if (u < minU) minU = u
+            if (u > maxU) maxU = u
+            if (v < minV) minV = v
+            if (v > maxV) maxV = v
+        }
+        val ru = (maxU - minU) * 0.5f
+        val rv = (maxV - minV) * 0.5f
+        if (ru < 14f || rv < 14f) return false
+        val cu = (minU + maxU) * 0.5f
+        val cv = (minV + maxV) * 0.5f
+        var rotSq = 0.0
+        for (p in points) {
+            val dx = p.x - meanX.toFloat()
+            val dy = p.y - meanY.toFloat()
+            val u = (dx * cosT + dy * sinT) - cu
+            val v = (-dx * sinT + dy * cosT) - cv
+            val err = hypot(u / ru, v / rv) - 1f
+            rotSq += err * err
+        }
+        val rotRms = sqrt(rotSq / points.size).toFloat()
+        return rotRms <= 0.10f
+    }
+
     fun recognizeTouchPoints(
         source: TouchPointList,
         gridSnap: GridSnapSpec? = null,

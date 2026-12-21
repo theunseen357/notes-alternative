@@ -3,6 +3,8 @@ package com.inkcraft.onyx.ui
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
@@ -34,6 +36,7 @@ import com.inkcraft.onyx.data.NotebookThumbnailCache
 import com.inkcraft.onyx.databinding.ActivityPageOverviewBinding
 import com.inkcraft.onyx.databinding.ItemPageOverviewCardBinding
 import com.inkcraft.onyx.model.NotebookRecord
+import com.inkcraft.onyx.model.PageHeadingRecord
 import com.inkcraft.onyx.model.PageOutlineHelper
 import com.inkcraft.onyx.model.PageRecord
 import com.inkcraft.onyx.model.PageTemplate
@@ -84,6 +87,7 @@ class PageOverviewActivity : AppCompatActivity() {
 
     private var activeTab: OverviewTab = OverviewTab.THUMBNAILS
     private var pdfOutlineRaw: List<PageOutlineHelper.PdfOutlineRawItem> = emptyList()
+    private var headings: MutableList<PageHeadingRecord> = mutableListOf()
     private var outlineRows: List<OutlineRow> = emptyList()
 
     private val adapter = PageOverviewAdapter()
@@ -121,6 +125,7 @@ class PageOverviewActivity : AppCompatActivity() {
         }
         notebook = nb
         pages = repository.listPages(nb.id).toMutableList()
+        headings = repository.listNotebookHeadings(nb.id).toMutableList()
         currentPageId = pages.getOrNull(initialIdx.coerceIn(0, (pages.size - 1).coerceAtLeast(0)))?.id
 
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -230,10 +235,13 @@ class PageOverviewActivity : AppCompatActivity() {
         return pages.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: 0
     }
 
-    private fun finishWithSelectedPage(index: Int) {
+    private fun finishWithSelectedPage(index: Int, anchorY: Float = -1f) {
         val data = Intent()
             .putExtra(RESULT_SELECTED_PAGE_INDEX, index.coerceIn(0, (pages.size - 1).coerceAtLeast(0)))
             .putExtra(RESULT_PAGES_MODIFIED, pagesModified)
+        if (anchorY >= 0f) {
+            data.putExtra(RESULT_TARGET_ANCHOR_Y, anchorY)
+        }
         setResult(Activity.RESULT_OK, data)
         finish()
     }
@@ -276,7 +284,7 @@ class PageOverviewActivity : AppCompatActivity() {
     }
 
     private fun syncTabCountLabels() {
-        val outlineCount = PageOutlineHelper.buildOutlineEntries(pages, pdfOutlineRaw).size
+        val outlineCount = PageOutlineHelper.buildOutlineEntries(pages, pdfOutlineRaw, headings).size
         val bookmarkCount = PageOutlineHelper.buildBookmarkedPages(pages).size
         binding.tabOverviewThumbnails.text = "Thumbnails (${pages.size})"
         binding.tabOverviewOutline.text = if (outlineCount > 0) "Outline ($outlineCount)" else "Outline"
@@ -293,7 +301,7 @@ class PageOverviewActivity : AppCompatActivity() {
     }
 
     private fun syncTabsAndContent(invalidateEink: Boolean) {
-        val outlineEntries = PageOutlineHelper.buildOutlineEntries(pages, pdfOutlineRaw)
+        val outlineEntries = PageOutlineHelper.buildOutlineEntries(pages, pdfOutlineRaw, headings)
         val bookmarkedPages = PageOutlineHelper.buildBookmarkedPages(pages)
 
         binding.tabOverviewThumbnails.text = "Thumbnails (${pages.size})"
@@ -330,20 +338,21 @@ class PageOverviewActivity : AppCompatActivity() {
                 outlineRows = outlineEntries.map { OutlineRow.Heading(it) }
                 outlineListAdapter.notifyDataSetChanged()
                 if (outlineRows.isEmpty()) {
-                    binding.txtOutlineSummary.text = "Add titles to pages or open a PDF with chapters"
+                    binding.txtOutlineSummary.text = "Name pages, Lasso handwritten headings, or open a PDF TOC"
                     binding.overviewOutlineList.visibility = View.GONE
                     binding.overviewEmptyState.visibility = View.VISIBLE
                     binding.txtOverviewEmptyTitle.text = "No Outline Entries Yet"
                     binding.txtOverviewEmptySub.text =
-                        "Tap '+ Name Page' above or open the ⋮ menu on any page thumbnail to add section headings."
+                        "Tap '+ Name Page' above, or circle handwritten titles with Lasso and tap 'Outline' to build your Table of Contents."
                 } else {
                     val pdfCount = outlineEntries.count { it.source == PageOutlineHelper.OutlineSource.PDF_OUTLINE }
-                    val userCount = outlineEntries.size - pdfCount
-                    binding.txtOutlineSummary.text = when {
-                        pdfCount > 0 && userCount > 0 -> "$userCount page titles  •  $pdfCount PDF chapters"
-                        pdfCount > 0 -> "$pdfCount PDF chapters  •  Tap any chapter to jump"
-                        else -> "$userCount titled ${if (userCount == 1) "page" else "pages"}  •  Long-press to rename"
-                    }
+                    val inkCount = outlineEntries.count { it.source == PageOutlineHelper.OutlineSource.HANDWRITTEN_HEADING }
+                    val titleCount = outlineEntries.size - pdfCount - inkCount
+                    val parts = mutableListOf<String>()
+                    if (titleCount > 0) parts += "$titleCount ${if (titleCount == 1) "page title" else "page titles"}"
+                    if (inkCount > 0) parts += "$inkCount ink ${if (inkCount == 1) "heading" else "headings"}"
+                    if (pdfCount > 0) parts += "$pdfCount PDF ${if (pdfCount == 1) "chapter" else "chapters"}"
+                    binding.txtOutlineSummary.text = "${parts.joinToString("  •  ")}  •  Hold to edit"
                     binding.overviewOutlineList.visibility = View.VISIBLE
                     binding.overviewEmptyState.visibility = View.GONE
                 }
@@ -407,6 +416,58 @@ class PageOverviewActivity : AppCompatActivity() {
                 repository.updatePageTitle(nb.id, page.id, cleaned)
             }
         }.show()
+    }
+
+    private fun showHandwrittenHeadingMenu(entry: PageOutlineHelper.OutlineEntry) {
+        val nb = notebook ?: return
+        val headingId = entry.headingId ?: return
+        val actions = listOf(
+            EditorialSheetHelper.SheetAction(
+                title = "Jump to Page ${entry.pageIndex + 1}",
+                subtitle = "Open this heading directly in the editor",
+            ) { finishWithSelectedPage(entry.pageIndex, entry.anchorY) },
+            EditorialSheetHelper.SheetAction(
+                title = if (entry.title.isNotBlank()) "Edit Heading Label" else "Add Text Label",
+                subtitle = "Optional text shown above your handwritten snippet",
+            ) {
+                EditorialSheetHelper.buildInputSheetDialog(
+                    activity = this,
+                    title = "Heading Label",
+                    subtitle = "Leave blank to show only your handwritten preview",
+                    initialText = entry.title,
+                    hint = "e.g., Theorem 2.1",
+                    confirmText = "Save",
+                ) { raw ->
+                    val cleaned = PageOutlineHelper.sanitizePageTitle(raw)
+                    val idx = headings.indexOfFirst { it.id == headingId }
+                    if (idx >= 0) {
+                        headings[idx] = headings[idx].copy(title = cleaned)
+                    }
+                    syncTabsAndContent(invalidateEink = true)
+                    ioExecutor.execute {
+                        repository.updatePageHeadingTitle(nb.id, headingId, cleaned)
+                    }
+                }.show()
+            },
+            EditorialSheetHelper.SheetAction(
+                title = "Remove from Outline",
+                subtitle = "Deletes the outline entry (keeps your handwriting on the page)",
+                destructive = true,
+            ) {
+                headings.removeAll { it.id == headingId }
+                syncTabsAndContent(invalidateEink = true)
+                ioExecutor.execute {
+                    repository.deletePageHeading(nb.id, headingId)
+                }
+            },
+        )
+        EditorialSheetHelper.buildActionSheetDialog(
+            activity = this,
+            title = entry.title.ifBlank { "Handwritten Heading" },
+            subtitle = "Page ${entry.pageIndex + 1}  •  Lasso Outline Entry",
+            actions = actions,
+            closeText = "Close",
+        ).show()
     }
 
     private fun toggleMultiSelectMode(enable: Boolean) {
@@ -602,9 +663,11 @@ class PageOverviewActivity : AppCompatActivity() {
                     repository.reorderPages(nb.id, all.map { it.id })
                 }
                 val refreshed = repository.listPages(nb.id)
+                val refreshedHeadings = repository.listNotebookHeadings(nb.id)
                 NotebookThumbnailCache.invalidateNotebook(this, nb.id)
                 mainHandler.post {
                     pages = refreshed.toMutableList()
+                    headings = refreshedHeadings.toMutableList()
                     pagesModified = true
                     syncHeaderCounter()
                     adapter.notifyDataSetChanged()
@@ -649,9 +712,11 @@ class PageOverviewActivity : AppCompatActivity() {
                 repository.duplicatePage(nb.id, id)
             }
             val refreshed = repository.listPages(nb.id)
+            val refreshedHeadings = repository.listNotebookHeadings(nb.id)
             NotebookThumbnailCache.invalidateNotebook(this, nb.id)
             mainHandler.post {
                 pages = refreshed.toMutableList()
+                headings = refreshedHeadings.toMutableList()
                 pagesModified = true
                 toggleMultiSelectMode(false)
                 syncHeaderCounter()
@@ -688,9 +753,11 @@ class PageOverviewActivity : AppCompatActivity() {
             ioExecutor.execute {
                 val deleted = repository.deletePages(nb.id, ids)
                 val refreshed = repository.listPages(nb.id)
+                val refreshedHeadings = repository.listNotebookHeadings(nb.id)
                 NotebookThumbnailCache.invalidateNotebook(this, nb.id)
                 mainHandler.post {
                     pages = refreshed.toMutableList()
+                    headings = refreshedHeadings.toMutableList()
                     if (pages.none { it.id == currentPageId }) {
                         currentPageId = pages.firstOrNull()?.id
                     }
@@ -865,6 +932,20 @@ class PageOverviewActivity : AppCompatActivity() {
 
     private inner class OutlineListAdapter : RecyclerView.Adapter<OutlineListAdapter.VH>() {
 
+        private val previewBitmapCache = HashMap<String, Bitmap>()
+
+        private fun loadHeadingPreview(path: String?): Bitmap? {
+            if (path.isNullOrBlank()) return null
+            previewBitmapCache[path]?.let { cached ->
+                if (!cached.isRecycled) return cached
+            }
+            val f = File(path)
+            if (!f.exists()) return null
+            val decoded = runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull() ?: return null
+            previewBitmapCache[path] = decoded
+            return decoded
+        }
+
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
             val dp = resources.displayMetrics.density
             val black = ContextCompat.getColor(this@PageOverviewActivity, R.color.black)
@@ -874,7 +955,7 @@ class PageOverviewActivity : AppCompatActivity() {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setBackgroundResource(R.drawable.bg_editorial_tile)
-                setPadding((14 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt())
+                setPadding((14 * dp).toInt(), (10 * dp).toInt(), (14 * dp).toInt(), (10 * dp).toInt())
                 layoutParams = RecyclerView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -907,6 +988,23 @@ class PageOverviewActivity : AppCompatActivity() {
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
             }
+            val previewImg = ImageView(parent.context).apply {
+                adjustViewBounds = true
+                maxHeight = (46 * dp).toInt()
+                scaleType = ImageView.ScaleType.FIT_START
+                setBackgroundResource(R.drawable.bg_editorial_thumb)
+                val padH = (6 * dp).toInt()
+                val padV = (3 * dp).toInt()
+                setPadding(padH, padV, padH, padV)
+                visibility = View.GONE
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    topMargin = (3 * dp).toInt()
+                    bottomMargin = (2 * dp).toInt()
+                }
+            }
             val subtitleView = TextView(parent.context).apply {
                 textSize = 11.5f
                 setTextColor(muted)
@@ -918,6 +1016,7 @@ class PageOverviewActivity : AppCompatActivity() {
                 ).apply { topMargin = (2 * dp).toInt() }
             }
             textCol.addView(titleView)
+            textCol.addView(previewImg)
             textCol.addView(subtitleView)
 
             val pagePill = TextView(parent.context).apply {
@@ -932,7 +1031,7 @@ class PageOverviewActivity : AppCompatActivity() {
             row.addView(badgeView)
             row.addView(textCol)
             row.addView(pagePill)
-            return VH(row, badgeView, titleView, subtitleView, pagePill)
+            return VH(row, badgeView, titleView, previewImg, subtitleView, pagePill)
         }
 
         override fun getItemCount(): Int = outlineRows.size
@@ -951,8 +1050,11 @@ class PageOverviewActivity : AppCompatActivity() {
                     holder.root.layoutParams = rowLp
 
                     val isPdf = e.source == PageOutlineHelper.OutlineSource.PDF_OUTLINE
+                    val isInk = e.source == PageOutlineHelper.OutlineSource.HANDWRITTEN_HEADING
                     holder.badge.text = when {
                         isPdf -> "PDF"
+                        isInk && e.isBookmarked -> "★ Ink"
+                        isInk -> "Ink"
                         e.isBookmarked -> "★ Note"
                         else -> "Title"
                     }
@@ -963,20 +1065,41 @@ class PageOverviewActivity : AppCompatActivity() {
                     holder.badge.setOnClickListener(null)
                     holder.badge.isClickable = false
 
-                    holder.title.text = e.title
+                    val previewBmp = if (isInk) loadHeadingPreview(e.previewPath) else null
+                    if (previewBmp != null) {
+                        holder.previewImg.setImageBitmap(previewBmp)
+                        holder.previewImg.visibility = View.VISIBLE
+                        if (e.title.isNotBlank()) {
+                            holder.title.text = e.title
+                            holder.title.visibility = View.VISIBLE
+                        } else {
+                            holder.title.visibility = View.GONE
+                        }
+                    } else {
+                        holder.previewImg.setImageDrawable(null)
+                        holder.previewImg.visibility = View.GONE
+                        holder.title.visibility = View.VISIBLE
+                        holder.title.text = e.title.ifBlank { "Handwritten Heading" }
+                    }
+
                     val isCur = e.pageIndex == currentPageIndex()
                     holder.subtitle.text = if (isCur) "Current page  •  Page ${e.pageIndex + 1}" else "Page ${e.pageIndex + 1}"
                     holder.pagePill.text = "p. ${e.pageIndex + 1}"
 
                     holder.root.setOnClickListener {
-                        finishWithSelectedPage(e.pageIndex)
+                        finishWithSelectedPage(e.pageIndex, if (isInk) e.anchorY else -1f)
                     }
                     holder.root.setOnLongClickListener {
-                        if (!isPdf && e.pageIndex in pages.indices) {
-                            showEditPageTitleDialog(e.pageIndex)
-                            true
-                        } else {
-                            false
+                        when {
+                            isInk -> {
+                                showHandwrittenHeadingMenu(e)
+                                true
+                            }
+                            !isPdf && e.pageIndex in pages.indices -> {
+                                showEditPageTitleDialog(e.pageIndex)
+                                true
+                            }
+                            else -> false
                         }
                     }
                 }
@@ -984,6 +1107,10 @@ class PageOverviewActivity : AppCompatActivity() {
                     val p = item.page
                     rowLp.marginStart = 0
                     holder.root.layoutParams = rowLp
+
+                    holder.previewImg.setImageDrawable(null)
+                    holder.previewImg.visibility = View.GONE
+                    holder.title.visibility = View.VISIBLE
 
                     holder.badge.text = "★"
                     holder.badge.setBackgroundResource(R.drawable.bg_island_active)
@@ -1021,6 +1148,7 @@ class PageOverviewActivity : AppCompatActivity() {
             val root: LinearLayout,
             val badge: TextView,
             val title: TextView,
+            val previewImg: ImageView,
             val subtitle: TextView,
             val pagePill: TextView,
         ) : RecyclerView.ViewHolder(root)
@@ -1037,6 +1165,7 @@ class PageOverviewActivity : AppCompatActivity() {
         const val TAB_BOOKMARKS = "bookmarks"
         const val RESULT_SELECTED_PAGE_INDEX = "result_selected_page_index"
         const val RESULT_PAGES_MODIFIED = "result_pages_modified"
+        const val RESULT_TARGET_ANCHOR_Y = "result_target_anchor_y"
 
         private const val PREFS_NAME = "inkcraft_page_overview_prefs"
         private const val KEY_GRID_SPAN = "grid_span_count"

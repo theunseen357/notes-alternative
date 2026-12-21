@@ -13,6 +13,7 @@ import com.inkcraft.onyx.model.FolderTreeHelper
 import com.inkcraft.onyx.model.NotebookRecord
 import com.inkcraft.onyx.model.NotebookScrollMode
 import com.inkcraft.onyx.model.NotebookStorageItem
+import com.inkcraft.onyx.model.PageHeadingRecord
 import com.inkcraft.onyx.model.PageImage
 import com.inkcraft.onyx.model.PageOutlineHelper
 import com.inkcraft.onyx.model.PageRecord
@@ -102,7 +103,7 @@ class NoteRepository private constructor(private val appContext: Context) {
             return if (parts.isEmpty()) "Home" else parts.asReversed().joinToString(" / ")
         }
 
-        // 4. Referenced page images & per-notebook image bytes
+        // 4. Referenced page images, heading previews & per-notebook image bytes
         val imageBytesByNotebook = mutableMapOf<String, Long>()
         val referencedImageNames = mutableSetOf<String>()
         db.rawQuery(
@@ -111,6 +112,20 @@ class NoteRepository private constructor(private val appContext: Context) {
             FROM page_images pi
             INNER JOIN pages p ON p.id = pi.page_id
             """.trimIndent(),
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val nbId = c.getString(0)
+                val path = c.getString(1) ?: continue
+                val f = File(path)
+                referencedImageNames += f.name
+                if (f.exists() && f.isFile) {
+                    imageBytesByNotebook[nbId] = (imageBytesByNotebook[nbId] ?: 0L) + f.length()
+                }
+            }
+        }
+        db.rawQuery(
+            "SELECT notebook_id, preview_path FROM page_headings WHERE preview_path IS NOT NULL",
             null,
         ).use { c ->
             while (c.moveToNext()) {
@@ -250,6 +265,12 @@ class NoteRepository private constructor(private val appContext: Context) {
                 referencedImages += File(p).name
             }
         }
+        db.rawQuery("SELECT preview_path FROM page_headings WHERE preview_path IS NOT NULL", null).use { c ->
+            while (c.moveToNext()) {
+                val p = c.getString(0) ?: continue
+                referencedImages += File(p).name
+            }
+        }
         val referencedPdfs = mutableSetOf<String>()
         db.rawQuery("SELECT pdf_path FROM notebooks WHERE pdf_path IS NOT NULL", null).use { c ->
             while (c.moveToNext()) {
@@ -379,7 +400,18 @@ class NoteRepository private constructor(private val appContext: Context) {
                 }
             }
         }
-        if (pdfUpdates.isEmpty() && imgUpdates.isEmpty()) return
+        val headingUpdates = mutableListOf<Pair<String, String>>()
+        db.rawQuery("SELECT id, preview_path FROM page_headings WHERE preview_path IS NOT NULL", null).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                val oldPath = c.getString(1) ?: continue
+                val rebased = File(imageStorageDir, File(oldPath).name).absolutePath
+                if (rebased != oldPath && File(rebased).exists()) {
+                    headingUpdates += id to rebased
+                }
+            }
+        }
+        if (pdfUpdates.isEmpty() && imgUpdates.isEmpty() && headingUpdates.isEmpty()) return
         db.beginTransaction()
         try {
             for ((id, path) in pdfUpdates) {
@@ -387,6 +419,9 @@ class NoteRepository private constructor(private val appContext: Context) {
             }
             for ((id, path) in imgUpdates) {
                 db.update("page_images", ContentValues().apply { put("file_path", path) }, "id = ?", arrayOf(id))
+            }
+            for ((id, path) in headingUpdates) {
+                db.update("page_headings", ContentValues().apply { put("preview_path", path) }, "id = ?", arrayOf(id))
             }
             db.setTransactionSuccessful()
         } finally {
@@ -1443,6 +1478,29 @@ class NoteRepository private constructor(private val appContext: Context) {
                         put("z_order", img.zOrder)
                     })
                 }
+                for (h in listPageHeadings(p.id)) {
+                    val newHeadingId = UUID.randomUUID().toString()
+                    val copiedPreviewPath = h.previewPath?.let { path ->
+                        val srcPrev = File(path)
+                        if (srcPrev.exists()) {
+                            val destPrev = File(imageStorageDir, "heading_$newHeadingId.png")
+                            srcPrev.copyTo(destPrev, overwrite = true)
+                            copiedFiles += destPrev
+                            destPrev.absolutePath
+                        } else {
+                            null
+                        }
+                    }
+                    db.insertOrThrow("page_headings", null, ContentValues().apply {
+                        put("id", newHeadingId)
+                        put("notebook_id", newNbId)
+                        put("page_id", newPageId)
+                        put("title", h.title)
+                        put("anchor_y", h.anchorY)
+                        if (copiedPreviewPath != null) put("preview_path", copiedPreviewPath) else putNull("preview_path")
+                        put("created_at", now)
+                    })
+                }
             }
             db.setTransactionSuccessful()
         } catch (t: Throwable) {
@@ -1582,6 +1640,29 @@ class NoteRepository private constructor(private val appContext: Context) {
                             put("z_order", img.zOrder)
                         })
                     }
+                    for (h in listPageHeadings(p.id)) {
+                        val newHeadingId = UUID.randomUUID().toString()
+                        val copiedPreviewPath = h.previewPath?.let { path ->
+                            val srcPrev = File(path)
+                            if (srcPrev.exists()) {
+                                val destPrev = File(imageStorageDir, "heading_$newHeadingId.png")
+                                srcPrev.copyTo(destPrev, overwrite = true)
+                                copiedFiles += destPrev
+                                destPrev.absolutePath
+                            } else {
+                                null
+                            }
+                        }
+                        db.insertOrThrow("page_headings", null, ContentValues().apply {
+                            put("id", newHeadingId)
+                            put("notebook_id", mergedId)
+                            put("page_id", newPageId)
+                            put("title", h.title)
+                            put("anchor_y", h.anchorY)
+                            if (copiedPreviewPath != null) put("preview_path", copiedPreviewPath) else putNull("preview_path")
+                            put("created_at", now)
+                        })
+                    }
                     outPageIdx++
                     onProgress?.invoke(outPageIdx, totalPages)
                 }
@@ -1665,12 +1746,14 @@ class NoteRepository private constructor(private val appContext: Context) {
         val nb = getNotebook(notebookId)
         val pages = listPages(notebookId)
         val imagePaths = pages.flatMap { listPageImages(it.id).map { img -> img.filePath } }
+        val headingPaths = listNotebookHeadings(notebookId).mapNotNull { it.previewPath }
         dbHelper.writableDatabase.delete("notebooks", "id = ?", arrayOf(notebookId))
         nb?.pdfPath?.let { path ->
             PdfPageRenderer.evictPdf(path)
             runCatching { File(path).delete() }
         }
         imagePaths.forEach { path -> runCatching { File(path).delete() } }
+        headingPaths.forEach { path -> runCatching { File(path).delete() } }
         deleteNotebookFromCustomFolderAsync(notebookId)
     }
 
@@ -1790,6 +1873,160 @@ class NoteRepository private constructor(private val appContext: Context) {
         syncNotebookToCustomFolderAsync(notebookId)
     }
 
+    // ---- Handwritten Lasso Outline Headings ----
+
+    @Synchronized
+    fun listNotebookHeadings(notebookId: String): List<PageHeadingRecord> {
+        val out = mutableListOf<PageHeadingRecord>()
+        dbHelper.readableDatabase.rawQuery(
+            """
+            SELECT id, notebook_id, page_id, title, anchor_y, preview_path, created_at
+            FROM page_headings
+            WHERE notebook_id = ?
+            ORDER BY anchor_y ASC, created_at ASC
+            """.trimIndent(),
+            arrayOf(notebookId),
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += PageHeadingRecord(
+                    id = c.getString(0),
+                    notebookId = c.getString(1),
+                    pageId = c.getString(2),
+                    title = c.getString(3) ?: "",
+                    anchorY = c.getFloat(4),
+                    previewPath = if (c.isNull(5)) null else c.getString(5),
+                    createdAt = c.getLong(6),
+                )
+            }
+        }
+        return out
+    }
+
+    @Synchronized
+    fun listPageHeadings(pageId: String): List<PageHeadingRecord> {
+        val out = mutableListOf<PageHeadingRecord>()
+        dbHelper.readableDatabase.rawQuery(
+            """
+            SELECT id, notebook_id, page_id, title, anchor_y, preview_path, created_at
+            FROM page_headings
+            WHERE page_id = ?
+            ORDER BY anchor_y ASC, created_at ASC
+            """.trimIndent(),
+            arrayOf(pageId),
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += PageHeadingRecord(
+                    id = c.getString(0),
+                    notebookId = c.getString(1),
+                    pageId = c.getString(2),
+                    title = c.getString(3) ?: "",
+                    anchorY = c.getFloat(4),
+                    previewPath = if (c.isNull(5)) null else c.getString(5),
+                    createdAt = c.getLong(6),
+                )
+            }
+        }
+        return out
+    }
+
+    @Synchronized
+    fun addPageHeading(
+        notebookId: String,
+        pageId: String,
+        rawTitle: String,
+        anchorY: Float,
+        previewBitmap: Bitmap?,
+    ): PageHeadingRecord {
+        val id = UUID.randomUUID().toString()
+        val cleanTitle = PageOutlineHelper.sanitizePageTitle(rawTitle)
+        val now = System.currentTimeMillis()
+        val previewPath = if (previewBitmap != null && !previewBitmap.isRecycled) {
+            val dest = File(imageStorageDir, "heading_$id.png")
+            FileOutputStream(dest).use { fos ->
+                previewBitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
+            }
+            dest.absolutePath
+        } else {
+            null
+        }
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.insertOrThrow("page_headings", null, ContentValues().apply {
+                put("id", id)
+                put("notebook_id", notebookId)
+                put("page_id", pageId)
+                put("title", cleanTitle)
+                put("anchor_y", anchorY.coerceAtLeast(0f))
+                if (previewPath != null) put("preview_path", previewPath) else putNull("preview_path")
+                put("created_at", now)
+            })
+            db.update(
+                "notebooks",
+                ContentValues().apply { put("updated_at", now) },
+                "id = ?",
+                arrayOf(notebookId),
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return PageHeadingRecord(id, notebookId, pageId, cleanTitle, anchorY.coerceAtLeast(0f), previewPath, now)
+    }
+
+    @Synchronized
+    fun updatePageHeadingTitle(notebookId: String, headingId: String, rawTitle: String): String {
+        val clean = PageOutlineHelper.sanitizePageTitle(rawTitle)
+        val now = System.currentTimeMillis()
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.update(
+                "page_headings",
+                ContentValues().apply { put("title", clean) },
+                "id = ?",
+                arrayOf(headingId),
+            )
+            db.update(
+                "notebooks",
+                ContentValues().apply { put("updated_at", now) },
+                "id = ?",
+                arrayOf(notebookId),
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return clean
+    }
+
+    @Synchronized
+    fun deletePageHeading(notebookId: String, headingId: String) {
+        var previewPath: String? = null
+        dbHelper.readableDatabase.rawQuery(
+            "SELECT preview_path FROM page_headings WHERE id = ?",
+            arrayOf(headingId),
+        ).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) previewPath = c.getString(0)
+        }
+        val now = System.currentTimeMillis()
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("page_headings", "id = ?", arrayOf(headingId))
+            db.update(
+                "notebooks",
+                ContentValues().apply { put("updated_at", now) },
+                "id = ?",
+                arrayOf(notebookId),
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        previewPath?.let { runCatching { File(it).delete() } }
+    }
+
     @Synchronized
     fun addPage(notebookId: String, template: PageTemplate): PageRecord {
         val pages = listPages(notebookId)
@@ -1830,6 +2067,7 @@ class NoteRepository private constructor(private val appContext: Context) {
         val src = pages.firstOrNull { it.id == sourcePageId } ?: return null
         val srcBlob = loadRawShapesBlob(sourcePageId)
         val srcImages = listPageImages(sourcePageId)
+        val srcHeadings = listPageHeadings(sourcePageId)
         val nextIndex = (pages.maxOfOrNull { it.pageIndex } ?: -1) + 1
         val now = System.currentTimeMillis()
         val newId = UUID.randomUUID().toString()
@@ -1864,6 +2102,28 @@ class NoteRepository private constructor(private val appContext: Context) {
                     put("z_order", img.zOrder)
                 })
             }
+            for (h in srcHeadings) {
+                val copyHeadingId = UUID.randomUUID().toString()
+                val copyPreview = h.previewPath?.let { path ->
+                    val srcPrev = File(path)
+                    if (srcPrev.exists()) {
+                        val destPrev = File(imageStorageDir, "heading_$copyHeadingId.png")
+                        runCatching { srcPrev.copyTo(destPrev, overwrite = true) }
+                        destPrev.absolutePath
+                    } else {
+                        null
+                    }
+                }
+                db.insertOrThrow("page_headings", null, ContentValues().apply {
+                    put("id", copyHeadingId)
+                    put("notebook_id", notebookId)
+                    put("page_id", newId)
+                    put("title", h.title)
+                    put("anchor_y", h.anchorY)
+                    if (copyPreview != null) put("preview_path", copyPreview) else putNull("preview_path")
+                    put("created_at", now)
+                })
+            }
             db.update(
                 "notebooks",
                 ContentValues().apply { put("updated_at", now) },
@@ -1883,6 +2143,7 @@ class NoteRepository private constructor(private val appContext: Context) {
         val pages = listPages(notebookId)
         if (pages.size <= 1) return false
         val imagePaths = listPageImages(pageId).map { it.filePath }
+        val headingPaths = listPageHeadings(pageId).mapNotNull { it.previewPath }
         val db = dbHelper.writableDatabase
         val now = System.currentTimeMillis()
         db.beginTransaction()
@@ -1910,6 +2171,7 @@ class NoteRepository private constructor(private val appContext: Context) {
             db.endTransaction()
         }
         imagePaths.forEach { path -> runCatching { File(path).delete() } }
+        headingPaths.forEach { path -> runCatching { File(path).delete() } }
         syncNotebookToCustomFolderAsync(notebookId)
         return true
     }
@@ -1995,6 +2257,7 @@ class NoteRepository private constructor(private val appContext: Context) {
         }
         if (toDelete.isEmpty()) return 0
         val imagePaths = toDelete.flatMap { listPageImages(it.id).map { img -> img.filePath } }
+        val headingPaths = toDelete.flatMap { listPageHeadings(it.id).mapNotNull { h -> h.previewPath } }
         val now = System.currentTimeMillis()
         val db = dbHelper.writableDatabase
         db.beginTransaction()
@@ -2024,6 +2287,7 @@ class NoteRepository private constructor(private val appContext: Context) {
             db.endTransaction()
         }
         imagePaths.forEach { path -> runCatching { File(path).delete() } }
+        headingPaths.forEach { path -> runCatching { File(path).delete() } }
         syncNotebookToCustomFolderAsync(notebookId)
         return toDelete.size
     }

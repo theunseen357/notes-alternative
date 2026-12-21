@@ -89,4 +89,24 @@ class ToolbarConfigTest {
         assertTrue(ShapeTexture.isDashed(restoredSlot.texture))
         assertFalse(ShapeTexture.isDashed(restored.penSlots.first().texture))
     }
+
+    @Test
+    fun reordersPenSlotsViaDragAndDropIndicesSafely() {
+        val base = ToolbarConfig.defaultConfig()
+        val ids = base.penSlots.map { it.id }
+        assertEquals(4, ids.size)
+
+        // Drag slot 0 down to index 2
+        val movedDown = base.reorderPenSlots(0, 2)
+        assertEquals(listOf(ids[1], ids[2], ids[0], ids[3]), movedDown.penSlots.map { it.id })
+
+        // Drag slot 3 up to index 1
+        val movedUp = movedDown.reorderPenSlots(3, 1)
+        assertEquals(listOf(ids[1], ids[3], ids[2], ids[0]), movedUp.penSlots.map { it.id })
+
+        // Same index or out-of-bounds indices are safe no-ops
+        assertEquals(movedUp, movedUp.reorderPenSlots(1, 1))
+        assertEquals(movedUp, movedUp.reorderPenSlots(-1, 2))
+        assertEquals(movedUp, movedUp.reorderPenSlots(0, 99))
+    }
 }

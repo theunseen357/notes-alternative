@@ -4,6 +4,7 @@ import com.inkcraft.onyx.model.AutoShapeRecognizer
 import com.inkcraft.onyx.model.AutoShapeRecognizer.Pt
 import com.inkcraft.onyx.model.AutoShapeRecognizer.RecognizedKind
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -357,6 +358,47 @@ class AutoShapeRecognizerTest {
         )!!
         val p2RowY = 2480f + contGrid.originY + 5 * contGrid.stepY
         assertEquals(p2RowY, contGrid.snapY(p2RowY + 14f), 0.01f)
+    }
+
+    @Test
+    fun detectsClosedCircleAxisAlignedAndRotatedEllipseForLassoCenterCrosshair() {
+        val circle = (0..72).map { i ->
+            val a = 2.0 * PI * i / 72.0
+            Pt(400f + 120f * cos(a).toFloat(), 500f + 120f * sin(a).toFloat())
+        }
+        assertTrue(AutoShapeRecognizer.isClosedOvalPoints(circle))
+
+        val ellipse = (0..72).map { i ->
+            val a = 2.0 * PI * i / 72.0
+            Pt(500f + 220f * cos(a).toFloat(), 300f + 95f * sin(a).toFloat())
+        }
+        assertTrue(AutoShapeRecognizer.isClosedOvalPoints(ellipse))
+
+        // 45-degree rotated ellipse (e.g. rotated via Lasso handle)
+        val rotRad = Math.toRadians(45.0)
+        val cosR = cos(rotRad).toFloat()
+        val sinR = sin(rotRad).toFloat()
+        val rotatedEllipse = (0..72).map { i ->
+            val a = 2.0 * PI * i / 72.0
+            val ux = 210f * cos(a).toFloat()
+            val uy = 85f * sin(a).toFloat()
+            Pt(600f + ux * cosR - uy * sinR, 600f + ux * sinR + uy * cosR)
+        }
+        assertTrue(AutoShapeRecognizer.isClosedOvalPoints(rotatedEllipse))
+
+        // Rectangles, squares, triangles, and open arcs must NOT trigger oval crosshair
+        assertFalse(AutoShapeRecognizer.isClosedOvalPoints(sampleBox(100f, 100f, 340f, 340f)))
+        assertFalse(AutoShapeRecognizer.isClosedOvalPoints(sampleBox(100f, 100f, 500f, 280f)))
+        assertFalse(
+            AutoShapeRecognizer.isClosedOvalPoints(
+                sampleTriangleStroke(Pt(300f, 100f), Pt(480f, 400f), Pt(120f, 400f)),
+            ),
+        )
+        val halfArc = (0..30).map { i ->
+            val a = PI * i / 30.0
+            Pt(400f + 120f * cos(a).toFloat(), 400f + 120f * sin(a).toFloat())
+        }
+        assertFalse(AutoShapeRecognizer.isClosedOvalPoints(halfArc))
     }
 
     private fun sampleTriangleStroke(v0: Pt, v1: Pt, v2: Pt): List<Pt> {

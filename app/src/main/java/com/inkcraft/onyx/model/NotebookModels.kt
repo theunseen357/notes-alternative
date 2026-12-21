@@ -73,6 +73,16 @@ data class PageRecord(
         get() = title.isNotBlank()
 }
 
+data class PageHeadingRecord(
+    val id: String,
+    val notebookId: String,
+    val pageId: String,
+    val title: String,
+    val anchorY: Float,
+    val previewPath: String?,
+    val createdAt: Long,
+)
+
 data class PageImage(
     val id: String,
     val pageId: String,

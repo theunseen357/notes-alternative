@@ -1,6 +1,7 @@
 package com.inkcraft.onyx
 
 import com.inkcraft.onyx.data.NotebookArchiveCodec
+import com.inkcraft.onyx.model.PageHeadingRecord
 import com.inkcraft.onyx.model.PageOutlineHelper
 import com.inkcraft.onyx.model.PageRecord
 import com.inkcraft.onyx.model.PageTemplate
@@ -165,5 +166,47 @@ class PageOutlineHelperTest {
         assertTrue(restored.pages[0].isBookmarked)
         assertEquals("", restored.pages[1].title)
         assertFalse(restored.pages[1].isBookmarked)
+    }
+
+    @Test
+    fun interleavesHandwrittenLassoHeadingsByPageAndVerticalAnchorOrder() {
+        val pages = listOf(
+            PageRecord("p0", "nb", 0, PageTemplate.GRID, 1754, 2480, 100L, title = "Lecture 1", isBookmarked = true),
+            PageRecord("p1", "nb", 1, PageTemplate.GRID, 1754, 2480, 101L, title = "", isBookmarked = false),
+        )
+        val headings = listOf(
+            PageHeadingRecord("h2", "nb", "p0", "Example 1.2", 1420f, "/tmp/h2.png", 200L),
+            PageHeadingRecord("h1", "nb", "p0", "", 420f, "/tmp/h1.png", 201L),
+            PageHeadingRecord("h3", "nb", "p1", "Summary", 300f, "/tmp/h3.png", 202L),
+            PageHeadingRecord("hOrphan", "nb", "deleted-page", "Ignored", 100f, null, 203L),
+        )
+
+        val outline = PageOutlineHelper.buildOutlineEntries(pages, emptyList(), headings)
+        assertEquals(4, outline.size)
+
+        // Page 0: Page title first, then handwritten headings ordered top-to-bottom by anchorY (indented level 1)
+        assertEquals(PageOutlineHelper.OutlineSource.USER_TITLE, outline[0].source)
+        assertEquals("Lecture 1", outline[0].title)
+        assertEquals(0, outline[0].level)
+
+        assertEquals(PageOutlineHelper.OutlineSource.HANDWRITTEN_HEADING, outline[1].source)
+        assertEquals("h1", outline[1].headingId)
+        assertEquals("", outline[1].title)
+        assertEquals("/tmp/h1.png", outline[1].previewPath)
+        assertEquals(420f, outline[1].anchorY, 0.01f)
+        assertEquals(1, outline[1].level)
+        assertTrue(outline[1].isBookmarked)
+
+        assertEquals(PageOutlineHelper.OutlineSource.HANDWRITTEN_HEADING, outline[2].source)
+        assertEquals("h2", outline[2].headingId)
+        assertEquals("Example 1.2", outline[2].title)
+        assertEquals(1420f, outline[2].anchorY, 0.01f)
+        assertEquals(1, outline[2].level)
+
+        // Page 1 has no page title -> handwritten heading sits at top level 0
+        assertEquals(PageOutlineHelper.OutlineSource.HANDWRITTEN_HEADING, outline[3].source)
+        assertEquals("h3", outline[3].headingId)
+        assertEquals(1, outline[3].pageIndex)
+        assertEquals(0, outline[3].level)
     }
 }

@@ -1,30 +1,43 @@
 package com.inkcraft.onyx.ui
 
 import android.app.Activity
+import android.graphics.Bitmap
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.ItemTouchHelper
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.inkcraft.onyx.R
 import com.inkcraft.onyx.databinding.ItemTemplateOptionBinding
 import com.inkcraft.onyx.model.AppStorageSummary
 import com.inkcraft.onyx.model.PageTemplate
 import com.inkcraft.onyx.model.PdfExportQuality
+import com.inkcraft.onyx.model.PenSlot
 import com.inkcraft.onyx.model.StorageStatsFormatter
+import com.inkcraft.onyx.model.ToolbarConfig
+import com.inkcraft.onyx.pen.data.ShapeFactory
+import com.inkcraft.onyx.pen.data.ShapeTexture
+import com.inkcraft.onyx.pen.data.ShapeType
 import com.inkcraft.onyx.pen.data.StrokeColor
 import com.inkcraft.onyx.pen.util.PenInfoUtils
 import com.onyx.android.sdk.api.device.epd.EpdController
 import com.onyx.android.sdk.api.device.epd.UpdateMode
+import java.util.Collections
 import kotlin.math.min
 
 /**
@@ -914,6 +927,992 @@ object EditorialSheetHelper {
         root.addView(footer)
 
         val dialog = createSheetDialog(activity, root, maxWidthDp = 500, widthFraction = 0.88f)
+        dialogHolder[0] = dialog
+        return dialog
+    }
+
+    /**
+     * Builds a Paper Editorial modal sheet for saving Lasso-selected handwritten strokes as an
+     * Outline heading. Displays the tightly-cropped handwritten preview bitmap and an optional
+     * text label field (leaving it blank shows the handwritten snippet directly in Outline).
+     */
+    fun buildAddHeadingSheetDialog(
+        activity: Activity,
+        pageNumber: Int,
+        previewBitmap: Bitmap?,
+        onConfirm: (optionalTitle: String) -> Unit,
+    ): AlertDialog {
+        val dp = activity.resources.displayMetrics.density
+        val black = ContextCompat.getColor(activity, R.color.black)
+        val white = ContextCompat.getColor(activity, R.color.white)
+        val muted = ContextCompat.getColor(activity, R.color.eink_muted)
+
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_editorial_sheet)
+        }
+        val dialogHolder = arrayOfNulls<AlertDialog>(1)
+        val header = buildSheetHeader(
+            activity = activity,
+            title = "Add to Outline",
+            subtitle = "Page $pageNumber  •  Handwritten section heading",
+            closeText = "Cancel",
+        ) {
+            dialogHolder[0]?.dismiss()
+        }
+        root.addView(header.first)
+        root.addView(buildDivider(activity))
+
+        val body = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((20 * dp).toInt(), (16 * dp).toInt(), (20 * dp).toInt(), (18 * dp).toInt())
+        }
+
+        if (previewBitmap != null && !previewBitmap.isRecycled) {
+            body.addView(TextView(activity).apply {
+                text = "SELECTED HANDWRITING PREVIEW"
+                textSize = 10.5f
+                letterSpacing = 0.06f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(muted)
+            })
+            val previewFrame = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setBackgroundResource(R.drawable.bg_editorial_thumb)
+                setPadding((10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = (8 * dp).toInt() }
+            }
+            val previewImg = ImageView(activity).apply {
+                adjustViewBounds = true
+                maxHeight = (88 * dp).toInt()
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setImageBitmap(previewBitmap)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                )
+            }
+            previewFrame.addView(previewImg)
+            body.addView(previewFrame)
+        }
+
+        body.addView(TextView(activity).apply {
+            text = "OPTIONAL TEXT LABEL"
+            textSize = 10.5f
+            letterSpacing = 0.06f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(muted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                if (previewBitmap != null) topMargin = (14 * dp).toInt()
+            }
+        })
+
+        val edit = EditText(activity).apply {
+            hint = "Leave blank to show handwriting directly"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            setSingleLine(true)
+            textSize = 14.5f
+            setTextColor(black)
+            setHintTextColor(muted)
+            setBackgroundResource(R.drawable.bg_editorial_tile)
+            setPadding((14 * dp).toInt(), (11 * dp).toInt(), (14 * dp).toInt(), (11 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (6 * dp).toInt() }
+        }
+        body.addView(edit)
+
+        val btnRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (16 * dp).toInt() }
+        }
+        val btnConfirm = TextView(activity).apply {
+            text = "Add to Outline"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(white)
+            setBackgroundResource(R.drawable.bg_island_active)
+            gravity = Gravity.CENTER
+            setPadding((22 * dp).toInt(), (10 * dp).toInt(), (22 * dp).toInt(), (10 * dp).toInt())
+            setOnClickListener {
+                val label = edit.text?.toString().orEmpty()
+                dialogHolder[0]?.dismiss()
+                onConfirm(label)
+            }
+        }
+        btnRow.addView(btnConfirm)
+        body.addView(btnRow)
+        root.addView(body)
+
+        val dialog = createSheetDialog(activity, root, maxWidthDp = 480, widthFraction = 0.86f)
+        dialogHolder[0] = dialog
+        return dialog
+    }
+
+    /**
+     * Upgraded visual Add Pen creator sheet: pick brush type, Solid/Dashed line style,
+     * fine stroke width (with quick chips), and ink color with a live summary preview banner,
+     * plus a 1-tap shortcut into Drag-and-Drop Reorder Pens.
+     */
+    fun buildAddPenSheetDialog(
+        activity: Activity,
+        currentSlotCount: Int,
+        maxSlots: Int,
+        onOpenReorder: () -> Unit,
+        onAddPen: (shapeType: Int, widthMm: Float, color: Int, texture: Int) -> Unit,
+    ): AlertDialog {
+        val dp = activity.resources.displayMetrics.density
+        val black = ContextCompat.getColor(activity, R.color.black)
+        val white = ContextCompat.getColor(activity, R.color.white)
+        val muted = ContextCompat.getColor(activity, R.color.eink_muted)
+
+        var selectedType = ShapeType.FOUNTAIN_PEN
+        var widthMm = ToolbarConfig.defaultWidthForType(selectedType.value)
+        var selectedColor = ToolbarConfig.defaultColorForType(selectedType.value)
+        var isDashed = false
+        var userTouchedColor = false
+
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_editorial_sheet)
+        }
+        val dialogHolder = arrayOfNulls<AlertDialog>(1)
+        val header = buildSheetHeader(
+            activity = activity,
+            title = "Add Pen to Side Rail",
+            subtitle = "Configure brush, width & color ($currentSlotCount/$maxSlots slots)",
+            closeText = "Cancel",
+        ) {
+            dialogHolder[0]?.dismiss()
+        }
+        root.addView(header.first)
+        root.addView(buildDivider(activity))
+
+        val scroll = ScrollView(activity).apply {
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = false
+        }
+        val body = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((20 * dp).toInt(), (12 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt())
+        }
+
+        // Live configured pen summary card
+        val previewCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundResource(R.drawable.bg_editorial_tile)
+            setPadding((14 * dp).toInt(), (10 * dp).toInt(), (14 * dp).toInt(), (10 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        val previewIcon = ImageView(activity).apply {
+            layoutParams = LinearLayout.LayoutParams((22 * dp).toInt(), (22 * dp).toInt()).apply {
+                marginEnd = (10 * dp).toInt()
+            }
+        }
+        val previewDot = View(activity).apply {
+            layoutParams = LinearLayout.LayoutParams((14 * dp).toInt(), (14 * dp).toInt()).apply {
+                marginEnd = (10 * dp).toInt()
+            }
+        }
+        val previewLabel = TextView(activity).apply {
+            textSize = 13.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        previewCard.addView(previewIcon)
+        previewCard.addView(previewDot)
+        previewCard.addView(previewLabel)
+        body.addView(previewCard)
+
+        // 1. Brush Type Icon Grid (5 types)
+        body.addView(TextView(activity).apply {
+            text = "PEN TYPE"
+            textSize = 10.5f
+            letterSpacing = 0.06f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(muted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (12 * dp).toInt() }
+        })
+        val typeRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (6 * dp).toInt() }
+        }
+        val shortTypeNames = mapOf(
+            ShapeType.FOUNTAIN_PEN to "Fountain",
+            ShapeType.SOFT_PEN to "Brush",
+            ShapeType.HARD_PEN to "Ballpoint",
+            ShapeType.CHARCOAL_PEN to "Pencil",
+            ShapeType.MARKER_PEN to "Marker",
+        )
+        val typeCells = mutableListOf<Triple<ShapeType, LinearLayout, Pair<ImageView, TextView>>>()
+        ShapeType.values().forEachIndexed { idx, st ->
+            val cell = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding((4 * dp).toInt(), (8 * dp).toInt(), (4 * dp).toInt(), (7 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < ShapeType.values().lastIndex) marginEnd = (5 * dp).toInt()
+                }
+            }
+            val ic = ImageView(activity).apply {
+                setImageResource(st.iconResId)
+                layoutParams = LinearLayout.LayoutParams((20 * dp).toInt(), (20 * dp).toInt())
+            }
+            val lbl = TextView(activity).apply {
+                text = shortTypeNames[st] ?: activity.getString(st.textResId)
+                textSize = 10.5f
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = (4 * dp).toInt() }
+            }
+            cell.addView(ic)
+            cell.addView(lbl)
+            typeRow.addView(cell)
+            typeCells += Triple(st, cell, ic to lbl)
+        }
+        body.addView(typeRow)
+
+        // 2. Line Style (Solid | Dashed)
+        body.addView(TextView(activity).apply {
+            text = "LINE STYLE"
+            textSize = 10.5f
+            letterSpacing = 0.06f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(muted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (12 * dp).toInt() }
+        })
+        val styleRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (6 * dp).toInt() }
+        }
+        val segSolid = TextView(activity).apply {
+            text = "Solid  ———"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, (34 * dp).toInt(), 1f).apply {
+                marginEnd = (6 * dp).toInt()
+            }
+        }
+        val segDashed = TextView(activity).apply {
+            text = "Dashed  - - -"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, (34 * dp).toInt(), 1f)
+        }
+        styleRow.addView(segSolid)
+        styleRow.addView(segDashed)
+        body.addView(styleRow)
+
+        // 3. Width Stepper + Quick Chips
+        body.addView(TextView(activity).apply {
+            text = "LINE WIDTH"
+            textSize = 10.5f
+            letterSpacing = 0.06f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(muted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (12 * dp).toInt() }
+        })
+        val stepperRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (6 * dp).toInt() }
+        }
+        val btnMinus = TextView(activity).apply {
+            text = "− 0.05"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+            setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams((72 * dp).toInt(), (32 * dp).toInt())
+        }
+        val txtWidth = TextView(activity).apply {
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnPlus = TextView(activity).apply {
+            text = "+ 0.05"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+            setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams((72 * dp).toInt(), (32 * dp).toInt())
+        }
+        stepperRow.addView(btnMinus)
+        stepperRow.addView(txtWidth)
+        stepperRow.addView(btnPlus)
+        body.addView(stepperRow)
+
+        val chipRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (6 * dp).toInt() }
+        }
+        body.addView(chipRow)
+
+        // 4. Ink Color Swatches (3x6)
+        val colorHeaderRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (12 * dp).toInt() }
+        }
+        colorHeaderRow.addView(TextView(activity).apply {
+            text = "INK COLOR"
+            textSize = 10.5f
+            letterSpacing = 0.06f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(muted)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val colorBadge = TextView(activity).apply {
+            textSize = 11.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+        }
+        colorHeaderRow.addView(colorBadge)
+        body.addView(colorHeaderRow)
+
+        val allColors = StrokeColor.values()
+        val cols = 6
+        val swatchViews = mutableListOf<Triple<StrokeColor, View, Pair<TextView, View>>>()
+        val gridCol = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (6 * dp).toInt() }
+        }
+        var cRow: LinearLayout? = null
+        allColors.forEachIndexed { idx, sc ->
+            if (idx % cols == 0) {
+                cRow = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply {
+                        if (idx > 0) topMargin = (5 * dp).toInt()
+                    }
+                }
+                gridCol.addView(cRow)
+            }
+            val cell = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding((2 * dp).toInt(), (2 * dp).toInt(), (2 * dp).toInt(), (2 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val circle = View(activity).apply {
+                layoutParams = LinearLayout.LayoutParams((26 * dp).toInt(), (26 * dp).toInt())
+            }
+            val lbl = TextView(activity).apply {
+                text = activity.getString(sc.textResId)
+                textSize = 9.5f
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = (2 * dp).toInt() }
+            }
+            val dot = View(activity).apply {
+                setBackgroundResource(R.drawable.bg_island_active)
+                layoutParams = LinearLayout.LayoutParams((5 * dp).toInt(), (5 * dp).toInt()).apply {
+                    topMargin = (2 * dp).toInt()
+                }
+            }
+            cell.addView(circle)
+            cell.addView(lbl)
+            cell.addView(dot)
+            cRow?.addView(cell)
+            swatchViews += Triple(sc, circle, lbl to dot)
+        }
+        body.addView(gridCol)
+
+        fun isMarkerSelected(): Boolean = selectedType == ShapeType.MARKER_PEN
+
+        fun syncAllUi(invalidateEink: Boolean) {
+            val tex = ShapeTexture.withDashed(ToolbarConfig.DEFAULT_TEXTURE, isDashed)
+            val tmpSlot = PenSlot("preview", selectedType.value, widthMm, selectedColor, tex)
+            previewIcon.setImageResource(selectedType.iconResId)
+            previewIcon.setColorFilter(black)
+            previewDot.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(selectedColor)
+                setStroke((1.3f * dp).toInt().coerceAtLeast(1), black)
+            }
+            previewLabel.text = ToolbarConfig.slotSummary(tmpSlot)
+
+            for ((st, cell, icLbl) in typeCells) {
+                val active = st == selectedType
+                cell.setBackgroundResource(if (active) R.drawable.bg_island_active else R.drawable.bg_editorial_tile)
+                icLbl.first.setColorFilter(if (active) white else black)
+                icLbl.second.setTextColor(if (active) white else black)
+            }
+
+            styleSegment(segSolid, !isDashed)
+            styleSegment(segDashed, isDashed)
+
+            val marker = isMarkerSelected()
+            btnMinus.text = if (marker) "− 0.5" else "− 0.05"
+            btnPlus.text = if (marker) "+ 0.5" else "+ 0.05"
+            txtWidth.text = PenSettingPopup.formatWidthLabel(widthMm)
+
+            val presets = if (marker) listOf(2.0f, 3.0f, 4.0f, 6.0f, 8.0f) else listOf(0.25f, 0.35f, 0.50f, 0.75f, 1.0f, 1.5f)
+            chipRow.removeAllViews()
+            presets.forEachIndexed { idx, mm ->
+                val chip = TextView(activity).apply {
+                    text = PenSettingPopup.formatCompactWidth(mm)
+                    textSize = 11f
+                    setTypeface(null, Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams(0, (28 * dp).toInt(), 1f).apply {
+                        if (idx < presets.lastIndex) marginEnd = (5 * dp).toInt()
+                    }
+                    setOnClickListener {
+                        widthMm = mm
+                        syncAllUi(invalidateEink = true)
+                    }
+                }
+                styleSegment(chip, kotlin.math.abs(mm - widthMm) < 0.02f)
+                chipRow.addView(chip)
+            }
+
+            val foundColor = StrokeColor.find(selectedColor)
+            colorBadge.text = activity.getString(foundColor.textResId)
+            for ((sc, circle, labelDot) in swatchViews) {
+                val isSel = sc.value == selectedColor
+                circle.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(sc.value)
+                    setStroke(((if (isSel) 2.4f else 1.2f) * dp).toInt().coerceAtLeast(1), black)
+                }
+                labelDot.first.setTextColor(if (isSel) black else muted)
+                labelDot.first.setTypeface(null, if (isSel) Typeface.BOLD else Typeface.NORMAL)
+                labelDot.second.visibility = if (isSel) View.VISIBLE else View.INVISIBLE
+            }
+
+            if (invalidateEink) {
+                invalidateSheetOnEink(root)
+            }
+        }
+
+        typeCells.forEach { (st, cell, _) ->
+            cell.setOnClickListener {
+                val wasMarker = isMarkerSelected()
+                selectedType = st
+                val nowMarker = isMarkerSelected()
+                if (wasMarker != nowMarker) {
+                    widthMm = ToolbarConfig.defaultWidthForType(st.value)
+                    if (!userTouchedColor) {
+                        selectedColor = ToolbarConfig.defaultColorForType(st.value)
+                    }
+                } else {
+                    widthMm = ToolbarConfig.defaultWidthForType(st.value)
+                }
+                syncAllUi(invalidateEink = true)
+            }
+        }
+        segSolid.setOnClickListener {
+            isDashed = false
+            syncAllUi(invalidateEink = true)
+        }
+        segDashed.setOnClickListener {
+            isDashed = true
+            syncAllUi(invalidateEink = true)
+        }
+        btnMinus.setOnClickListener {
+            val step = if (isMarkerSelected()) 0.5f else 0.05f
+            val minW = if (isMarkerSelected()) 1.0f else 0.15f
+            widthMm = PenInfoUtils.roundToStep((widthMm - step).coerceAtLeast(minW))
+            syncAllUi(invalidateEink = true)
+        }
+        btnPlus.setOnClickListener {
+            val step = if (isMarkerSelected()) 0.5f else 0.05f
+            val maxW = if (isMarkerSelected()) 12.0f else 5.0f
+            widthMm = PenInfoUtils.roundToStep((widthMm + step).coerceAtMost(maxW))
+            syncAllUi(invalidateEink = true)
+        }
+        swatchViews.forEach { (sc, circle, _) ->
+            (circle.parent as? View)?.setOnClickListener {
+                selectedColor = sc.value
+                userTouchedColor = true
+                syncAllUi(invalidateEink = true)
+            }
+        }
+        syncAllUi(invalidateEink = false)
+
+        scroll.addView(body)
+        root.addView(
+            wrapScrollWithEinkRail(activity, scroll, root),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        root.addView(buildDivider(activity))
+
+        val footer = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((20 * dp).toInt(), (10 * dp).toInt(), (20 * dp).toInt(), (14 * dp).toInt())
+        }
+        val btnReorder = TextView(activity).apply {
+            text = "≡ Reorder Pens"
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+            setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+            gravity = Gravity.CENTER
+            setPadding((14 * dp).toInt(), (9 * dp).toInt(), (14 * dp).toInt(), (9 * dp).toInt())
+            setOnClickListener {
+                dialogHolder[0]?.dismiss()
+                onOpenReorder()
+            }
+        }
+        val spacer = View(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        }
+        val btnAdd = TextView(activity).apply {
+            text = "+ Add to Side Rail"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(white)
+            setBackgroundResource(R.drawable.bg_island_active)
+            gravity = Gravity.CENTER
+            setPadding((20 * dp).toInt(), (10 * dp).toInt(), (20 * dp).toInt(), (10 * dp).toInt())
+            setOnClickListener {
+                val tex = ShapeTexture.withDashed(ToolbarConfig.DEFAULT_TEXTURE, isDashed)
+                dialogHolder[0]?.dismiss()
+                onAddPen(selectedType.value, widthMm, selectedColor, tex)
+            }
+        }
+        footer.addView(btnReorder)
+        footer.addView(spacer)
+        footer.addView(btnAdd)
+        root.addView(footer)
+
+        val dialog = createSheetDialog(activity, root, maxWidthDp = 520, widthFraction = 0.88f)
+        dialogHolder[0] = dialog
+        return dialog
+    }
+
+    /**
+     * Interactive Drag-and-Drop Pen Manager sheet backed by [RecyclerView] + [ItemTouchHelper].
+     * Drag the left `≡` handle (instant, zero-delay) or long-press any pen row to reorder live,
+     * or tap inline Edit / Dup / × controls to manage Side Rail pen slots without leaving the sheet.
+     */
+    fun buildManagePenSlotsSheetDialog(
+        activity: Activity,
+        initialSlots: List<PenSlot>,
+        activeSlotId: String,
+        maxSlots: Int,
+        onOrderChanged: (List<PenSlot>) -> Unit,
+        onEditSlot: (PenSlot) -> Unit,
+        onDuplicateSlot: (PenSlot) -> PenSlot?,
+        onRemoveSlot: (PenSlot) -> Boolean,
+        onAddPen: () -> Unit,
+    ): AlertDialog {
+        val dp = activity.resources.displayMetrics.density
+        val black = ContextCompat.getColor(activity, R.color.black)
+        val white = ContextCompat.getColor(activity, R.color.white)
+        val muted = ContextCompat.getColor(activity, R.color.eink_muted)
+
+        val slots = initialSlots.toMutableList()
+        var currentActiveId = activeSlotId
+        val dialogHolder = arrayOfNulls<AlertDialog>(1)
+
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_editorial_sheet)
+        }
+
+        // Custom header so subtitle count updates dynamically on inline Duplicate / Remove
+        val headerRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((20 * dp).toInt(), (16 * dp).toInt(), (16 * dp).toInt(), (12 * dp).toInt())
+        }
+        val titleCol = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = (12 * dp).toInt()
+            }
+        }
+        val titleView = TextView(activity).apply {
+            text = "Manage & Reorder Pens"
+            textSize = 18.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+        }
+        val subtitleView = TextView(activity).apply {
+            textSize = 12f
+            setTextColor(muted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (2 * dp).toInt() }
+        }
+        titleCol.addView(titleView)
+        titleCol.addView(subtitleView)
+        val closeBtn = TextView(activity).apply {
+            text = "Done"
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+            setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+            gravity = Gravity.CENTER
+            setPadding((14 * dp).toInt(), (7 * dp).toInt(), (14 * dp).toInt(), (7 * dp).toInt())
+            setOnClickListener { dialogHolder[0]?.dismiss() }
+        }
+        headerRow.addView(titleCol)
+        headerRow.addView(closeBtn)
+        root.addView(headerRow)
+        root.addView(buildDivider(activity))
+
+        val recyclerView = RecyclerView(activity).apply {
+            layoutManager = LinearLayoutManager(activity)
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = false
+            setPadding((16 * dp).toInt(), (12 * dp).toInt(), (16 * dp).toInt(), (8 * dp).toInt())
+            clipToPadding = false
+        }
+
+        val btnAddFooter = TextView(activity).apply {
+            text = "+ Add Pen"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(white)
+            setBackgroundResource(R.drawable.bg_island_active)
+            gravity = Gravity.CENTER
+            setPadding((18 * dp).toInt(), (9 * dp).toInt(), (18 * dp).toInt(), (9 * dp).toInt())
+            setOnClickListener {
+                dialogHolder[0]?.dismiss()
+                onAddPen()
+            }
+        }
+
+        fun syncHeaderAndFooter() {
+            subtitleView.text = "Drag ≡ handle to reorder  •  ${slots.size} of $maxSlots slots"
+            val canAdd = slots.size < maxSlots
+            btnAddFooter.isEnabled = canAdd
+            btnAddFooter.alpha = if (canAdd) 1f else 0.4f
+        }
+        syncHeaderAndFooter()
+
+        var touchHelper: ItemTouchHelper? = null
+
+        class PenSlotVH(
+            val rowRoot: LinearLayout,
+            val dragHandle: TextView,
+            val penIcon: ImageView,
+            val colorDot: View,
+            val titleTxt: TextView,
+            val subTxt: TextView,
+            val btnEdit: TextView,
+            val btnDup: TextView,
+            val btnRemove: TextView,
+        ) : RecyclerView.ViewHolder(rowRoot)
+
+        val adapter = object : RecyclerView.Adapter<PenSlotVH>() {
+            override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PenSlotVH {
+                val row = LinearLayout(parent.context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundResource(R.drawable.bg_editorial_tile)
+                    setPadding((8 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt())
+                    layoutParams = RecyclerView.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply {
+                        bottomMargin = (7 * dp).toInt()
+                    }
+                }
+                val handle = TextView(parent.context).apply {
+                    text = "≡"
+                    textSize = 20f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(muted)
+                    gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams((36 * dp).toInt(), (36 * dp).toInt()).apply {
+                        marginEnd = (4 * dp).toInt()
+                    }
+                }
+                val icon = ImageView(parent.context).apply {
+                    layoutParams = LinearLayout.LayoutParams((20 * dp).toInt(), (20 * dp).toInt()).apply {
+                        marginEnd = (8 * dp).toInt()
+                    }
+                }
+                val dot = View(parent.context).apply {
+                    layoutParams = LinearLayout.LayoutParams((12 * dp).toInt(), (12 * dp).toInt()).apply {
+                        marginEnd = (9 * dp).toInt()
+                    }
+                }
+                val textCol = LinearLayout(parent.context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = (6 * dp).toInt()
+                    }
+                }
+                val tView = TextView(parent.context).apply {
+                    textSize = 13.5f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(black)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                val sView = TextView(parent.context).apply {
+                    textSize = 11f
+                    setTextColor(muted)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = (1 * dp).toInt() }
+                }
+                textCol.addView(tView)
+                textCol.addView(sView)
+
+                fun makeMiniPill(label: String, marginEndDp: Int): TextView {
+                    return TextView(parent.context).apply {
+                        text = label
+                        textSize = 11f
+                        setTypeface(null, Typeface.BOLD)
+                        setTextColor(black)
+                        setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+                        gravity = Gravity.CENTER
+                        setPadding((9 * dp).toInt(), (5 * dp).toInt(), (9 * dp).toInt(), (5 * dp).toInt())
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            (30 * dp).toInt(),
+                        ).apply {
+                            if (marginEndDp > 0) marginEnd = (5 * dp).toInt()
+                        }
+                    }
+                }
+
+                val bEdit = makeMiniPill("Edit", 5)
+                val bDup = makeMiniPill("Dup", 5)
+                val bRemove = makeMiniPill("×", 0)
+
+                row.addView(handle)
+                row.addView(icon)
+                row.addView(dot)
+                row.addView(textCol)
+                row.addView(bEdit)
+                row.addView(bDup)
+                row.addView(bRemove)
+                return PenSlotVH(row, handle, icon, dot, tView, sView, bEdit, bDup, bRemove)
+            }
+
+            override fun getItemCount(): Int = slots.size
+
+            override fun onBindViewHolder(holder: PenSlotVH, position: Int) {
+                val slot = slots[position]
+                val isActive = slot.id == currentActiveId
+                val meta = ShapeType.find(slot.shapeType)
+
+                holder.rowRoot.setBackgroundResource(
+                    if (isActive) R.drawable.bg_editorial_card_selected else R.drawable.bg_editorial_tile,
+                )
+                holder.penIcon.setImageResource(meta.iconResId)
+                holder.penIcon.setColorFilter(black)
+                holder.colorDot.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(slot.color)
+                    setStroke((1.2f * dp).toInt().coerceAtLeast(1), black)
+                }
+
+                val dashedTag = if (ShapeTexture.isDashed(slot.texture)) "  •  Dashed" else ""
+                holder.titleTxt.text = "${ToolbarConfig.shapeTypeName(slot.shapeType)}  ${ToolbarConfig.formatWidthBadge(slot.widthMm)}mm$dashedTag"
+                holder.subTxt.text = buildString {
+                    append(ToolbarConfig.colorName(slot.color))
+                    if (isActive) append("  •  Active")
+                }
+
+                holder.dragHandle.setOnTouchListener { _, ev ->
+                    if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                        touchHelper?.startDrag(holder)
+                    }
+                    false
+                }
+
+                holder.btnEdit.setOnClickListener {
+                    val idx = holder.adapterPosition
+                    if (idx != RecyclerView.NO_POSITION && idx in slots.indices) {
+                        val target = slots[idx]
+                        dialogHolder[0]?.dismiss()
+                        onEditSlot(target)
+                    }
+                }
+
+                val canDup = slots.size < maxSlots
+                holder.btnDup.isEnabled = canDup
+                holder.btnDup.alpha = if (canDup) 1f else 0.35f
+                holder.btnDup.setOnClickListener {
+                    val idx = holder.adapterPosition
+                    if (idx != RecyclerView.NO_POSITION && idx in slots.indices && slots.size < maxSlots) {
+                        val dup = onDuplicateSlot(slots[idx])
+                        if (dup != null) {
+                            slots.add(idx + 1, dup)
+                            notifyDataSetChanged()
+                            syncHeaderAndFooter()
+                            invalidateSheetOnEink(root)
+                        }
+                    }
+                }
+
+                val canRemove = slots.size > 1
+                holder.btnRemove.isEnabled = canRemove
+                holder.btnRemove.alpha = if (canRemove) 1f else 0.35f
+                holder.btnRemove.setOnClickListener {
+                    val idx = holder.adapterPosition
+                    if (idx != RecyclerView.NO_POSITION && idx in slots.indices && slots.size > 1) {
+                        val target = slots[idx]
+                        if (onRemoveSlot(target)) {
+                            slots.removeAt(idx)
+                            if (target.id == currentActiveId) {
+                                currentActiveId = slots.firstOrNull()?.id ?: ""
+                            }
+                            notifyDataSetChanged()
+                            syncHeaderAndFooter()
+                            invalidateSheetOnEink(root)
+                        }
+                    }
+                }
+            }
+        }
+        recyclerView.adapter = adapter
+
+        var dragDirty = false
+        val dragCallback = object : ItemTouchHelper.SimpleCallback(
+            ItemTouchHelper.UP or ItemTouchHelper.DOWN,
+            0,
+        ) {
+            override fun isLongPressDragEnabled(): Boolean = true
+
+            override fun onMove(
+                rv: RecyclerView,
+                viewHolder: RecyclerView.ViewHolder,
+                target: RecyclerView.ViewHolder,
+            ): Boolean {
+                val from = viewHolder.adapterPosition
+                val to = target.adapterPosition
+                if (from == RecyclerView.NO_POSITION || to == RecyclerView.NO_POSITION || from == to) {
+                    return false
+                }
+                if (from < to) {
+                    for (i in from until to) Collections.swap(slots, i, i + 1)
+                } else {
+                    for (i in from downTo to + 1) Collections.swap(slots, i, i - 1)
+                }
+                adapter.notifyItemMoved(from, to)
+                dragDirty = true
+                invalidateSheetOnEink(rv)
+                return true
+            }
+
+            override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) = Unit
+
+            override fun onSelectedChanged(viewHolder: RecyclerView.ViewHolder?, actionState: Int) {
+                super.onSelectedChanged(viewHolder, actionState)
+                if (actionState == ItemTouchHelper.ACTION_STATE_DRAG && viewHolder is PenSlotVH) {
+                    viewHolder.rowRoot.setBackgroundResource(R.drawable.bg_editorial_card_selected)
+                    viewHolder.rowRoot.alpha = 0.92f
+                    invalidateSheetOnEink(recyclerView)
+                }
+            }
+
+            override fun clearView(rv: RecyclerView, viewHolder: RecyclerView.ViewHolder) {
+                super.clearView(rv, viewHolder)
+                if (viewHolder is PenSlotVH) {
+                    viewHolder.rowRoot.alpha = 1f
+                }
+                if (dragDirty) {
+                    dragDirty = false
+                    onOrderChanged(slots.toList())
+                    adapter.notifyDataSetChanged()
+                    invalidateSheetOnEink(root)
+                } else {
+                    adapter.notifyDataSetChanged()
+                }
+            }
+        }
+        touchHelper = ItemTouchHelper(dragCallback).also { it.attachToRecyclerView(recyclerView) }
+
+        root.addView(
+            recyclerView,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        root.addView(buildDivider(activity))
+
+        val footer = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((18 * dp).toInt(), (10 * dp).toInt(), (18 * dp).toInt(), (14 * dp).toInt())
+        }
+        footer.addView(TextView(activity).apply {
+            text = "Order updates Side Rail immediately"
+            textSize = 11.5f
+            setTextColor(muted)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        footer.addView(btnAddFooter)
+        root.addView(footer)
+
+        val dialog = createSheetDialog(activity, root, maxWidthDp = 560, widthFraction = 0.90f)
         dialogHolder[0] = dialog
         return dialog
     }

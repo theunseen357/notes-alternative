@@ -17,6 +17,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import com.inkcraft.onyx.data.LassoClipboard
+import com.inkcraft.onyx.model.AutoShapeRecognizer
 import com.inkcraft.onyx.model.LassoTransformMath
 import com.inkcraft.onyx.model.PageImage
 import com.inkcraft.onyx.model.ViewportState
@@ -87,6 +88,7 @@ class LassoOverlayView @JvmOverloads constructor(
 
     // Live interactive transform delta applied to selection while dragging/resizing
     private var selectionPageBounds = RectF()
+    private var selectedIsOval: Boolean = false
     private var dragMode = DragMode.NONE
     private var dragStartPageX = 0f
     private var dragStartPageY = 0f
@@ -194,6 +196,13 @@ class LassoOverlayView @JvmOverloads constructor(
     private val rotateDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.BLACK
         style = Paint.Style.FILL
+    }
+    private val ovalGuideDashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.BUTT
+        strokeWidth = 2.4f
+        pathEffect = DashPathEffect(floatArrayOf(9f, 7f), 0f)
     }
     private val imgPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
@@ -876,6 +885,9 @@ class LassoOverlayView @JvmOverloads constructor(
 
         val boxRect = RectF(selScreen).apply { inset(-6f, -6f) }
         c.drawRect(boxRect, previewBoxPaint)
+        if (selectedIsOval && selScreen.width() >= 24f && selScreen.height() >= 24f) {
+            drawOvalCenterGuides(c, selScreen)
+        }
         val r = HANDLE_HALF
         drawHandle(c, boxRect.left, boxRect.top, r)
         drawHandle(c, boxRect.right, boxRect.top, r)
@@ -999,10 +1011,14 @@ class LassoOverlayView @JvmOverloads constructor(
         // Draw crisp monochrome selection bounding box + 4 corner resize handles + top/bottom rotation handle
         val displayPageRect = if (hasActiveLiveTransform()) transformRect(selectionPageBounds) else selectionPageBounds
         val screenBox = toScreenRect(displayPageRect)
+        val innerOvalRect = RectF(screenBox)
         screenBox.inset(-6f, -6f)
         val boxSave = canvas.save()
         if (abs(liveRotationDeg) > 0.4f) {
             canvas.rotate(liveRotationDeg, toScreenX(livePivotX), toScreenY(livePivotY))
+        }
+        if (selectedIsOval && innerOvalRect.width() >= 24f && innerOvalRect.height() >= 24f) {
+            drawOvalCenterGuides(canvas, innerOvalRect)
         }
         canvas.drawRect(screenBox, if (hasActiveLiveTransform()) previewBoxPaint else boxPaint)
 
@@ -1018,6 +1034,14 @@ class LassoOverlayView @JvmOverloads constructor(
     private fun drawHandle(canvas: Canvas, cx: Float, cy: Float, r: Float) {
         canvas.drawRect(cx - r, cy - r, cx + r, cy + r, handleFill)
         canvas.drawRect(cx - r, cy - r, cx + r, cy + r, handleStroke)
+    }
+
+    private fun drawOvalCenterGuides(canvas: Canvas, ovalBounds: RectF) {
+        val cx = ovalBounds.centerX()
+        val cy = ovalBounds.centerY()
+        canvas.drawLine(ovalBounds.left, cy, ovalBounds.right, cy, ovalGuideDashPaint)
+        canvas.drawLine(cx, ovalBounds.top, cx, ovalBounds.bottom, ovalGuideDashPaint)
+        canvas.drawCircle(cx, cy, 5.0f, rotateDotPaint)
     }
 
     private fun computeRotateHandleCenter(screenBox: RectF): Pair<Float, Float> {
@@ -1448,6 +1472,121 @@ class LassoOverlayView @JvmOverloads constructor(
                 selectionPageBounds.bottom = cy + minSpan * 0.5f
             }
         }
+        selectedIsOval = if (selectedImageIds.isEmpty() && selectedShapeIndices.size == 1) {
+            val shape = allShapes.getOrNull(selectedShapeIndices.first())
+            val pts = shape?.touchPointList?.points?.mapNotNull { p ->
+                if (p != null) AutoShapeRecognizer.Pt(p.x, p.y) else null
+            }
+            pts != null && AutoShapeRecognizer.isClosedOvalPoints(pts)
+        } else {
+            false
+        }
+    }
+
+    /**
+     * Returns the top Y page coordinate of the currently selected strokes (used to anchor
+     * handwritten Outline headings on the page).
+     */
+    fun getSelectedStrokesAnchorY(): Float {
+        var minY = Float.MAX_VALUE
+        for (idx in selectedShapeIndices) {
+            val br = allShapes.getOrNull(idx)?.boundingRect ?: continue
+            if (br.top < minY) minY = br.top
+        }
+        return if (minY < Float.MAX_VALUE) minY.coerceAtLeast(0f) else selectionPageBounds.top.coerceAtLeast(0f)
+    }
+
+    /**
+     * Renders a crisp, tightly cropped high-contrast preview Bitmap of the selected handwritten
+     * strokes so they can be shown directly inside the Outline tab (even without typing text).
+     */
+    fun renderSelectedStrokesPreviewBitmap(maxW: Int = 460, maxH: Int = 108): Bitmap? {
+        if (selectedShapeIndices.isEmpty()) return null
+        val bounds = RectF()
+        var first = true
+        for (idx in selectedShapeIndices) {
+            val pts = allShapes.getOrNull(idx)?.touchPointList?.points ?: continue
+            for (p in pts) {
+                if (p == null) continue
+                if (first) {
+                    bounds.set(p.x, p.y, p.x, p.y)
+                    first = false
+                } else {
+                    bounds.union(p.x, p.y)
+                }
+            }
+        }
+        if (first) return null
+
+        val padPage = 14f
+        bounds.inset(-padPage, -padPage)
+        val srcW = bounds.width().coerceAtLeast(24f)
+        val srcH = bounds.height().coerceAtLeast(24f)
+        val scale = min(maxW.toFloat() / srcW, maxH.toFloat() / srcH).coerceAtMost(1.0f)
+        val outW = (srcW * scale).toInt().coerceIn(40, maxW)
+        val outH = (srcH * scale).toInt().coerceIn(28, maxH)
+
+        val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawColor(Color.WHITE)
+
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeJoin = Paint.Join.ROUND
+        }
+        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        val path = Path()
+
+        fun drawPass(markersOnly: Boolean) {
+            for (idx in selectedShapeIndices) {
+                val shape = allShapes.getOrNull(idx) ?: continue
+                val isMarker = shape.shapeType == ShapeFactory.SHAPE_MARKER_SCRIBBLE
+                if (isMarker != markersOnly) continue
+                val pts = shape.touchPointList?.points ?: continue
+                if (pts.isEmpty()) continue
+                val sw = if (isMarker) {
+                    max(4.5f, shape.renderStrokeWidth * scale)
+                } else {
+                    max(2.4f, shape.renderStrokeWidth * scale * 1.15f)
+                }
+                paint.color = StrokeColor.toEinkDisplayColor(shape.strokeColor, isMarker)
+                paint.alpha = if (isMarker) 160 else 255
+                paint.strokeWidth = sw
+                if (ShapeTexture.isDashed(shape.texture)) {
+                    paint.strokeCap = Paint.Cap.BUTT
+                    paint.pathEffect = DashPathEffect(floatArrayOf(max(8f, sw * 3.5f), max(6f, sw * 2.5f)), 0f)
+                } else {
+                    paint.strokeCap = if (isMarker) Paint.Cap.SQUARE else Paint.Cap.ROUND
+                    paint.pathEffect = null
+                }
+                if (pts.size == 1) {
+                    val p = pts[0] ?: continue
+                    dotPaint.color = paint.color
+                    dotPaint.alpha = paint.alpha
+                    c.drawCircle((p.x - bounds.left) * scale, (p.y - bounds.top) * scale, sw * 0.55f, dotPaint)
+                    continue
+                }
+                path.rewind()
+                var started = false
+                for (p in pts) {
+                    if (p == null) continue
+                    val sx = (p.x - bounds.left) * scale
+                    val sy = (p.y - bounds.top) * scale
+                    if (!started) {
+                        path.moveTo(sx, sy)
+                        started = true
+                    } else {
+                        path.lineTo(sx, sy)
+                    }
+                }
+                if (started) c.drawPath(path, paint)
+            }
+        }
+        drawPass(markersOnly = true)
+        drawPass(markersOnly = false)
+        return bmp
     }
 
     private fun transformX(x: Float): Float = livePivotX + (x - livePivotX) * liveScaleX + liveTranslateX

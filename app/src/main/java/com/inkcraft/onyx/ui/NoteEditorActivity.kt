@@ -332,6 +332,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         val selectedIdx = data?.getIntExtra(PageOverviewActivity.RESULT_SELECTED_PAGE_INDEX, currentPageIdx)
             ?: currentPageIdx
         val modified = data?.getBooleanExtra(PageOverviewActivity.RESULT_PAGES_MODIFIED, false) ?: false
+        val targetAnchorY = data?.getFloatExtra(PageOverviewActivity.RESULT_TARGET_ANCHOR_Y, -1f) ?: -1f
 
         val refreshed = repository.listPages(nb.id)
         if (refreshed.isNotEmpty()) {
@@ -345,8 +346,40 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         syncPageHeaderUi()
         syncOpenTabsBadge()
         if (pageChanged && pages.isNotEmpty()) {
-            loadPageIntoCanvas(pages[currentPageIdx], null)
+            val postScroll = if (isContinuousNotebook && targetAnchorY >= 0f) {
+                { scrollContinuousToHeadingAnchor(currentPageIdx, targetAnchorY) }
+            } else {
+                null
+            }
+            loadPageIntoCanvas(pages[currentPageIdx], postScroll)
+        } else if (isContinuousNotebook && targetAnchorY >= 0f && pages.isNotEmpty()) {
+            scrollContinuousToHeadingAnchor(currentPageIdx, targetAnchorY)
         }
+    }
+
+    private fun scrollContinuousToHeadingAnchor(pageIdx: Int, localAnchorY: Float) {
+        if (!isContinuousNotebook || pages.isEmpty()) return
+        val a4H = penManager.continuousA4PageHeight.takeIf { it > 0 }
+            ?: surfaceView.height.takeIf { it > 0 }
+            ?: 2480
+        val totalH = pages.size * a4H
+        val paneH = penManager.getPaneRect(false).height().takeIf { it > 0 } ?: a4H
+        val maxScroll = (totalH - paneH).coerceAtLeast(0).toFloat()
+        val desiredScroll = (pageIdx * a4H + (localAnchorY - 120f).coerceAtLeast(0f)).coerceIn(0f, maxScroll)
+        val targetVp = ViewportState(1f, 0f, -desiredScroll)
+        penManager.createObservable()
+            .map { pm ->
+                pm.commitViewportAndRender(false, targetVp)
+                pm
+            }
+            .subscribe({
+                mainHandler.post {
+                    syncZoomPill(penManager.viewportState)
+                    runPostMotionDeghostCleanup {
+                        if (studyTapeMode) armStudyTapeDash() else resumeAfterToolSwitch()
+                    }
+                }
+            }, { it.printStackTrace() })
     }
 
     override fun attachBaseContext(newBase: Context) {
@@ -1117,6 +1150,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         // Unified Lasso Action Bar listeners
         binding.btnLassoCrop.setOnClickListener { launchCropForSelectedImage() }
         binding.btnLassoStyle.setOnClickListener { showLassoStrokeStyleDialog() }
+        binding.btnLassoHeading.setOnClickListener { showAddLassoHeadingDialog() }
         binding.btnLassoRotate90.setOnClickListener {
             binding.lassoOverlay.rotateSelectionBy(90f)
             refreshLassoActionBarOnEink()
@@ -1461,7 +1495,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             ) { showAddPenSlotDialog() },
             EditorialSheetHelper.SheetAction(
                 title = "Manage & Reorder Pens",
-                subtitle = "Edit, duplicate, move up/down, or remove existing pen slots",
+                subtitle = "Drag & drop to reorder, edit, duplicate, or remove pen slots",
             ) { showManagePenSlotsDialog() },
             EditorialSheetHelper.SheetAction(
                 title = "Show / Hide Utility Buttons",
@@ -1499,12 +1533,19 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             Toast.makeText(this, "Maximum ${ToolbarConfig.MAX_PEN_SLOTS} pen slots reached", Toast.LENGTH_SHORT).show()
             return
         }
-        val actions = ShapeType.values().map { chosen ->
-            EditorialSheetHelper.SheetAction(
-                title = getString(chosen.textResId),
-                subtitle = "Tap added slot again to tune line width & color",
-            ) {
-                val (updated, created) = toolbarConfig.addPenSlot(chosen.value)
+        showCustomDialogPausingRawDrawing(
+            EditorialSheetHelper.buildAddPenSheetDialog(
+                activity = this,
+                currentSlotCount = toolbarConfig.penSlots.size,
+                maxSlots = ToolbarConfig.MAX_PEN_SLOTS,
+                onOpenReorder = { showManagePenSlotsDialog() },
+            ) { shapeType, widthMm, color, texture ->
+                val (updated, created) = toolbarConfig.addPenSlot(
+                    shapeType = shapeType,
+                    widthMm = widthMm,
+                    color = color,
+                    texture = texture,
+                )
                 toolbarConfig = updated
                 lastPenSwitchUptimeMs = SystemClock.uptimeMillis()
                 activePenSlotId = created.id
@@ -1513,43 +1554,59 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 saveUserPrefs()
                 rebuildPenSlotsUi()
                 runOnPenThread { it.applyErasePenParams() }
-                Toast.makeText(this, "Added ${ToolbarConfig.shapeTypeName(created.shapeType)} — tap again to edit settings", Toast.LENGTH_SHORT).show()
-            }
-        }
-        showCustomDialogPausingRawDrawing(
-            EditorialSheetHelper.buildActionSheetDialog(
-                activity = this,
-                title = "Add Pen to Side Rail",
-                subtitle = "Choose brush type to add (${toolbarConfig.penSlots.size}/${ToolbarConfig.MAX_PEN_SLOTS})",
-                actions = actions,
-                closeText = "Cancel",
-            ),
+                Toast.makeText(this, "Added ${ToolbarConfig.slotSummary(created)}", Toast.LENGTH_SHORT).show()
+            },
         )
     }
 
     private fun showManagePenSlotsDialog() {
-        val slots = toolbarConfig.penSlots
-        val actions = slots.mapIndexed { idx, s ->
-            val isActive = s.id == activePenSlotId
-            EditorialSheetHelper.SheetAction(
-                title = "${idx + 1}. ${ToolbarConfig.slotSummary(s)}",
-                subtitle = "Tap to edit, duplicate, reorder, or remove",
-                selected = isActive,
-                badge = if (isActive) "ACTIVE" else null,
-            ) {
-                val anchor = penSlotViews[s.id]?.root ?: binding.btnCustomizeToolbar
-                showPenSlotContextMenu(s, anchor)
-            }
-        }
         showCustomDialogPausingRawDrawing(
-            EditorialSheetHelper.buildActionSheetDialog(
+            EditorialSheetHelper.buildManagePenSlotsSheetDialog(
                 activity = this,
-                title = "Side Rail Pen Slots",
-                subtitle = "${slots.size} of ${ToolbarConfig.MAX_PEN_SLOTS} slots configured",
-                actions = actions,
-                closeText = "Done",
-                footerPrimaryText = "+ Add Pen",
-                onFooterPrimary = { showAddPenSlotDialog() },
+                initialSlots = toolbarConfig.penSlots,
+                activeSlotId = activePenSlotId,
+                maxSlots = ToolbarConfig.MAX_PEN_SLOTS,
+                onOrderChanged = { reordered ->
+                    toolbarConfig = toolbarConfig.copy(penSlots = reordered)
+                    saveUserPrefs()
+                    rebuildPenSlotsUi()
+                },
+                onEditSlot = { slot ->
+                    activePenSlotId = slot.id
+                    penBundle.isErasing = false
+                    applyPenSlotToBundle(slot)
+                    saveUserPrefs()
+                    syncToolButtons()
+                    runOnPenThread { it.applyErasePenParams() }
+                    val anchor = penSlotViews[slot.id]?.root ?: binding.btnCustomizeToolbar
+                    mainHandler.postDelayed({ showPenSettingPopup(anchor) }, 120L)
+                },
+                onDuplicateSlot = { slot ->
+                    val res = toolbarConfig.duplicatePenSlot(slot.id)
+                    if (res != null) {
+                        toolbarConfig = res.first
+                        saveUserPrefs()
+                        rebuildPenSlotsUi()
+                        res.second
+                    } else {
+                        null
+                    }
+                },
+                onRemoveSlot = { slot ->
+                    if (toolbarConfig.penSlots.size > 1) {
+                        toolbarConfig = toolbarConfig.removePenSlot(slot.id)
+                        val active = toolbarConfig.findSlot(activePenSlotId)
+                        activePenSlotId = active.id
+                        applyPenSlotToBundle(active)
+                        saveUserPrefs()
+                        rebuildPenSlotsUi()
+                        runOnPenThread { it.applyErasePenParams() }
+                        true
+                    } else {
+                        false
+                    }
+                },
+                onAddPen = { showAddPenSlotDialog() },
             ),
         )
     }
@@ -2111,6 +2168,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         if (summary.isEmpty) {
             binding.btnLassoCrop.visibility = View.GONE
             binding.btnLassoStyle.visibility = View.GONE
+            binding.btnLassoHeading.visibility = View.GONE
             binding.btnLassoRotate90.visibility = View.GONE
             binding.btnLassoFlipH.visibility = View.GONE
             binding.btnLassoFlipV.visibility = View.GONE
@@ -2131,6 +2189,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         binding.lassoActionBar.visibility = View.VISIBLE
         binding.btnLassoCrop.visibility = if (summary.singleSelectedImage != null) View.VISIBLE else View.GONE
         binding.btnLassoStyle.visibility = if (summary.strokeCount > 0) View.VISIBLE else View.GONE
+        binding.btnLassoHeading.visibility = if (summary.strokeCount > 0) View.VISIBLE else View.GONE
         binding.btnLassoRotate90.visibility = View.VISIBLE
         binding.btnLassoFlipH.visibility = View.VISIBLE
         binding.btnLassoFlipV.visibility = View.VISIBLE
@@ -2233,6 +2292,58 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         ) { newColor, newWidthMm, newDashed ->
             if (binding.lassoOverlay.restyleSelectedStrokes(newColor, newWidthMm, newDashed)) {
                 refreshLassoActionBarOnEink()
+            }
+        }
+        showCustomDialogPausingRawDrawing(dialog)
+    }
+
+    private fun showAddLassoHeadingDialog() {
+        val summary = binding.lassoOverlay.getSelectionSummary()
+        if (summary.strokeCount <= 0) return
+        val onTop = penManager.isActiveInputOnTopPane
+        val targetNb = (if (onTop) splitNotebook else notebook) ?: return
+        val targetPages = if (onTop) splitPages else pages
+        if (targetPages.isEmpty()) return
+
+        val rawAnchorY = binding.lassoOverlay.getSelectedStrokesAnchorY()
+        val isCont = !onTop && isContinuousNotebook
+        val a4H = penManager.continuousA4PageHeight
+        val resolvedPageIdx = when {
+            onTop -> splitPageIdx
+            isCont -> ContinuousPageMapper.pageIndexForVirtualY(rawAnchorY, a4H, targetPages.size)
+            else -> currentPageIdx
+        }.coerceIn(0, targetPages.lastIndex)
+        val targetPage = targetPages[resolvedPageIdx]
+        val localAnchorY = if (isCont) {
+            ContinuousPageMapper.virtualToLocalY(rawAnchorY, resolvedPageIdx, a4H).coerceAtLeast(0f)
+        } else {
+            rawAnchorY.coerceAtLeast(0f)
+        }
+
+        val previewBmp = binding.lassoOverlay.renderSelectedStrokesPreviewBitmap()
+        val dialog = EditorialSheetHelper.buildAddHeadingSheetDialog(
+            activity = this,
+            pageNumber = resolvedPageIdx + 1,
+            previewBitmap = previewBmp,
+        ) { optionalLabel ->
+            ioExecutor.execute {
+                repository.addPageHeading(
+                    notebookId = targetNb.id,
+                    pageId = targetPage.id,
+                    rawTitle = optionalLabel,
+                    anchorY = localAnchorY,
+                    previewBitmap = previewBmp,
+                )
+                mainHandler.post {
+                    Toast.makeText(
+                        this,
+                        "Added heading to Outline (Page ${resolvedPageIdx + 1})",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    if (lassoMode) {
+                        exitLassoMode()
+                    }
+                }
             }
         }
         showCustomDialogPausingRawDrawing(dialog)

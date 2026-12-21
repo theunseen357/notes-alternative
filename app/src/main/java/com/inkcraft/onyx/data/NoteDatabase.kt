@@ -64,6 +64,7 @@ class NoteDatabase(context: Context) : SQLiteOpenHelper(
         db.execSQL("CREATE INDEX idx_pages_notebook ON pages(notebook_id, page_index)")
         createPageImagesTable(db)
         createPageTapesTable(db)
+        createPageHeadingsTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -89,6 +90,9 @@ class NoteDatabase(context: Context) : SQLiteOpenHelper(
         if (oldVersion < 6) {
             runCatching { db.execSQL("ALTER TABLE pages ADD COLUMN title TEXT NOT NULL DEFAULT ''") }
             runCatching { db.execSQL("ALTER TABLE pages ADD COLUMN bookmarked INTEGER NOT NULL DEFAULT 0") }
+        }
+        if (oldVersion < 7) {
+            createPageHeadingsTable(db)
         }
     }
 
@@ -128,8 +132,26 @@ class NoteDatabase(context: Context) : SQLiteOpenHelper(
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_page_tapes_page ON page_tapes(page_id, created_at)")
     }
 
+    private fun createPageHeadingsTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS page_headings (
+                id TEXT PRIMARY KEY,
+                notebook_id TEXT NOT NULL REFERENCES notebooks(id) ON DELETE CASCADE,
+                page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+                title TEXT NOT NULL DEFAULT '',
+                anchor_y REAL NOT NULL DEFAULT 0,
+                preview_path TEXT,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_page_headings_notebook ON page_headings(notebook_id, created_at)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_page_headings_page ON page_headings(page_id, anchor_y)")
+    }
+
     companion object {
         const val DB_NAME = "inkcraft_onyx.db"
-        private const val DB_VERSION = 6
+        private const val DB_VERSION = 7
     }
 }

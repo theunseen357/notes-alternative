@@ -12,6 +12,7 @@ object PageOutlineHelper {
 
     enum class OutlineSource {
         USER_TITLE,
+        HANDWRITTEN_HEADING,
         PDF_OUTLINE,
     }
 
@@ -28,6 +29,9 @@ object PageOutlineHelper {
         val level: Int,
         val source: OutlineSource,
         val isBookmarked: Boolean = false,
+        val headingId: String? = null,
+        val anchorY: Float = 0f,
+        val previewPath: String? = null,
     )
 
     fun sanitizePageTitle(raw: String): String {
@@ -45,14 +49,17 @@ object PageOutlineHelper {
     fun buildOutlineEntries(
         pages: List<PageRecord>,
         pdfOutlineRaw: List<PdfOutlineRawItem>,
+        headings: List<PageHeadingRecord> = emptyList(),
     ): List<OutlineEntry> {
         val out = mutableListOf<OutlineEntry>()
         val sortedPages = pages.sortedBy { it.pageIndex }
+        val pageById = sortedPages.associateBy { it.id }
 
-        // 1. User-authored page headings (ordered by page index)
+        // 1. User page titles + Lasso handwritten headings, interleaved in natural reading order (pageIndex, anchorY)
+        val userItems = mutableListOf<Pair<Float, OutlineEntry>>()
         for (p in sortedPages) {
             if (p.title.isNotBlank()) {
-                out += OutlineEntry(
+                userItems += -1f to OutlineEntry(
                     pageIndex = p.pageIndex,
                     pageId = p.id,
                     title = p.title.trim(),
@@ -62,6 +69,22 @@ object PageOutlineHelper {
                 )
             }
         }
+        for (h in headings) {
+            val page = pageById[h.pageId] ?: continue
+            userItems += h.anchorY to OutlineEntry(
+                pageIndex = page.pageIndex,
+                pageId = page.id,
+                title = h.title.trim(),
+                level = if (page.hasTitle) 1 else 0,
+                source = OutlineSource.HANDWRITTEN_HEADING,
+                isBookmarked = page.isBookmarked,
+                headingId = h.id,
+                anchorY = h.anchorY,
+                previewPath = h.previewPath,
+            )
+        }
+        userItems.sortWith(compareBy<Pair<Float, OutlineEntry>> { it.second.pageIndex }.thenBy { it.first })
+        userItems.forEach { out += it.second }
 
         // 2. Embedded PDF Table of Contents mapped onto actual notebook page indices
         if (pdfOutlineRaw.isNotEmpty()) {
