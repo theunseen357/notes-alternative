@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -49,7 +50,7 @@ object NotebookThumbnailCache {
     private const val THUMB_H = 764
     private const val DEFAULT_PAGE_W = PagePreviewGeometry.DEFAULT_A4_WIDTH_PX.toFloat()
     private const val DEFAULT_PAGE_H = PagePreviewGeometry.DEFAULT_A4_HEIGHT_PX.toFloat()
-    private const val THUMB_RENDER_VERSION = 5
+    private const val THUMB_RENDER_VERSION = 6
     private const val STROKE_DECIMATE_DIST_SQ = 0.36f // 0.6 px in 540x764 thumbnail space (< 2px on page)
 
     private const val PRIORITY_VISIBLE = 1
@@ -141,9 +142,11 @@ object NotebookThumbnailCache {
         val oldPrefix2 = "nb2_${notebookId}_"
         val oldPrefix3 = "nb3_${notebookId}_"
         val oldPrefix4 = "nb4_${notebookId}_"
+        val oldPrefix5 = "nb5_${notebookId}_"
         val curPrefix = "nb${THUMB_RENDER_VERSION}_${notebookId}_"
         for (k in snap.keys) {
             if (k.startsWith(curPrefix) ||
+                k.startsWith(oldPrefix5) ||
                 k.startsWith(oldPrefix4) ||
                 k.startsWith(oldPrefix3) ||
                 k.startsWith(oldPrefix2) ||
@@ -157,8 +160,8 @@ object NotebookThumbnailCache {
             val dir = File(appContext.cacheDir, "thumbs")
             dir.listFiles()?.forEach { f ->
                 val n = f.name
-                val isStaleVersion = n.startsWith("nb_") || n.startsWith("nb2_") || n.startsWith("nb3_") || n.startsWith("nb4_") ||
-                    n.startsWith("pg_") || n.startsWith("pg2_") || n.startsWith("pg3_") || n.startsWith("pg4_")
+                val isStaleVersion = n.startsWith("nb_") || n.startsWith("nb2_") || n.startsWith("nb3_") || n.startsWith("nb4_") || n.startsWith("nb5_") ||
+                    n.startsWith("pg_") || n.startsWith("pg2_") || n.startsWith("pg3_") || n.startsWith("pg4_") || n.startsWith("pg5_")
                 if (isStaleVersion || n.startsWith(curPrefix)) {
                     f.delete()
                 }
@@ -498,7 +501,15 @@ object NotebookThumbnailCache {
                         strokePaint.color = StrokeColor.toEinkDisplayColor(stroke.strokeColor, isMarker)
                         strokePaint.alpha = if (isMarker) 150 else 255
                         strokePaint.strokeWidth = strokeW
-                        strokePaint.strokeCap = if (isMarker) Paint.Cap.SQUARE else Paint.Cap.ROUND
+                        if (stroke.dashed) {
+                            val dashOn = max(5.5f, strokeW * 3.4f)
+                            val dashOff = max(4.0f, strokeW * 2.4f)
+                            strokePaint.strokeCap = Paint.Cap.BUTT
+                            strokePaint.pathEffect = DashPathEffect(floatArrayOf(dashOn, dashOff), 0f)
+                        } else {
+                            strokePaint.strokeCap = if (isMarker) Paint.Cap.SQUARE else Paint.Cap.ROUND
+                            strokePaint.pathEffect = null
+                        }
 
                         if (count == 1) {
                             dotPaint.color = strokePaint.color

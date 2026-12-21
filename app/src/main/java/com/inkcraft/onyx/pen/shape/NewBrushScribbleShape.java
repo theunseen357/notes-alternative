@@ -13,6 +13,10 @@ public class NewBrushScribbleShape extends Shape {
 
     @Override
     public void render(RendererHelper.RenderContext renderContext) {
+        if (isDashed()) {
+            renderDashedPolyline(renderContext);
+            return;
+        }
         List<TouchPoint> points = touchPointList.getPoints();
         applyStrokeStyle(renderContext);
         if (points == null || points.size() < 2) {

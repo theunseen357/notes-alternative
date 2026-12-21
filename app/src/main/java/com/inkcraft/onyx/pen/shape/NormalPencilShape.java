@@ -14,6 +14,10 @@ public class NormalPencilShape extends Shape {
 
     @Override
     public void render(RendererHelper.RenderContext renderContext) {
+        if (isDashed()) {
+            renderDashedPolyline(renderContext);
+            return;
+        }
         List<TouchPoint> points = touchPointList.getPoints();
         applyStrokeStyle(renderContext);
         Canvas canvas = renderContext.canvas;

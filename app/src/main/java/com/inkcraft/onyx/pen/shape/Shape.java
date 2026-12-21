@@ -1,11 +1,17 @@
 package com.inkcraft.onyx.pen.shape;
 
+import android.graphics.Canvas;
+import android.graphics.DashPathEffect;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.RectF;
 
+import com.inkcraft.onyx.pen.data.ShapeFactory;
+import com.inkcraft.onyx.pen.data.ShapeTexture;
+import com.inkcraft.onyx.pen.data.StrokeColor;
 import com.inkcraft.onyx.pen.helper.RendererHelper;
 import com.onyx.android.sdk.data.note.TouchPoint;
 import com.onyx.android.sdk.pen.PenUtils;
@@ -122,6 +128,68 @@ public class Shape {
     }
 
     public void render(final RendererHelper.RenderContext renderContext) {
+    }
+
+    public boolean isDashed() {
+        return ShapeTexture.isDashed(texture);
+    }
+
+    /**
+     * Crisp dashed polyline renderer shared by all pen types when {@link ShapeTexture#FLAG_DASHED}
+     * is set, ensuring identical dash appearance across live canvas, partial refresh, and PDF export.
+     */
+    protected void renderDashedPolyline(final RendererHelper.RenderContext renderContext) {
+        if (touchPointList == null) {
+            return;
+        }
+        List<TouchPoint> points = touchPointList.getPoints();
+        if (points == null || points.isEmpty()) {
+            return;
+        }
+        Paint paint = renderContext.paint;
+        Paint saved = new Paint(paint);
+        applyStrokeStyle(renderContext);
+        boolean isMarker = (shapeType == ShapeFactory.SHAPE_MARKER_SCRIBBLE);
+        if (isMarker) {
+            if (!renderContext.isColorExport) {
+                paint.setColor(StrokeColor.toEinkDisplayColor(strokeColor, true));
+            }
+            if (!isTransparent()) {
+                paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DARKEN));
+            }
+        }
+        float w = Math.max(2f, getRenderStrokeWidth());
+        float dashOn = Math.max(14f, w * 4.0f);
+        float dashOff = Math.max(10f, w * 2.8f);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(w);
+        paint.setStrokeCap(Paint.Cap.BUTT);
+        paint.setStrokeJoin(Paint.Join.ROUND);
+        paint.setPathEffect(new DashPathEffect(new float[]{dashOn, dashOff}, 0f));
+
+        Canvas canvas = renderContext.canvas;
+        if (points.size() == 1) {
+            TouchPoint p = points.get(0);
+            if (p != null) {
+                canvas.drawPoint(p.x, p.y, paint);
+            }
+        } else {
+            Path path = new Path();
+            boolean started = false;
+            for (TouchPoint p : points) {
+                if (p == null) continue;
+                if (!started) {
+                    path.moveTo(p.x, p.y);
+                    started = true;
+                } else {
+                    path.lineTo(p.x, p.y);
+                }
+            }
+            if (started) {
+                canvas.drawPath(path, paint);
+            }
+        }
+        paint.set(saved);
     }
 
     public void applyStrokeStyle(RendererHelper.RenderContext renderContext) {

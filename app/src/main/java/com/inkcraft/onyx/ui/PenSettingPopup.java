@@ -86,6 +86,7 @@ public class PenSettingPopup extends BasePopup {
     private void onShow() {
         updateStrokeWidth(getCurrentStrokeWidth(), true);
         updateColorDetailText(StrokeColor.find(getCurrentStrokeColor()));
+        syncLineStyleToggle();
         refreshPopupOnEink();
     }
 
@@ -106,6 +107,7 @@ public class PenSettingPopup extends BasePopup {
         initTextureList();
         initListener();
         initWidthSlider();
+        syncLineStyleToggle();
     }
 
     private void initListener() {
@@ -117,12 +119,48 @@ public class PenSettingPopup extends BasePopup {
             float width = getClickStrokeWidth(true, getCurrentStrokeWidth());
             updateStrokeWidth(width);
         });
+        binding.btnLineSolid.setOnClickListener(v -> setDashedEnabled(false));
+        binding.btnLineDashed.setOnClickListener(v -> setDashedEnabled(true));
         binding.btnDeletePen.setOnClickListener(v -> {
             dismiss();
             if (onDeletePen != null) {
                 onDeletePen.run();
             }
         });
+    }
+
+    private void setDashedEnabled(boolean dashed) {
+        int nextTexture = ShapeTexture.withDashed(getCurrentTexture(), dashed);
+        if (nextTexture == getCurrentTexture()) {
+            syncLineStyleToggle();
+            return;
+        }
+        PenBundle.getInstance().setCurrentTexture(nextTexture);
+        new StrokeStyleChangeAction(getCurrentShapeType(), nextTexture).execute();
+        syncLineStyleToggle();
+        updateHeaderText(getCurrentStrokeWidth());
+        notifyChanged();
+        refreshPopupOnEink();
+    }
+
+    private void syncLineStyleToggle() {
+        if (binding == null) {
+            return;
+        }
+        boolean dashed = ShapeTexture.isDashed(getCurrentTexture());
+        styleLineStylePill(binding.btnLineSolid, !dashed);
+        styleLineStylePill(binding.btnLineDashed, dashed);
+    }
+
+    private void styleLineStylePill(android.widget.TextView pill, boolean selected) {
+        float density = context.getResources().getDisplayMetrics().density;
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setCornerRadius(16f * density);
+        bg.setColor(selected ? Color.BLACK : Color.WHITE);
+        bg.setStroke(Math.max(1, Math.round(1.5f * density)), Color.BLACK);
+        pill.setBackground(bg);
+        pill.setTextColor(selected ? Color.WHITE : Color.BLACK);
     }
 
     private void initWidthSlider() {
@@ -169,7 +207,8 @@ public class PenSettingPopup extends BasePopup {
     private void updateHeaderText(float lineWidth) {
         ShapeType type = ShapeType.find(getCurrentShapeType());
         String penName = context.getString(type.getTextResId());
-        binding.txtPenHeader.setText(penName + " " + formatWidthLabel(lineWidth));
+        String dashedTag = ShapeTexture.isDashed(getCurrentTexture()) ? " · Dashed" : "";
+        binding.txtPenHeader.setText(penName + " " + formatWidthLabel(lineWidth) + dashedTag);
     }
 
     private void updateColorDetailText(StrokeColor color) {
@@ -421,9 +460,12 @@ public class PenSettingPopup extends BasePopup {
             holder.binding.radio.setChecked(item == selected);
             holder.itemView.setOnClickListener(v -> {
                 selected = item;
-                PenBundle.getInstance().setCurrentTexture(selected.getTexture());
+                int updatedTexture = ShapeTexture.withDashed(
+                        selected.getTexture(),
+                        ShapeTexture.isDashed(getCurrentTexture()));
+                PenBundle.getInstance().setCurrentTexture(updatedTexture);
                 notifyDataSetChanged();
-                new StrokeStyleChangeAction(PenBundle.getInstance().getCurrentShapeType(), selected.getTexture()).execute();
+                new StrokeStyleChangeAction(PenBundle.getInstance().getCurrentShapeType(), updatedTexture).execute();
                 notifyChanged();
                 refreshPopupOnEink();
             });

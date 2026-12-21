@@ -17,6 +17,10 @@ public class MarkerScribbleShape extends Shape {
 
     @Override
     public void render(RendererHelper.RenderContext renderContext) {
+        if (isDashed()) {
+            renderDashedPolyline(renderContext);
+            return;
+        }
         List<TouchPoint> points = touchPointList.getPoints();
         Paint oldPaint = new Paint(renderContext.paint);
         applyStrokeStyle(renderContext);

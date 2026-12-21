@@ -3,6 +3,7 @@ package com.inkcraft.onyx.pen.shape;
 import android.graphics.Matrix;
 
 import com.inkcraft.onyx.pen.data.ShapeFactory;
+import com.inkcraft.onyx.pen.data.ShapeTexture;
 import com.inkcraft.onyx.pen.helper.RendererHelper;
 import com.inkcraft.onyx.pen.util.RendererUtils;
 import com.onyx.android.sdk.data.PenConstant;
@@ -22,16 +23,21 @@ public class CharcoalScribbleShape extends Shape {
 
     @Override
     public void render(RendererHelper.RenderContext renderContext) {
+        if (isDashed()) {
+            renderDashedPolyline(renderContext);
+            return;
+        }
         List<TouchPoint> points = touchPointList.getPoints();
         applyStrokeStyle(renderContext);
 
         float renderStrokeWidth = getRenderStrokeWidth();
-        ShapeCreateArgs createArgs = createShapeCreateArgs();
+        int baseTexture = ShapeTexture.baseTexture(texture);
+        ShapeCreateArgs createArgs = createShapeCreateArgs(baseTexture);
 
         PenRenderArgs renderArgs = new PenRenderArgs()
                 .setCreateArgs(createArgs)
                 .setCanvas(renderContext.canvas)
-                .setPenType(ShapeFactory.getCharcoalPenType(texture))
+                .setPenType(ShapeFactory.getCharcoalPenType(baseTexture))
                 .setColor(strokeColor)
                 .setErase(isTransparent())
                 .setTiltEnabled(isTiltEnabled(createArgs))
@@ -43,7 +49,7 @@ public class CharcoalScribbleShape extends Shape {
         // Mirror Kepler's CharcoalRender: select V1 vs V2 wrapper by texture.
         // (NeoCharcoalPenWrapper internally creates NeoCharcoalPen for V1;
         //  NeoCharcoalPenV2Wrapper creates NeoCharcoalPenV2 for V2.)
-        if (texture == PenTexture.CHARCOAL_SHAPE_V2) {
+        if (baseTexture == PenTexture.CHARCOAL_SHAPE_V2) {
             if (renderStrokeWidth <= PenConstant.CHARCOAL_SHAPE_DRAW_NORMAL_SCALE_WIDTH_THRESHOLD) {
                 NeoCharcoalPenV2Wrapper.drawNormalStroke(renderArgs);
             } else {
@@ -61,14 +67,14 @@ public class CharcoalScribbleShape extends Shape {
         }
     }
 
-    private ShapeCreateArgs createShapeCreateArgs() {
+    private ShapeCreateArgs createShapeCreateArgs(int baseTexture) {
         return new ShapeCreateArgs()
-                .setPenAttrs(new PenAttrs().setTexture(texture))
-                .setTiltConfig(loadTiltConfig());
+                .setPenAttrs(new PenAttrs().setTexture(baseTexture))
+                .setTiltConfig(loadTiltConfig(baseTexture));
     }
 
-    private TiltConfig loadTiltConfig() {
-        int strokeStyle = ShapeFactory.getStrokeStyle(ShapeFactory.SHAPE_CHARCOAL_SCRIBBLE, texture);
+    private TiltConfig loadTiltConfig(int baseTexture) {
+        int strokeStyle = ShapeFactory.getStrokeStyle(ShapeFactory.SHAPE_CHARCOAL_SCRIBBLE, baseTexture);
         float[] parameters = Device.currentDevice().getStrokeParameters(strokeStyle);
         if (parameters == null || parameters.length < 2) {
             return null;

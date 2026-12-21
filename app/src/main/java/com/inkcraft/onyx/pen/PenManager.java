@@ -28,6 +28,7 @@ import com.inkcraft.onyx.model.TemplateRenderer;
 import com.inkcraft.onyx.model.ViewportState;
 import com.inkcraft.onyx.pen.data.InteractiveMode;
 import com.inkcraft.onyx.pen.data.ShapeFactory;
+import com.inkcraft.onyx.pen.data.ShapeTexture;
 import com.inkcraft.onyx.pen.data.StrokeColor;
 import com.inkcraft.onyx.pen.erase.data.EraseTypes;
 import com.inkcraft.onyx.pen.erase.util.EraserTrackHelper;
@@ -2720,12 +2721,18 @@ public class PenManager {
     private void applyBrushTouchHelperParams(PenBundle penBundle) {
         setBrushRawDrawingEnabled(true);
         int shapeType = penBundle.getCurrentShapeType();
-        int strokeStyle = ShapeFactory.getStrokeStyle(shapeType, penBundle.getCurrentTexture());
+        int texture = penBundle.getCurrentTexture();
+        int strokeStyle = ShapeFactory.getStrokeStyle(shapeType, texture);
         setStrokeStyle(strokeStyle);
         setStrokeWidth(penBundle.getCurrentStrokeWidth());
         boolean isMarker = (shapeType == ShapeFactory.SHAPE_MARKER_SCRIBBLE);
         setStrokeColor(StrokeColor.toEinkDisplayColor(penBundle.getCurrentStrokeColor(), isMarker));
-        applyStrokeParameters(shapeType, strokeStyle);
+        if (ShapeTexture.isDashed(texture)) {
+            float dashWidthPx = Math.max(2f, mmToPx(penBundle.getCurrentStrokeWidth()) * getActiveViewportState().getScale());
+            Device.currentDevice().setStrokeParameters(TouchHelper.STROKE_STYLE_DASH, new float[]{dashWidthPx});
+        } else {
+            applyStrokeParameters(shapeType, strokeStyle);
+        }
         setRawDrawingRenderEnabled(true);
         setRawInputReaderEnable(true);
     }
@@ -2765,8 +2772,11 @@ public class PenManager {
     }
 
     private void warmDashDeviceParameters(PenBundle penBundle) {
-        Device.currentDevice().setStrokeParameters(
-                TouchHelper.STROKE_STYLE_DASH, new float[]{PenConstant.DASH_STROKE_WIDTH});
+        // Preserve custom dashed-pen width when active tool is a dashed brush; otherwise warm standard area/lasso dash width.
+        if (penBundle.isEraseTool() || !ShapeTexture.isDashed(penBundle.getCurrentTexture())) {
+            Device.currentDevice().setStrokeParameters(
+                    TouchHelper.STROKE_STYLE_DASH, new float[]{PenConstant.DASH_STROKE_WIDTH});
+        }
         int eraseType = penBundle.getCurrentEraseType();
         float eraseWidth = penBundle.getEraseWidth(
                 EraseTypes.isMoveOrStrokeErase(eraseType) ? eraseType : EraseTypes.ERASER_MOVE);

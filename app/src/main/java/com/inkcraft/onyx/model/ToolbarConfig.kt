@@ -1,6 +1,7 @@
 package com.inkcraft.onyx.model
 
 import com.inkcraft.onyx.pen.data.ShapeFactory
+import com.inkcraft.onyx.pen.data.ShapeTexture
 import java.util.Locale
 import java.util.UUID
 
@@ -197,7 +198,8 @@ data class ToolbarConfig(
         }
 
         fun slotSummary(slot: PenSlot): String {
-            return "${shapeTypeName(slot.shapeType)} • ${formatWidthBadge(slot.widthMm)}mm • ${colorName(slot.color)}"
+            val dashedSuffix = if (ShapeTexture.isDashed(slot.texture)) " • Dashed" else ""
+            return "${shapeTypeName(slot.shapeType)} • ${formatWidthBadge(slot.widthMm)}mm • ${colorName(slot.color)}$dashedSuffix"
         }
 
         fun deserialize(raw: String?): ToolbarConfig {

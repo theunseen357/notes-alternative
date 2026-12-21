@@ -662,6 +662,20 @@
                         android:visibility="gone" />
 
                     <TextView
+                        android:id="@+id/btn_lasso_style"
+                        android:layout_width="wrap_content"
+                        android:layout_height="30dp"
+                        android:layout_marginEnd="5dp"
+                        android:background="@drawable/bg_editorial_pill_btn"
+                        android:gravity="center"
+                        android:paddingHorizontal="10dp"
+                        android:text="Style"
+                        android:textColor="@color/black"
+                        android:textSize="12sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+
+                    <TextView
                         android:id="@+id/btn_lasso_rotate_90"
                         android:layout_width="wrap_content"
                         android:layout_height="30dp"

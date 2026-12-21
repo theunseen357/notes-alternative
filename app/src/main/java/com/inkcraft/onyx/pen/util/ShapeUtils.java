@@ -22,17 +22,15 @@ public class ShapeUtils {
                 .setShapeType(shapeType)
                 .setTouchPointList(cloneTouchPointList(pointList))
                 .setStrokeColor(penBundle.getCurrentStrokeColor())
-                .setStrokeWidth(penBundle.getCurrentStrokeWidth());
-        if (shapeType == ShapeFactory.SHAPE_CHARCOAL_SCRIBBLE) {
-            shape.setTexture(penBundle.getCurrentTexture());
-        }
+                .setStrokeWidth(penBundle.getCurrentStrokeWidth())
+                .setTexture(penBundle.getCurrentTexture());
         shape.updateShapeRect();
         return shape;
     }
 
     /**
      * Clone a stroke segment after erase-split. Must preserve concrete pen class / shapeType /
-     * width / texture; otherwise fragments fall back to pencil (shapeType default 0).
+     * width / texture (including dashed line flag); otherwise fragments fall back to solid pencil.
      */
     public static Shape cloneShape(Shape source, TouchPointList pointList) {
         int shapeType = resolveShapeType(source);
@@ -40,10 +38,8 @@ public class ShapeUtils {
                 .setShapeType(shapeType)
                 .setTouchPointList(cloneTouchPointList(pointList))
                 .setStrokeColor(source.getStrokeColor())
-                .setStrokeWidth(source.getStrokeWidth());
-        if (shapeType == ShapeFactory.SHAPE_CHARCOAL_SCRIBBLE) {
-            shape.setTexture(source.getTexture());
-        }
+                .setStrokeWidth(source.getStrokeWidth())
+                .setTexture(source.getTexture());
         shape.updateShapeRect();
         return shape;
     }

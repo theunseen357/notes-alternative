@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.os.SystemClock
 import android.util.AttributeSet
@@ -58,6 +59,7 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
     }
 
     private val ovalRect = RectF()
+    private val triPath = Path()
 
     val isActive: Boolean
         get() = activeState != null
@@ -68,12 +70,24 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
         paneTopY: Float,
         strokeColor: Int,
         strokeWidthPx: Float,
+        dashed: Boolean = false,
     ) {
         activeState = initialState
         viewport = currentViewport
         paneOriginY = paneTopY
         shapePaint.color = strokeColor
-        shapePaint.strokeWidth = max(2.5f, strokeWidthPx)
+        val w = max(2.5f, strokeWidthPx)
+        shapePaint.strokeWidth = w
+        if (dashed) {
+            shapePaint.strokeCap = Paint.Cap.BUTT
+            shapePaint.pathEffect = DashPathEffect(
+                floatArrayOf(max(14f, w * 4.0f), max(10f, w * 2.8f)),
+                0f,
+            )
+        } else {
+            shapePaint.strokeCap = Paint.Cap.ROUND
+            shapePaint.pathEffect = null
+        }
         lastInvalidateUptimeMs = 0L
         visibility = VISIBLE
         invalidate()
@@ -121,6 +135,35 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
                 canvas.drawLine(x1, y1, x2, y2, shapePaint)
                 if (s.snapOrientation != AutoShapeRecognizer.SnapOrientation.NONE && hypot(x2 - x1, y2 - y1) >= 12f) {
                     drawSnapDashedGuides(canvas, x1, y1, x2, y2, s.snapOrientation)
+                }
+            }
+
+            AutoShapeRecognizer.RecognizedKind.ARROW -> {
+                val x1 = toScreenX(s.anchorX)
+                val y1 = toScreenY(s.anchorY)
+                val x2 = toScreenX(s.endX)
+                val y2 = toScreenY(s.endY)
+                val (w1, w2) = AutoShapeRecognizer.computeArrowWings(s.anchorX, s.anchorY, s.endX, s.endY)
+                canvas.drawLine(x1, y1, x2, y2, shapePaint)
+                canvas.drawLine(x2, y2, toScreenX(w1.x), toScreenY(w1.y), shapePaint)
+                canvas.drawLine(x2, y2, toScreenX(w2.x), toScreenY(w2.y), shapePaint)
+                if (s.snapOrientation != AutoShapeRecognizer.SnapOrientation.NONE && hypot(x2 - x1, y2 - y1) >= 12f) {
+                    drawSnapDashedGuides(canvas, x1, y1, x2, y2, s.snapOrientation)
+                }
+            }
+
+            AutoShapeRecognizer.RecognizedKind.TRIANGLE -> {
+                val verts = AutoShapeRecognizer.resolveTriangleVertices(s)
+                if (verts.size == 3) {
+                    triPath.rewind()
+                    triPath.moveTo(toScreenX(verts[0].x), toScreenY(verts[0].y))
+                    triPath.lineTo(toScreenX(verts[1].x), toScreenY(verts[1].y))
+                    triPath.lineTo(toScreenX(verts[2].x), toScreenY(verts[2].y))
+                    triPath.close()
+                    canvas.drawPath(triPath, shapePaint)
+                }
+                if (s.fixedCornerX.isFinite() && s.fixedCornerY.isFinite()) {
+                    canvas.drawCircle(toScreenX(s.fixedCornerX), toScreenY(s.fixedCornerY), 5.5f, anchorDotPaint)
                 }
             }
 

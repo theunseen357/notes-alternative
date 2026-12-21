@@ -2,6 +2,7 @@ package com.inkcraft.onyx
 
 import com.inkcraft.onyx.model.ToolbarConfig
 import com.inkcraft.onyx.pen.data.ShapeFactory
+import com.inkcraft.onyx.pen.data.ShapeTexture
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -70,5 +71,22 @@ class ToolbarConfigTest {
         assertEquals("0.35", ToolbarConfig.formatWidthBadge(0.35f))
         assertEquals("0.5", ToolbarConfig.formatWidthBadge(0.5f))
         assertEquals("1", ToolbarConfig.formatWidthBadge(1.0f))
+    }
+
+    @Test
+    fun preservesDashedPenSlotAcrossSerializationAndSummary() {
+        val dashedTex = ShapeTexture.withDashed(ToolbarConfig.DEFAULT_TEXTURE, true)
+        val (cfg, slot) = ToolbarConfig.defaultConfig().addPenSlot(
+            shapeType = ShapeFactory.SHAPE_PENCIL_SCRIBBLE,
+            widthMm = 0.5f,
+            color = ToolbarConfig.COLOR_BLACK,
+            texture = dashedTex,
+        )
+        assertTrue(ToolbarConfig.slotSummary(slot).contains("Dashed"))
+
+        val restored = ToolbarConfig.deserialize(cfg.serialize())
+        val restoredSlot = restored.findSlot(slot.id)
+        assertTrue(ShapeTexture.isDashed(restoredSlot.texture))
+        assertFalse(ShapeTexture.isDashed(restored.penSlots.first().texture))
     }
 }

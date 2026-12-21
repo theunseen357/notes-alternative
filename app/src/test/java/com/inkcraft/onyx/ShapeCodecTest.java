@@ -2,6 +2,7 @@ package com.inkcraft.onyx;
 
 import com.inkcraft.onyx.data.ShapeCodec;
 import com.inkcraft.onyx.pen.data.ShapeFactory;
+import com.inkcraft.onyx.pen.data.ShapeTexture;
 import com.inkcraft.onyx.pen.shape.Shape;
 import com.onyx.android.sdk.data.note.TouchPoint;
 import com.onyx.android.sdk.pen.data.TouchPointList;
@@ -151,5 +152,48 @@ public class ShapeCodecTest {
         assertEquals(199f * sx, s.xy[(s.pointCount - 1) * 2], 0.01f);
         assertEquals(200f * sy, s.xy[(s.pointCount - 1) * 2 + 1], 0.01f);
         assertEquals(s.pointCount, compactRaw.get(0).pointCount);
+    }
+
+    @Test
+    public void preservesDashedFlagAcrossShapeTextureAndCodecRoundTrip() {
+        int baseV2 = ShapeTexture.CHARCOAL_V2.getTexture();
+        int dashedV2 = ShapeTexture.withDashed(baseV2, true);
+        assertTrue(ShapeTexture.isDashed(dashedV2));
+        assertEquals(baseV2, ShapeTexture.baseTexture(dashedV2));
+        assertEquals(ShapeTexture.CHARCOAL_V2, ShapeTexture.find(dashedV2));
+        assertEquals(baseV2, ShapeTexture.withDashed(dashedV2, false));
+
+        List<Shape> shapes = new ArrayList<>();
+        TouchPointList solidPts = new TouchPointList();
+        solidPts.add(new TouchPoint(10f, 20f, 0.5f, 1.0f, 1000L));
+        solidPts.add(new TouchPoint(110f, 20f, 0.5f, 1.0f, 1010L));
+        shapes.add(ShapeFactory.createShape(ShapeFactory.SHAPE_PENCIL_SCRIBBLE)
+                .setShapeType(ShapeFactory.SHAPE_PENCIL_SCRIBBLE)
+                .setTexture(ShapeTexture.CHARCOAL_V1.getTexture())
+                .setStrokeColor(0xFF000000)
+                .setStrokeWidth(0.5f)
+                .setTouchPointList(solidPts));
+
+        TouchPointList dashedPts = new TouchPointList();
+        dashedPts.add(new TouchPoint(10f, 80f, 0.5f, 1.0f, 2000L));
+        dashedPts.add(new TouchPoint(210f, 80f, 0.5f, 1.0f, 2010L));
+        shapes.add(ShapeFactory.createShape(ShapeFactory.SHAPE_BRUSH_SCRIBBLE)
+                .setShapeType(ShapeFactory.SHAPE_BRUSH_SCRIBBLE)
+                .setTexture(dashedV2)
+                .setStrokeColor(0xFF000084)
+                .setStrokeWidth(0.75f)
+                .setTouchPointList(dashedPts));
+
+        byte[] encoded = ShapeCodec.encodeShapes(shapes);
+        List<Shape> decoded = ShapeCodec.decodeShapes(encoded);
+        assertEquals(2, decoded.size());
+        assertTrue(!decoded.get(0).isDashed());
+        assertTrue(decoded.get(1).isDashed());
+        assertEquals(dashedV2, decoded.get(1).getTexture());
+
+        List<ShapeCodec.CompactStroke> compact = ShapeCodec.decodeCompactStrokes(encoded, 0.3f, 0.3f, 0.5f);
+        assertEquals(2, compact.size());
+        assertTrue(!compact.get(0).dashed);
+        assertTrue(compact.get(1).dashed);
     }
 }

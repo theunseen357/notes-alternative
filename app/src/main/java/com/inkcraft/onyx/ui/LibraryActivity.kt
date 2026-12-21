@@ -1807,6 +1807,10 @@ class LibraryActivity : AppCompatActivity() {
                 syncSheetState()
             }
         }
+        sheetBinding.btnOpenStorageManager.setOnClickListener {
+            dialog.dismiss()
+            showStorageManagerDialog()
+        }
         sheetBinding.btnSyncNow.setOnClickListener {
             dialog.dismiss()
             syncAllNotebooksNow()
@@ -1851,6 +1855,95 @@ class LibraryActivity : AppCompatActivity() {
 
         syncSheetState()
         dialog.show()
+    }
+
+    private fun showStorageManagerDialog() {
+        var controllerRef: EditorialSheetHelper.StorageManagerController? = null
+
+        fun refreshStorageStats() {
+            ioExecutor.execute {
+                val summary = repository.analyzeStorageUsage(applicationContext)
+                mainHandler.post {
+                    if (!isFinishing && !isDestroyed) {
+                        controllerRef?.bind(summary)
+                    }
+                }
+            }
+        }
+
+        val (dialog, controller) = EditorialSheetHelper.buildStorageManagerSheetDialog(
+            activity = this,
+            onClearCache = {
+                controllerRef?.setBusy("Clearing thumbnail & temp cache...")
+                ioExecutor.execute {
+                    val freed = repository.clearAppCaches(applicationContext)
+                    val summary = repository.analyzeStorageUsage(applicationContext)
+                    mainHandler.post {
+                        if (!isFinishing && !isDestroyed) {
+                            controllerRef?.bind(summary)
+                            Toast.makeText(
+                                this,
+                                "Cleared ${com.inkcraft.onyx.model.StorageStatsFormatter.formatBytes(freed)} of cache",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    }
+                }
+            },
+            onCompactDb = {
+                controllerRef?.setBusy("Compacting SQLite database (VACUUM)...")
+                ioExecutor.execute {
+                    val res = repository.compactDatabaseAndCleanOrphans()
+                    val summary = repository.analyzeStorageUsage(applicationContext)
+                    mainHandler.post {
+                        if (!isFinishing && !isDestroyed) {
+                            controllerRef?.bind(summary)
+                            val reclaimedStr = com.inkcraft.onyx.model.StorageStatsFormatter.formatBytes(res.totalReclaimedBytes)
+                            val orphanMsg = if (res.orphanFilesRemoved > 0) {
+                                " (${res.orphanFilesRemoved} unused files cleaned)"
+                            } else {
+                                ""
+                            }
+                            Toast.makeText(
+                                this,
+                                "Database compacted — reclaimed $reclaimedStr$orphanMsg",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                    }
+                }
+            },
+            onEmptyTrash = {
+                EditorialSheetHelper.buildConfirmSheetDialog(
+                    activity = this,
+                    title = "Empty Trash",
+                    message = "Permanently delete all trashed folders and notebooks? This cannot be undone.",
+                    confirmText = "Empty Trash",
+                ) {
+                    controllerRef?.setBusy("Emptying Trash & compacting...")
+                    ioExecutor.execute {
+                        val removed = repository.emptyTrash()
+                        val compact = repository.compactDatabaseAndCleanOrphans()
+                        val summary = repository.analyzeStorageUsage(applicationContext)
+                        mainHandler.post {
+                            if (!isFinishing && !isDestroyed) {
+                                controllerRef?.bind(summary)
+                                reloadData()
+                                val reclaimed = com.inkcraft.onyx.model.StorageStatsFormatter.formatBytes(compact.totalReclaimedBytes)
+                                Toast.makeText(
+                                    this,
+                                    "Deleted $removed trashed items (reclaimed $reclaimed)",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            }
+                        }
+                    }
+                }.show()
+            },
+        )
+        controllerRef = controller
+        dialog.show()
+        refreshStorageStats()
     }
 
     // ---- Full Library ZIP Backup & Restore ----

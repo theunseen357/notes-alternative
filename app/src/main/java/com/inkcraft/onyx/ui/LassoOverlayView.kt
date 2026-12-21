@@ -21,6 +21,7 @@ import com.inkcraft.onyx.model.LassoTransformMath
 import com.inkcraft.onyx.model.PageImage
 import com.inkcraft.onyx.model.ViewportState
 import com.inkcraft.onyx.pen.data.ShapeFactory
+import com.inkcraft.onyx.pen.data.ShapeTexture
 import com.inkcraft.onyx.pen.data.StrokeColor
 import com.inkcraft.onyx.pen.shape.Shape
 import com.inkcraft.onyx.pen.util.ShapeUtils
@@ -61,6 +62,16 @@ class LassoOverlayView @JvmOverloads constructor(
     ) {
         val isEmpty: Boolean get() = strokeCount == 0 && imageCount == 0
     }
+
+    data class SelectedStrokeStyleSummary(
+        val strokeCount: Int,
+        val color: Int,
+        val widthMm: Float,
+        val dashed: Boolean,
+        val hasMixedColors: Boolean,
+        val hasMixedWidths: Boolean,
+        val isAllMarkers: Boolean,
+    )
 
     private enum class DragMode { NONE, MOVE, RESIZE_TL, RESIZE_TR, RESIZE_BL, RESIZE_BR, ROTATE }
 
@@ -545,6 +556,71 @@ class LassoOverlayView @JvmOverloads constructor(
     }
 
     /**
+     * Returns the current stroke style summary of the Lasso-selected strokes, or `null` if no
+     * handwritten strokes are selected.
+     */
+    fun getSelectedStrokeStyleSummary(): SelectedStrokeStyleSummary? {
+        if (selectedShapeIndices.isEmpty()) return null
+        val selected = selectedShapeIndices.mapNotNull { allShapes.getOrNull(it) }
+        if (selected.isEmpty()) return null
+        val first = selected.first()
+        val firstColor = first.strokeColor
+        val firstWidth = first.strokeWidth
+        val firstDashed = ShapeTexture.isDashed(first.texture)
+        val mixedColors = selected.any { it.strokeColor != firstColor }
+        val mixedWidths = selected.any { abs(it.strokeWidth - firstWidth) > 0.02f }
+        val allMarkers = selected.all { ShapeUtils.resolveShapeType(it) == ShapeFactory.SHAPE_MARKER_SCRIBBLE }
+        return SelectedStrokeStyleSummary(
+            strokeCount = selected.size,
+            color = firstColor,
+            widthMm = firstWidth,
+            dashed = firstDashed,
+            hasMixedColors = mixedColors,
+            hasMixedWidths = mixedWidths,
+            isAllMarkers = allMarkers,
+        )
+    }
+
+    /**
+     * Recolors, changes line width, and/or toggles dashed style on all Lasso-selected strokes
+     * atomically (cloning shapes so Undo restores the original styles cleanly) while keeping the
+     * selection box active.
+     */
+    fun restyleSelectedStrokes(
+        newColor: Int? = null,
+        newWidthMm: Float? = null,
+        newDashed: Boolean? = null,
+    ): Boolean {
+        if (selectedShapeIndices.isEmpty()) return false
+        if (newColor == null && newWidthMm == null && newDashed == null) return false
+        var changed = false
+        for (idx in selectedShapeIndices) {
+            val orig = allShapes.getOrNull(idx) ?: continue
+            val cloned = ShapeUtils.cloneShape(orig, orig.touchPointList)
+            if (newColor != null) {
+                cloned.strokeColor = newColor
+            }
+            if (newWidthMm != null) {
+                cloned.strokeWidth = newWidthMm.coerceIn(0.1f, 20.0f)
+            }
+            if (newDashed != null) {
+                cloned.texture = ShapeTexture.withDashed(orig.texture, newDashed)
+            }
+            cloned.updateShapeRect()
+            allShapes[idx] = cloned
+            changed = true
+        }
+        if (!changed) return false
+        resetLiveTransform()
+        recomputeSelectionBounds()
+        visibility = VISIBLE
+        onMutationCommitted?.invoke(allShapes.toList(), allImages.toList(), true, emptyList())
+        notifySelection()
+        invalidate()
+        return true
+    }
+
+    /**
      * Pastes items from [LassoClipboard] centered in the current viewport and selects them for immediate drag/resize.
      */
     fun pasteFromClipboard(
@@ -752,16 +828,27 @@ class LassoOverlayView @JvmOverloads constructor(
             val pts = shape.touchPointList?.points ?: continue
             if (pts.size < 2) continue
             val isMarker = shape.shapeType == ShapeFactory.SHAPE_MARKER_SCRIBBLE
-            if (isMarker) {
+            val strokeW = if (isMarker) {
                 // Keep highlights distinctly visible in high-quality A2 grayscale refresh mode
                 val baseColor = StrokeColor.toEinkDisplayColor(shape.strokeColor, true)
                 val lum = (0.299f * Color.red(baseColor) + 0.587f * Color.green(baseColor) + 0.114f * Color.blue(baseColor)).toInt()
                 val g = lum.coerceIn(60, 115)
                 previewStrokePaint.color = Color.argb(215, g, g, g)
-                previewStrokePaint.strokeWidth = max(4f, shape.renderStrokeWidth * viewport.scale)
+                max(4f, shape.renderStrokeWidth * viewport.scale)
             } else {
                 previewStrokePaint.color = shape.strokeColor
-                previewStrokePaint.strokeWidth = max(3f, shape.renderStrokeWidth * viewport.scale)
+                max(3f, shape.renderStrokeWidth * viewport.scale)
+            }
+            previewStrokePaint.strokeWidth = strokeW
+            if (ShapeTexture.isDashed(shape.texture)) {
+                previewStrokePaint.strokeCap = Paint.Cap.BUTT
+                previewStrokePaint.pathEffect = DashPathEffect(
+                    floatArrayOf(max(12f, strokeW * 4.0f), max(8f, strokeW * 2.8f)),
+                    0f,
+                )
+            } else {
+                previewStrokePaint.strokeCap = Paint.Cap.ROUND
+                previewStrokePaint.pathEffect = null
             }
             strokePath.reset()
             var started = false
@@ -778,6 +865,8 @@ class LassoOverlayView @JvmOverloads constructor(
             }
             if (started) c.drawPath(strokePath, previewStrokePaint)
         }
+        previewStrokePaint.pathEffect = null
+        previewStrokePaint.strokeCap = Paint.Cap.ROUND
 
         val boxRect = RectF(selScreen).apply { inset(-6f, -6f) }
         c.drawRect(boxRect, previewBoxPaint)
@@ -869,7 +958,18 @@ class LassoOverlayView @JvmOverloads constructor(
                     shape.strokeColor,
                     shape.shapeType == ShapeFactory.SHAPE_MARKER_SCRIBBLE,
                 )
-                previewStrokePaint.strokeWidth = max(2f, shape.renderStrokeWidth * viewport.scale)
+                val sw = max(2f, shape.renderStrokeWidth * viewport.scale)
+                previewStrokePaint.strokeWidth = sw
+                if (ShapeTexture.isDashed(shape.texture)) {
+                    previewStrokePaint.strokeCap = Paint.Cap.BUTT
+                    previewStrokePaint.pathEffect = DashPathEffect(
+                        floatArrayOf(max(12f, sw * 4.0f), max(8f, sw * 2.8f)),
+                        0f,
+                    )
+                } else {
+                    previewStrokePaint.strokeCap = Paint.Cap.ROUND
+                    previewStrokePaint.pathEffect = null
+                }
                 val path = Path()
                 var started = false
                 for (p in pts) {
@@ -885,6 +985,8 @@ class LassoOverlayView @JvmOverloads constructor(
                 }
                 if (started) canvas.drawPath(path, previewStrokePaint)
             }
+            previewStrokePaint.pathEffect = null
+            previewStrokePaint.strokeCap = Paint.Cap.ROUND
             canvas.restoreToCount(rotSave)
         }
 

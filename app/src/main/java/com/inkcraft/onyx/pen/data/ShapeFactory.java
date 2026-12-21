@@ -20,6 +20,10 @@ public class ShapeFactory {
     static public final int ERASER_STROKE = 0;
 
     public static int getStrokeStyle(int shapeType, int penTexture) {
+        if (ShapeTexture.isDashed(penTexture)) {
+            return TouchHelper.STROKE_STYLE_DASH;
+        }
+        int baseTex = ShapeTexture.baseTexture(penTexture);
         switch (shapeType) {
             case SHAPE_BRUSH_SCRIBBLE:
                 return TouchHelper.STROKE_STYLE_FOUNTAIN;
@@ -30,7 +34,7 @@ public class ShapeFactory {
             case SHAPE_MARKER_SCRIBBLE:
                 return TouchHelper.STROKE_STYLE_MARKER;
             case SHAPE_CHARCOAL_SCRIBBLE: {
-                if (penTexture == PenTexture.CHARCOAL_SHAPE_V2) {
+                if (baseTex == PenTexture.CHARCOAL_SHAPE_V2) {
                     return TouchHelper.STROKE_STYLE_CHARCOAL_V2;
                 }
                 return TouchHelper.STROKE_STYLE_CHARCOAL;
@@ -70,7 +74,7 @@ public class ShapeFactory {
     }
 
     public static int getCharcoalPenType(int texture) {
-        if (texture == PenTexture.CHARCOAL_SHAPE_V2) {
+        if (ShapeTexture.baseTexture(texture) == PenTexture.CHARCOAL_SHAPE_V2) {
             return NeoPenConfig.NEOPEN_PEN_TYPE_CHARCOAL_V2;
         }
         return NeoPenConfig.NEOPEN_PEN_TYPE_CHARCOAL;

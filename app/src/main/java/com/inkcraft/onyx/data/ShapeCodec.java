@@ -1,6 +1,7 @@
 package com.inkcraft.onyx.data;
 
 import com.inkcraft.onyx.pen.data.ShapeFactory;
+import com.inkcraft.onyx.pen.data.ShapeTexture;
 import com.inkcraft.onyx.pen.shape.Shape;
 import com.inkcraft.onyx.pen.util.ShapeUtils;
 import com.onyx.android.sdk.data.note.TouchPoint;
@@ -40,14 +41,16 @@ public final class ShapeCodec {
         public final int shapeType;
         public final int strokeColor;
         public final float strokeWidth;
+        public final boolean dashed;
         /** Interleaved [x0, y0, x1, y1, ...] already scaled by (scaleX, scaleY). */
         public final float[] xy;
         public final int pointCount;
 
-        public CompactStroke(int shapeType, int strokeColor, float strokeWidth, float[] xy, int pointCount) {
+        public CompactStroke(int shapeType, int strokeColor, float strokeWidth, boolean dashed, float[] xy, int pointCount) {
             this.shapeType = shapeType;
             this.strokeColor = strokeColor;
             this.strokeWidth = strokeWidth;
+            this.dashed = dashed;
             this.xy = xy;
             this.pointCount = pointCount;
         }
@@ -260,7 +263,8 @@ public final class ShapeCodec {
         float[] scratch = new float[512];
         for (int i = 0; i < shapeCount; i++) {
             int shapeType = in.readInt();
-            in.readInt(); // texture unused for flat thumbnail preview
+            int texture = in.readInt();
+            boolean dashed = ShapeTexture.isDashed(texture);
             int strokeColor = in.readInt();
             float strokeWidth = in.readFloat();
             int pointCount = in.readInt();
@@ -303,7 +307,7 @@ public final class ShapeCodec {
             if (kept > 0) {
                 float[] compactXy = new float[kept * 2];
                 System.arraycopy(scratch, 0, compactXy, 0, kept * 2);
-                result.add(new CompactStroke(shapeType, strokeColor, strokeWidth, compactXy, kept));
+                result.add(new CompactStroke(shapeType, strokeColor, strokeWidth, dashed, compactXy, kept));
             }
         }
     }

@@ -5,13 +5,18 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.StatFs
+import com.inkcraft.onyx.model.AppStorageSummary
+import com.inkcraft.onyx.model.CompactResult
 import com.inkcraft.onyx.model.FolderRecord
 import com.inkcraft.onyx.model.FolderTreeHelper
 import com.inkcraft.onyx.model.NotebookRecord
 import com.inkcraft.onyx.model.NotebookScrollMode
+import com.inkcraft.onyx.model.NotebookStorageItem
 import com.inkcraft.onyx.model.PageImage
 import com.inkcraft.onyx.model.PageRecord
 import com.inkcraft.onyx.model.PageTemplate
+import com.inkcraft.onyx.model.StorageStatsFormatter
 import com.inkcraft.onyx.model.StudyTape
 import com.inkcraft.onyx.pen.shape.Shape
 import java.io.File
@@ -47,6 +52,275 @@ class NoteRepository private constructor(private val appContext: Context) {
         runCatching {
             dbHelper.writableDatabase.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
         }
+    }
+
+    @Synchronized
+    fun analyzeStorageUsage(context: Context = appContext): AppStorageSummary {
+        val db = dbHelper.readableDatabase
+
+        // 1. Device free / total space
+        var deviceTotal = 0L
+        var deviceFree = 0L
+        runCatching {
+            val stat = StatFs(appContext.filesDir.absolutePath)
+            deviceTotal = stat.totalBytes
+            deviceFree = stat.availableBytes
+        }
+
+        // 2. Database + WAL/SHM bytes
+        val dbFile = getDatabaseFile()
+        val databaseBytes = if (dbFile.exists()) dbFile.length() else 0L
+        val walFile = File("${dbFile.absolutePath}-wal")
+        val shmFile = File("${dbFile.absolutePath}-shm")
+        val walAndShmBytes = (if (walFile.exists()) walFile.length() else 0L) +
+            (if (shmFile.exists()) shmFile.length() else 0L)
+
+        // 3. Folder map for clean breadcrumb labels
+        val folderNames = mutableMapOf<String, String>()
+        val folderParents = mutableMapOf<String, String?>()
+        db.rawQuery("SELECT id, parent_id, name FROM folders", null).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                val parentId = if (c.isNull(1)) null else c.getString(1)
+                val name = c.getString(2)
+                folderNames[id] = name
+                folderParents[id] = parentId
+            }
+        }
+        fun resolveFolderPath(folderId: String?): String {
+            if (folderId.isNullOrBlank()) return "Home"
+            val parts = mutableListOf<String>()
+            val visited = mutableSetOf<String>()
+            var cur: String? = folderId
+            while (cur != null && cur !in visited) {
+                visited += cur
+                val nm = folderNames[cur] ?: break
+                parts += nm
+                cur = folderParents[cur]
+            }
+            return if (parts.isEmpty()) "Home" else parts.asReversed().joinToString(" / ")
+        }
+
+        // 4. Referenced page images & per-notebook image bytes
+        val imageBytesByNotebook = mutableMapOf<String, Long>()
+        val referencedImageNames = mutableSetOf<String>()
+        db.rawQuery(
+            """
+            SELECT p.notebook_id, pi.file_path
+            FROM page_images pi
+            INNER JOIN pages p ON p.id = pi.page_id
+            """.trimIndent(),
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val nbId = c.getString(0)
+                val path = c.getString(1) ?: continue
+                val f = File(path)
+                referencedImageNames += f.name
+                if (f.exists() && f.isFile) {
+                    imageBytesByNotebook[nbId] = (imageBytesByNotebook[nbId] ?: 0L) + f.length()
+                }
+            }
+        }
+
+        var imagesDirBytes = 0L
+        var orphanImageCount = 0
+        var orphanImageBytes = 0L
+        imageStorageDir.listFiles()?.forEach { f ->
+            if (f.isFile) {
+                val len = f.length()
+                imagesDirBytes += len
+                if (f.name !in referencedImageNames) {
+                    orphanImageCount++
+                    orphanImageBytes += len
+                }
+            }
+        }
+
+        // 5. Per-notebook ink + PDF sizes
+        val notebookItems = mutableListOf<NotebookStorageItem>()
+        var trashedNotebookBytes = 0L
+        db.rawQuery(
+            """
+            SELECT n.id, n.title, n.folder_id, n.pdf_path, n.deleted_at,
+                   COUNT(p.id) AS page_cnt,
+                   COALESCE(SUM(LENGTH(p.shapes_blob)), 0) AS ink_bytes
+            FROM notebooks n
+            LEFT JOIN pages p ON p.notebook_id = n.id
+            GROUP BY n.id
+            """.trimIndent(),
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                val title = c.getString(1)
+                val folderId = if (c.isNull(2)) null else c.getString(2)
+                val pdfPath = if (c.isNull(3)) null else c.getString(3)
+                val trashed = c.getLong(4) > 0L
+                val pageCnt = c.getInt(5)
+                val inkBytes = c.getLong(6).coerceAtLeast(0L)
+                val imgBytes = imageBytesByNotebook[id] ?: 0L
+                val pdfBytes = if (!pdfPath.isNullOrBlank()) {
+                    val f = File(pdfPath)
+                    if (f.exists() && f.isFile) f.length() else 0L
+                } else {
+                    0L
+                }
+                val item = NotebookStorageItem(
+                    notebookId = id,
+                    title = title,
+                    folderPath = resolveFolderPath(folderId),
+                    pageCount = pageCnt,
+                    inkBytes = inkBytes,
+                    imageBytes = imgBytes,
+                    pdfBytes = pdfBytes,
+                    isTrashed = trashed,
+                )
+                notebookItems += item
+                if (trashed) {
+                    trashedNotebookBytes += item.totalBytes
+                }
+            }
+        }
+
+        var pdfsDirBytes = 0L
+        pdfStorageDir.listFiles()?.forEach { f ->
+            if (f.isFile) pdfsDirBytes += f.length()
+        }
+
+        // 6. Thumbnail & temp cache directory breakdown
+        val cacheRoot = context.applicationContext.cacheDir
+        val thumbsDir = File(cacheRoot, "thumbs")
+        val thumbCacheBytes = computeDirBytes(thumbsDir)
+        var tempCacheBytes = 0L
+        cacheRoot.listFiles()?.forEach { entry ->
+            if (entry.name != "thumbs") {
+                tempCacheBytes += computeDirBytes(entry)
+            }
+        }
+
+        return AppStorageSummary(
+            deviceTotalBytes = deviceTotal,
+            deviceFreeBytes = deviceFree,
+            databaseBytes = databaseBytes,
+            walAndShmBytes = walAndShmBytes,
+            imagesBytes = imagesDirBytes,
+            pdfsBytes = pdfsDirBytes,
+            thumbCacheBytes = thumbCacheBytes,
+            tempCacheBytes = tempCacheBytes,
+            orphanImageCount = orphanImageCount,
+            orphanImageBytes = orphanImageBytes,
+            trashedItemCount = countTrashedItems(),
+            trashedNotebookBytes = trashedNotebookBytes,
+            notebooks = StorageStatsFormatter.sortNotebooksBySizeDesc(notebookItems),
+        )
+    }
+
+    fun clearAppCaches(context: Context = appContext): Long {
+        NotebookThumbnailCache.clearMemoryCache()
+        val cacheRoot = context.applicationContext.cacheDir
+        var freed = 0L
+        cacheRoot.listFiles()?.forEach { entry ->
+            freed += deleteRecursivelyCountingBytes(entry)
+        }
+        return freed
+    }
+
+    @Synchronized
+    fun compactDatabaseAndCleanOrphans(): CompactResult {
+        val db = dbHelper.writableDatabase
+        val dbFile = getDatabaseFile()
+        val walFile = File("${dbFile.absolutePath}-wal")
+        val shmFile = File("${dbFile.absolutePath}-shm")
+
+        fun currentDbTotal(): Long {
+            return (if (dbFile.exists()) dbFile.length() else 0L) +
+                (if (walFile.exists()) walFile.length() else 0L) +
+                (if (shmFile.exists()) shmFile.length() else 0L)
+        }
+
+        val beforeBytes = currentDbTotal()
+
+        // 1. Delete unreferenced orphan images & PDFs
+        val referencedImages = mutableSetOf<String>()
+        db.rawQuery("SELECT file_path FROM page_images", null).use { c ->
+            while (c.moveToNext()) {
+                val p = c.getString(0) ?: continue
+                referencedImages += File(p).name
+            }
+        }
+        val referencedPdfs = mutableSetOf<String>()
+        db.rawQuery("SELECT pdf_path FROM notebooks WHERE pdf_path IS NOT NULL", null).use { c ->
+            while (c.moveToNext()) {
+                val p = c.getString(0) ?: continue
+                referencedPdfs += File(p).name
+            }
+        }
+
+        var orphanCount = 0
+        var orphanBytes = 0L
+        imageStorageDir.listFiles()?.forEach { f ->
+            if (f.isFile && f.name !in referencedImages) {
+                val len = f.length()
+                if (runCatching { f.delete() }.getOrDefault(false)) {
+                    orphanCount++
+                    orphanBytes += len
+                }
+            }
+        }
+        pdfStorageDir.listFiles()?.forEach { f ->
+            if (f.isFile && f.name !in referencedPdfs) {
+                val len = f.length()
+                PdfPageRenderer.evictPdf(f.absolutePath)
+                if (runCatching { f.delete() }.getOrDefault(false)) {
+                    orphanCount++
+                    orphanBytes += len
+                }
+            }
+        }
+
+        // 2. Checkpoint WAL + VACUUM outside any transaction to physically shrink SQLite file
+        runCatching {
+            db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+        }
+        runCatching {
+            db.execSQL("VACUUM")
+        }
+        runCatching {
+            db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+        }
+
+        val afterBytes = currentDbTotal()
+        return CompactResult(
+            dbBeforeBytes = beforeBytes,
+            dbAfterBytes = afterBytes,
+            orphanFilesRemoved = orphanCount,
+            orphanBytesReclaimed = orphanBytes,
+        )
+    }
+
+    private fun computeDirBytes(file: File): Long {
+        if (!file.exists()) return 0L
+        if (file.isFile) return file.length()
+        var total = 0L
+        file.listFiles()?.forEach { child ->
+            total += computeDirBytes(child)
+        }
+        return total
+    }
+
+    private fun deleteRecursivelyCountingBytes(file: File): Long {
+        if (!file.exists()) return 0L
+        if (file.isFile) {
+            val len = file.length()
+            return if (runCatching { file.delete() }.getOrDefault(false)) len else 0L
+        }
+        var freed = 0L
+        file.listFiles()?.forEach { child ->
+            freed += deleteRecursivelyCountingBytes(child)
+        }
+        runCatching { file.delete() }
+        return freed
     }
 
     @Synchronized

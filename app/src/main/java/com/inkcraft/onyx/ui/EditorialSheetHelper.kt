@@ -17,8 +17,12 @@ import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
 import com.inkcraft.onyx.R
 import com.inkcraft.onyx.databinding.ItemTemplateOptionBinding
+import com.inkcraft.onyx.model.AppStorageSummary
 import com.inkcraft.onyx.model.PageTemplate
 import com.inkcraft.onyx.model.PdfExportQuality
+import com.inkcraft.onyx.model.StorageStatsFormatter
+import com.inkcraft.onyx.pen.data.StrokeColor
+import com.inkcraft.onyx.pen.util.PenInfoUtils
 import com.onyx.android.sdk.api.device.epd.EpdController
 import com.onyx.android.sdk.api.device.epd.UpdateMode
 import kotlin.math.min
@@ -47,6 +51,14 @@ object EditorialSheetHelper {
         val badge: String? = null,
         val onClick: (PdfExportQuality) -> Unit,
     )
+
+    class StorageManagerController(
+        private val onBind: (AppStorageSummary) -> Unit,
+        private val onBusy: (String) -> Unit,
+    ) {
+        fun bind(summary: AppStorageSummary) = onBind(summary)
+        fun setBusy(statusMessage: String) = onBusy(statusMessage)
+    }
 
     fun createSheetDialog(
         activity: Activity,
@@ -519,6 +531,846 @@ object EditorialSheetHelper {
         val dialog = createSheetDialog(activity, root, maxWidthDp = 460, widthFraction = 0.84f)
         dialogHolder[0] = dialog
         return dialog
+    }
+
+    /**
+     * Builds a monochrome Paper Editorial sheet for recoloring, resizing stroke width, and/or
+     * toggling Solid vs. Dashed style on Lasso-selected strokes.
+     * Only properties explicitly changed by the user are passed as non-null into [onApply].
+     */
+    fun buildLassoStyleSheetDialog(
+        activity: Activity,
+        strokeCount: Int,
+        initialColor: Int,
+        initialWidthMm: Float,
+        initialDashed: Boolean,
+        hasMixedColors: Boolean,
+        hasMixedWidths: Boolean,
+        isAllMarkers: Boolean,
+        onApply: (newColor: Int?, newWidthMm: Float?, newDashed: Boolean?) -> Unit,
+    ): AlertDialog {
+        val dp = activity.resources.displayMetrics.density
+        val black = ContextCompat.getColor(activity, R.color.black)
+        val white = ContextCompat.getColor(activity, R.color.white)
+        val muted = ContextCompat.getColor(activity, R.color.eink_muted)
+
+        var selectedColor: Int? = if (hasMixedColors) null else initialColor
+        var colorDirty = false
+        var currentWidthMm: Float = PenInfoUtils.roundToStep(initialWidthMm.coerceIn(0.15f, 10.0f))
+        var widthDirty = false
+        var selectedDashed: Boolean = initialDashed
+        var dashedDirty = false
+
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_editorial_sheet)
+        }
+        val dialogHolder = arrayOfNulls<AlertDialog>(1)
+        val subText = if (strokeCount == 1) "1 stroke selected" else "$strokeCount strokes selected"
+        val header = buildSheetHeader(activity, "Edit Stroke Style", subText, "Cancel") {
+            dialogHolder[0]?.dismiss()
+        }
+        root.addView(header.first)
+        root.addView(buildDivider(activity))
+
+        val scroll = ScrollView(activity).apply {
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = false
+        }
+        val body = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((20 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt())
+        }
+
+        // 1. Line Style: Solid | Dashed
+        body.addView(TextView(activity).apply {
+            text = "LINE STYLE"
+            textSize = 11f
+            letterSpacing = 0.06f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(muted)
+        })
+        val styleRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (8 * dp).toInt() }
+        }
+        val segSolid = TextView(activity).apply {
+            text = "Solid  ———"
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, (36 * dp).toInt(), 1f).apply {
+                marginEnd = (6 * dp).toInt()
+            }
+        }
+        val segDashed = TextView(activity).apply {
+            text = "Dashed  - - -"
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, (36 * dp).toInt(), 1f)
+        }
+        fun syncDashUi() {
+            styleSegment(segSolid, !selectedDashed)
+            styleSegment(segDashed, selectedDashed)
+        }
+        segSolid.setOnClickListener {
+            selectedDashed = false
+            dashedDirty = true
+            syncDashUi()
+            invalidateSheetOnEink(root)
+        }
+        segDashed.setOnClickListener {
+            selectedDashed = true
+            dashedDirty = true
+            syncDashUi()
+            invalidateSheetOnEink(root)
+        }
+        syncDashUi()
+        styleRow.addView(segSolid)
+        styleRow.addView(segDashed)
+        body.addView(styleRow)
+
+        // 2. Stroke Width Stepper + Quick Presets
+        val widthHeaderRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (14 * dp).toInt() }
+        }
+        widthHeaderRow.addView(TextView(activity).apply {
+            text = "LINE WIDTH"
+            textSize = 11f
+            letterSpacing = 0.06f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(muted)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val widthValueBadge = TextView(activity).apply {
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+        }
+        widthHeaderRow.addView(widthValueBadge)
+        body.addView(widthHeaderRow)
+
+        val stepperRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (8 * dp).toInt() }
+        }
+        val btnMinus = TextView(activity).apply {
+            text = "− 0.05"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+            setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams((74 * dp).toInt(), (34 * dp).toInt())
+        }
+        val txtWidthCenter = TextView(activity).apply {
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnPlus = TextView(activity).apply {
+            text = "+ 0.05"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+            setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams((74 * dp).toInt(), (34 * dp).toInt())
+        }
+        stepperRow.addView(btnMinus)
+        stepperRow.addView(txtWidthCenter)
+        stepperRow.addView(btnPlus)
+        body.addView(stepperRow)
+
+        val presets = if (isAllMarkers) {
+            listOf(2.0f, 3.0f, 4.0f, 6.0f, 8.0f)
+        } else {
+            listOf(0.25f, 0.35f, 0.50f, 0.75f, 1.0f, 1.5f)
+        }
+        val presetRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (8 * dp).toInt() }
+        }
+        val presetViews = mutableListOf<Pair<Float, TextView>>()
+        presets.forEachIndexed { idx, mm ->
+            val chip = TextView(activity).apply {
+                text = PenSettingPopup.formatCompactWidth(mm)
+                textSize = 11.5f
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(0, (30 * dp).toInt(), 1f).apply {
+                    if (idx < presets.lastIndex) marginEnd = (5 * dp).toInt()
+                }
+            }
+            presetViews += mm to chip
+            presetRow.addView(chip)
+        }
+        body.addView(presetRow)
+
+        fun syncWidthUi() {
+            val formatted = PenSettingPopup.formatWidthLabel(currentWidthMm)
+            txtWidthCenter.text = if (!widthDirty && hasMixedWidths) "Mixed ($formatted)" else formatted
+            widthValueBadge.text = if (widthDirty) "Will set $formatted" else "Unchanged"
+            widthValueBadge.setTextColor(if (widthDirty) black else muted)
+            for ((mm, chip) in presetViews) {
+                val active = widthDirty && kotlin.math.abs(mm - currentWidthMm) < 0.02f
+                styleSegment(chip, active)
+            }
+        }
+        val maxW = if (isAllMarkers) 12.0f else 5.0f
+        val step = if (isAllMarkers) 0.5f else 0.05f
+        if (isAllMarkers) {
+            btnMinus.text = "− 0.5"
+            btnPlus.text = "+ 0.5"
+        }
+        btnMinus.setOnClickListener {
+            currentWidthMm = PenInfoUtils.roundToStep((currentWidthMm - step).coerceAtLeast(0.15f))
+            widthDirty = true
+            syncWidthUi()
+            invalidateSheetOnEink(root)
+        }
+        btnPlus.setOnClickListener {
+            currentWidthMm = PenInfoUtils.roundToStep((currentWidthMm + step).coerceAtMost(maxW))
+            widthDirty = true
+            syncWidthUi()
+            invalidateSheetOnEink(root)
+        }
+        for ((mm, chip) in presetViews) {
+            chip.setOnClickListener {
+                currentWidthMm = mm
+                widthDirty = true
+                syncWidthUi()
+                invalidateSheetOnEink(root)
+            }
+        }
+        syncWidthUi()
+
+        // 3. 3x6 Color Palette Grid (exact Boox grays + vibrant colors)
+        val colorHeaderRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (14 * dp).toInt() }
+        }
+        colorHeaderRow.addView(TextView(activity).apply {
+            text = "STROKE COLOR"
+            textSize = 11f
+            letterSpacing = 0.06f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(muted)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val colorDetailBadge = TextView(activity).apply {
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(muted)
+        }
+        colorHeaderRow.addView(colorDetailBadge)
+        body.addView(colorHeaderRow)
+
+        val allColors = StrokeColor.values()
+        val cols = 6
+        val swatchViews = mutableListOf<Triple<StrokeColor, View, Pair<TextView, View>>>()
+        val gridCol = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (8 * dp).toInt() }
+        }
+        var rowLayout: LinearLayout? = null
+        allColors.forEachIndexed { idx, sc ->
+            if (idx % cols == 0) {
+                rowLayout = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply {
+                        if (idx > 0) topMargin = (6 * dp).toInt()
+                    }
+                }
+                gridCol.addView(rowLayout)
+            }
+            val cell = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding((2 * dp).toInt(), (3 * dp).toInt(), (2 * dp).toInt(), (3 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val circle = View(activity).apply {
+                layoutParams = LinearLayout.LayoutParams((28 * dp).toInt(), (28 * dp).toInt())
+            }
+            val label = TextView(activity).apply {
+                text = activity.getString(sc.textResId)
+                textSize = 9.5f
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = (2 * dp).toInt() }
+            }
+            val dot = View(activity).apply {
+                setBackgroundResource(R.drawable.bg_island_active)
+                layoutParams = LinearLayout.LayoutParams((5 * dp).toInt(), (5 * dp).toInt()).apply {
+                    topMargin = (2 * dp).toInt()
+                }
+            }
+            cell.addView(circle)
+            cell.addView(label)
+            cell.addView(dot)
+            rowLayout?.addView(cell)
+            swatchViews += Triple(sc, circle, label to dot)
+        }
+        body.addView(gridCol)
+
+        fun syncColorUi() {
+            val activeVal = selectedColor
+            colorDetailBadge.text = if (activeVal != null) {
+                val found = StrokeColor.find(activeVal)
+                val prefix = if (colorDirty) "Will set " else ""
+                "$prefix${activity.getString(found.textResId)}"
+            } else {
+                "Mixed (Unchanged)"
+            }
+            colorDetailBadge.setTextColor(if (colorDirty) black else muted)
+            for ((sc, circle, labelDot) in swatchViews) {
+                val isSel = activeVal != null && sc.value == activeVal
+                val gd = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    setColor(sc.value)
+                    setStroke(((if (isSel) 2.4f else 1.2f) * dp).toInt().coerceAtLeast(1), black)
+                }
+                circle.background = gd
+                labelDot.first.setTextColor(if (isSel) black else muted)
+                labelDot.first.setTypeface(null, if (isSel) Typeface.BOLD else Typeface.NORMAL)
+                labelDot.second.visibility = if (isSel) View.VISIBLE else View.INVISIBLE
+            }
+        }
+        swatchViews.forEach { (sc, circle, _) ->
+            (circle.parent as? View)?.setOnClickListener {
+                selectedColor = sc.value
+                colorDirty = true
+                syncColorUi()
+                invalidateSheetOnEink(root)
+            }
+        }
+        syncColorUi()
+
+        scroll.addView(body)
+        root.addView(
+            wrapScrollWithEinkRail(activity, scroll, root),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        root.addView(buildDivider(activity))
+
+        val footer = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding((20 * dp).toInt(), (12 * dp).toInt(), (20 * dp).toInt(), (16 * dp).toInt())
+        }
+        val btnApply = TextView(activity).apply {
+            text = "Apply Style"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(white)
+            setBackgroundResource(R.drawable.bg_island_active)
+            gravity = Gravity.CENTER
+            setPadding((22 * dp).toInt(), (10 * dp).toInt(), (22 * dp).toInt(), (10 * dp).toInt())
+            setOnClickListener {
+                dialogHolder[0]?.dismiss()
+                if (colorDirty || widthDirty || dashedDirty) {
+                    onApply(
+                        if (colorDirty) selectedColor else null,
+                        if (widthDirty) currentWidthMm else null,
+                        if (dashedDirty) selectedDashed else null,
+                    )
+                }
+            }
+        }
+        footer.addView(btnApply)
+        root.addView(footer)
+
+        val dialog = createSheetDialog(activity, root, maxWidthDp = 500, widthFraction = 0.88f)
+        dialogHolder[0] = dialog
+        return dialog
+    }
+
+    /**
+     * Builds a Paper Editorial Storage Manager & Database Maintenance sheet showing device free space,
+     * app footprint breakdown (SQLite DB + WAL, Images, PDFs, Cache, Trash), 1-tap cleanup & VACUUM,
+     * and every notebook sorted largest-first.
+     */
+    fun buildStorageManagerSheetDialog(
+        activity: Activity,
+        onClearCache: () -> Unit,
+        onCompactDb: () -> Unit,
+        onEmptyTrash: () -> Unit,
+    ): Pair<AlertDialog, StorageManagerController> {
+        val dp = activity.resources.displayMetrics.density
+        val black = ContextCompat.getColor(activity, R.color.black)
+        val white = ContextCompat.getColor(activity, R.color.white)
+        val muted = ContextCompat.getColor(activity, R.color.eink_muted)
+
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_editorial_sheet)
+        }
+        val dialogHolder = arrayOfNulls<AlertDialog>(1)
+        val header = buildSheetHeader(
+            activity = activity,
+            title = "Storage Manager",
+            subtitle = "App footprint, cache & SQLite compaction",
+            closeText = "Close",
+        ) {
+            dialogHolder[0]?.dismiss()
+        }
+        root.addView(header.first)
+        root.addView(buildDivider(activity))
+
+        val scroll = ScrollView(activity).apply {
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = false
+        }
+        val body = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((20 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt(), (18 * dp).toInt())
+        }
+
+        // Busy / status banner
+        val statusBanner = TextView(activity).apply {
+            text = "Analyzing storage..."
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+            gravity = Gravity.CENTER
+            setBackgroundResource(R.drawable.bg_editorial_tile)
+            setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = (10 * dp).toInt() }
+        }
+        body.addView(statusBanner)
+
+        // 1. Device Storage Overview Card
+        val deviceCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_editorial_tile)
+            setPadding((14 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt())
+        }
+        val devTopRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        devTopRow.addView(TextView(activity).apply {
+            text = "DEVICE STORAGE"
+            textSize = 10.5f
+            letterSpacing = 0.06f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(muted)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val txtDeviceFree = TextView(activity).apply {
+            text = "—"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+        }
+        devTopRow.addView(txtDeviceFree)
+        deviceCard.addView(devTopRow)
+
+        val barTrack = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            val trackBg = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                cornerRadius = 5f * dp
+                setColor(white)
+                setStroke((1.5f * dp).toInt().coerceAtLeast(1), black)
+            }
+            background = trackBg
+            setPadding((1.5f * dp).toInt(), (1.5f * dp).toInt(), (1.5f * dp).toInt(), (1.5f * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (12 * dp).toInt(),
+            ).apply { topMargin = (8 * dp).toInt() }
+        }
+        val barFill = View(activity).apply {
+            val fillBg = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                cornerRadius = 3f * dp
+                setColor(black)
+            }
+            background = fillBg
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0f)
+        }
+        val barEmpty = View(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 100f)
+        }
+        barTrack.addView(barFill)
+        barTrack.addView(barEmpty)
+        deviceCard.addView(barTrack)
+
+        val txtAppTotal = TextView(activity).apply {
+            text = "Notes Alternative: —"
+            textSize = 11.5f
+            setTextColor(muted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (7 * dp).toInt() }
+        }
+        deviceCard.addView(txtAppTotal)
+        body.addView(deviceCard)
+
+        // 2. 2x2 App Footprint Breakdown Grid
+        fun createStatTile(labelText: String): Triple<LinearLayout, TextView, TextView> {
+            val tile = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundResource(R.drawable.bg_editorial_tile)
+                setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+            }
+            tile.addView(TextView(activity).apply {
+                text = labelText
+                textSize = 9.5f
+                letterSpacing = 0.05f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(muted)
+            })
+            val valueTv = TextView(activity).apply {
+                text = "—"
+                textSize = 15f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(black)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = (3 * dp).toInt() }
+            }
+            val subTv = TextView(activity).apply {
+                text = ""
+                textSize = 10.5f
+                setTextColor(muted)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = (2 * dp).toInt() }
+            }
+            tile.addView(valueTv)
+            tile.addView(subTv)
+            return Triple(tile, valueTv, subTv)
+        }
+
+        val (tileDb, valDb, subDb) = createStatTile("DATABASE (INK)")
+        val (tileImg, valImg, subImg) = createStatTile("IMAGES & SNIPS")
+        val (tilePdf, valPdf, subPdf) = createStatTile("PDF FILES")
+        val (tileCache, valCache, subCache) = createStatTile("CACHE & TRASH")
+
+        val gridRow1 = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (10 * dp).toInt() }
+        }
+        gridRow1.addView(
+            tileDb,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (8 * dp).toInt() },
+        )
+        gridRow1.addView(
+            tileImg,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        body.addView(gridRow1)
+
+        val gridRow2 = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (8 * dp).toInt() }
+        }
+        gridRow2.addView(
+            tilePdf,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (8 * dp).toInt() },
+        )
+        gridRow2.addView(
+            tileCache,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        body.addView(gridRow2)
+
+        // 3. Maintenance Actions Row
+        val actionsRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (12 * dp).toInt() }
+        }
+        val btnClearCache = TextView(activity).apply {
+            text = "Clear Cache"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+            setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+            gravity = Gravity.CENTER
+            setPadding((10 * dp).toInt(), (9 * dp).toInt(), (10 * dp).toInt(), (9 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = (6 * dp).toInt()
+            }
+            setOnClickListener { onClearCache() }
+        }
+        val btnCompactDb = TextView(activity).apply {
+            text = "Compact DB"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(white)
+            setBackgroundResource(R.drawable.bg_island_active)
+            gravity = Gravity.CENTER
+            setPadding((10 * dp).toInt(), (9 * dp).toInt(), (10 * dp).toInt(), (9 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { onCompactDb() }
+        }
+        val btnEmptyTrash = TextView(activity).apply {
+            text = "Empty Trash"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+            setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setPadding((10 * dp).toInt(), (9 * dp).toInt(), (10 * dp).toInt(), (9 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = (6 * dp).toInt()
+            }
+            setOnClickListener { onEmptyTrash() }
+        }
+        actionsRow.addView(btnClearCache)
+        actionsRow.addView(btnCompactDb)
+        actionsRow.addView(btnEmptyTrash)
+        body.addView(actionsRow)
+
+        body.addView(TextView(activity).apply {
+            text = "Compact DB runs SQLite VACUUM and removes unreferenced media files."
+            textSize = 10.5f
+            setTextColor(muted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (6 * dp).toInt() }
+        })
+
+        // 4. Notebooks by Size Header + List
+        val nbHeaderRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = (14 * dp).toInt()
+                bottomMargin = (6 * dp).toInt()
+            }
+        }
+        nbHeaderRow.addView(TextView(activity).apply {
+            text = "NOTEBOOKS BY SIZE"
+            textSize = 10.5f
+            letterSpacing = 0.06f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(muted)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val txtNbCount = TextView(activity).apply {
+            text = ""
+            textSize = 11f
+            setTextColor(muted)
+        }
+        nbHeaderRow.addView(txtNbCount)
+        body.addView(nbHeaderRow)
+
+        val notebooksListContainer = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        body.addView(notebooksListContainer)
+
+        scroll.addView(body)
+        root.addView(
+            wrapScrollWithEinkRail(activity, scroll, root),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+
+        fun setButtonsEnabled(enabled: Boolean) {
+            btnClearCache.isEnabled = enabled
+            btnCompactDb.isEnabled = enabled
+            btnEmptyTrash.isEnabled = enabled
+            btnClearCache.alpha = if (enabled) 1f else 0.45f
+            btnCompactDb.alpha = if (enabled) 1f else 0.45f
+            btnEmptyTrash.alpha = if (enabled) 1f else 0.45f
+        }
+        setButtonsEnabled(false)
+
+        val controller = StorageManagerController(
+            onBusy = { msg ->
+                statusBanner.text = msg
+                statusBanner.visibility = View.VISIBLE
+                setButtonsEnabled(false)
+                invalidateSheetOnEink(root)
+            },
+            onBind = { summary ->
+                statusBanner.visibility = View.GONE
+                setButtonsEnabled(true)
+
+                val usedPct = StorageStatsFormatter.computeUsedPercent(
+                    summary.deviceFreeBytes,
+                    summary.deviceTotalBytes,
+                )
+                txtDeviceFree.text = if (summary.deviceTotalBytes > 0L) {
+                    "${StorageStatsFormatter.formatBytes(summary.deviceFreeBytes)} free"
+                } else {
+                    "Unavailable"
+                }
+                (barFill.layoutParams as? LinearLayout.LayoutParams)?.weight = usedPct.toFloat()
+                (barEmpty.layoutParams as? LinearLayout.LayoutParams)?.weight = (100 - usedPct).toFloat()
+                barTrack.requestLayout()
+
+                val devUsedStr = if (summary.deviceTotalBytes > 0L) {
+                    "  •  Device $usedPct% full (${StorageStatsFormatter.formatBytes(summary.deviceTotalBytes)} total)"
+                } else {
+                    ""
+                }
+                txtAppTotal.text = "Notes Alternative: ${StorageStatsFormatter.formatBytes(summary.totalAppBytes)}$devUsedStr"
+
+                valDb.text = StorageStatsFormatter.formatBytes(summary.totalDbBytes)
+                subDb.text = if (summary.walAndShmBytes > 0L) {
+                    "DB ${StorageStatsFormatter.formatBytes(summary.databaseBytes)} + WAL ${StorageStatsFormatter.formatBytes(summary.walAndShmBytes)}"
+                } else {
+                    "Clean SQLite database"
+                }
+
+                valImg.text = StorageStatsFormatter.formatBytes(summary.imagesBytes)
+                subImg.text = if (summary.orphanImageCount > 0) {
+                    "${summary.orphanImageCount} unlinked (${StorageStatsFormatter.formatBytes(summary.orphanImageBytes)})"
+                } else {
+                    "All media linked"
+                }
+
+                valPdf.text = StorageStatsFormatter.formatBytes(summary.pdfsBytes)
+                subPdf.text = "Imported PDF copies"
+
+                valCache.text = StorageStatsFormatter.formatBytes(summary.totalCacheBytes)
+                subCache.text = if (summary.trashedItemCount > 0) {
+                    "${summary.trashedItemCount} in Trash (${StorageStatsFormatter.formatBytes(summary.trashedNotebookBytes)})"
+                } else {
+                    "Thumbs ${StorageStatsFormatter.formatBytes(summary.thumbCacheBytes)}"
+                }
+
+                btnClearCache.isEnabled = summary.totalCacheBytes > 0L
+                btnClearCache.alpha = if (summary.totalCacheBytes > 0L) 1f else 0.45f
+                btnEmptyTrash.visibility = if (summary.trashedItemCount > 0) View.VISIBLE else View.GONE
+
+                txtNbCount.text = "${summary.notebooks.size} ${if (summary.notebooks.size == 1) "notebook" else "notebooks"}"
+                notebooksListContainer.removeAllViews()
+                if (summary.notebooks.isEmpty()) {
+                    notebooksListContainer.addView(TextView(activity).apply {
+                        text = "No notebooks stored yet."
+                        textSize = 12.5f
+                        setTextColor(muted)
+                        setPadding((4 * dp).toInt(), (8 * dp).toInt(), (4 * dp).toInt(), (8 * dp).toInt())
+                    })
+                } else {
+                    summary.notebooks.forEachIndexed { idx, item ->
+                        val row = LinearLayout(activity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            setBackgroundResource(R.drawable.bg_editorial_tile)
+                            setPadding((12 * dp).toInt(), (9 * dp).toInt(), (12 * dp).toInt(), (9 * dp).toInt())
+                            layoutParams = LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ).apply {
+                                if (idx > 0) topMargin = (6 * dp).toInt()
+                            }
+                        }
+                        val leftCol = LinearLayout(activity).apply {
+                            orientation = LinearLayout.VERTICAL
+                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                marginEnd = (10 * dp).toInt()
+                            }
+                        }
+                        leftCol.addView(TextView(activity).apply {
+                            text = if (item.isTrashed) "${item.title} [Trash]" else item.title
+                            textSize = 13f
+                            setTypeface(null, Typeface.BOLD)
+                            setTextColor(if (item.isTrashed) muted else black)
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                        })
+                        val mediaBytes = item.imageBytes + item.pdfBytes
+                        val detailParts = buildString {
+                            append(item.folderPath)
+                            append("  •  ")
+                            append(item.pageCount)
+                            append(if (item.pageCount == 1) " page" else " pages")
+                            append("  •  Ink ")
+                            append(StorageStatsFormatter.formatBytes(item.inkBytes))
+                            if (mediaBytes > 0L) {
+                                append(" + Media ")
+                                append(StorageStatsFormatter.formatBytes(mediaBytes))
+                            }
+                        }
+                        leftCol.addView(TextView(activity).apply {
+                            text = detailParts
+                            textSize = 10.5f
+                            setTextColor(muted)
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                            layoutParams = LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ).apply { topMargin = (2 * dp).toInt() }
+                        })
+                        row.addView(leftCol)
+                        row.addView(TextView(activity).apply {
+                            text = StorageStatsFormatter.formatBytes(item.totalBytes)
+                            textSize = 12.5f
+                            setTypeface(null, Typeface.BOLD)
+                            setTextColor(black)
+                        })
+                        notebooksListContainer.addView(row)
+                    }
+                }
+                invalidateSheetOnEink(root)
+            },
+        )
+
+        val dialog = createSheetDialog(activity, root, maxWidthDp = 560, widthFraction = 0.90f)
+        dialogHolder[0] = dialog
+        return dialog to controller
     }
 
     private fun buildSheetHeader(

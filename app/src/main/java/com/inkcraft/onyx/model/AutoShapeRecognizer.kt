@@ -14,12 +14,14 @@ import kotlin.math.sqrt
 
 /**
  * Pure Kotlin geometric auto-shape recognizer for Hold-to-Snap drawing:
- * recognizes Straight Line (with ±6° H/V snap), Square, Rectangle, Circle, and Ellipse.
+ * recognizes Straight Line & Arrow (with ±6° H/V snap), Triangle, Square, Rectangle, Circle, and Ellipse.
  */
 object AutoShapeRecognizer {
 
     enum class RecognizedKind {
         LINE,
+        ARROW,
+        TRIANGLE,
         RECTANGLE,
         SQUARE,
         CIRCLE,
@@ -37,6 +39,8 @@ object AutoShapeRecognizer {
     data class RecognitionResult(
         val kind: RecognizedKind,
         val points: List<Pt>,
+        val arrowTip: Pt? = null,
+        val triangleVertices: List<Pt> = emptyList(),
     )
 
     /**
@@ -63,6 +67,7 @@ object AutoShapeRecognizer {
         val grabOffsetX: Float = 0f,
         val grabOffsetY: Float = 0f,
         val isAspectSnapped: Boolean = false,
+        val triNormPts: List<Pt> = emptyList(),
     )
 
     fun recognizeInteractive(source: TouchPointList): InteractiveShapeState? {
@@ -76,21 +81,25 @@ object AutoShapeRecognizer {
         val baseTs = raw.firstOrNull()?.timestamp ?: System.currentTimeMillis()
         val lastTip = pts.last()
 
-        return if (recognized.kind == RecognizedKind.LINE) {
+        return if (recognized.kind == RecognizedKind.LINE || recognized.kind == RecognizedKind.ARROW) {
             val first = recognized.points.first()
-            val last = recognized.points.last()
-            val snap = detectLineSnapOrientation(first.x, first.y, last.x, last.y)
+            val endPt = if (recognized.kind == RecognizedKind.ARROW) {
+                recognized.arrowTip ?: recognized.points.last()
+            } else {
+                recognized.points.last()
+            }
+            val snap = detectLineSnapOrientation(first.x, first.y, endPt.x, endPt.y)
             InteractiveShapeState(
-                kind = RecognizedKind.LINE,
+                kind = recognized.kind,
                 anchorX = first.x,
                 anchorY = first.y,
-                endX = last.x,
-                endY = last.y,
+                endX = endPt.x,
+                endY = endPt.y,
                 rx = 0f,
                 ry = 0f,
                 baseRx = 0f,
                 baseRy = 0f,
-                initialTipDist = hypot(last.x - first.x, last.y - first.y).coerceAtLeast(24f),
+                initialTipDist = hypot(endPt.x - first.x, endPt.y - first.y).coerceAtLeast(24f),
                 snapOrientation = snap,
                 medianPressure = medianPressure,
                 baseSize = baseSize,
@@ -113,9 +122,22 @@ object AutoShapeRecognizer {
             val ry = ((maxY - minY) * 0.5f).coerceAtLeast(16f)
             val initDist = hypot(lastTip.x - cx, lastTip.y - cy).coerceAtLeast(24f)
 
+            val triNorms = if (recognized.kind == RecognizedKind.TRIANGLE && recognized.triangleVertices.size == 3) {
+                val boxW = (rx * 2f).coerceAtLeast(1f)
+                val boxH = (ry * 2f).coerceAtLeast(1f)
+                val left = cx - rx
+                val top = cy - ry
+                recognized.triangleVertices.map { v ->
+                    Pt(((v.x - left) / boxW).coerceIn(0f, 1f), ((v.y - top) / boxH).coerceIn(0f, 1f))
+                }
+            } else {
+                emptyList()
+            }
+
             val isFreeReshapeBox = recognized.kind == RecognizedKind.RECTANGLE ||
                 recognized.kind == RecognizedKind.SQUARE ||
-                recognized.kind == RecognizedKind.ELLIPSE
+                recognized.kind == RecognizedKind.ELLIPSE ||
+                recognized.kind == RecognizedKind.TRIANGLE
 
             if (isFreeReshapeBox) {
                 val left = cx - rx
@@ -159,6 +181,7 @@ object AutoShapeRecognizer {
                     grabOffsetX = dragCorner.x - lastTip.x,
                     grabOffsetY = dragCorner.y - lastTip.y,
                     isAspectSnapped = recognized.kind == RecognizedKind.SQUARE,
+                    triNormPts = triNorms,
                 )
             } else {
                 InteractiveShapeState(
@@ -183,16 +206,17 @@ object AutoShapeRecognizer {
 
     /**
      * Updates a live snapped shape as the user keeps holding and drags the stylus tip:
-     *  - LINE: keeps start point anchored, freely adjusts length & angle, snapping cleanly
+     *  - LINE / ARROW: keeps start point anchored, freely adjusts length & angle, snapping cleanly
      *    within ±4.5° to exact HORIZONTAL or VERTICAL with snapOrientation reported for guides.
-     *  - RECTANGLE / SQUARE / ELLIPSE: keeps the diagonally opposite corner anchored and lets
-     *    the user freely reshape width AND height independently (turning squares into rectangles
-     *    or vice versa) with a gentle ±4.5% 1:1 aspect snap guide.
+     *  - RECTANGLE / SQUARE / ELLIPSE / TRIANGLE: keeps the diagonally opposite corner anchored and lets
+     *    the user freely reshape width AND height independently with a gentle ±4.5% 1:1 aspect snap guide.
      *  - CIRCLE: keeps center anchored and smoothly scales radius uniformly.
      */
     fun updateInteractiveTip(state: InteractiveShapeState, tipX: Float, tipY: Float): InteractiveShapeState {
         return when (state.kind) {
-            RecognizedKind.LINE -> {
+            RecognizedKind.LINE,
+            RecognizedKind.ARROW,
+            -> {
                 val dx = tipX - state.anchorX
                 val dy = tipY - state.anchorY
                 val len = hypot(dx, dy)
@@ -205,6 +229,7 @@ object AutoShapeRecognizer {
             RecognizedKind.RECTANGLE,
             RecognizedKind.SQUARE,
             RecognizedKind.ELLIPSE,
+            RecognizedKind.TRIANGLE,
             -> {
                 val fx = if (state.fixedCornerX.isFinite()) state.fixedCornerX else (state.anchorX - state.rx)
                 val fy = if (state.fixedCornerY.isFinite()) state.fixedCornerY else (state.anchorY - state.ry)
@@ -219,7 +244,9 @@ object AutoShapeRecognizer {
                 var height = abs(rawDy).coerceAtLeast(32f)
 
                 val maxSide = max(width, height)
-                val nearSquare = maxSide >= 48f && (abs(width - height) / maxSide) <= 0.045f
+                val nearSquare = state.kind != RecognizedKind.TRIANGLE &&
+                    maxSide >= 48f &&
+                    (abs(width - height) / maxSide) <= 0.045f
                 if (nearSquare) {
                     val side = (width + height) * 0.5f
                     width = side
@@ -228,12 +255,10 @@ object AutoShapeRecognizer {
 
                 val signedW = signX * width
                 val signedH = signY * height
-                val nextKind = if (state.kind == RecognizedKind.ELLIPSE) {
-                    RecognizedKind.ELLIPSE
-                } else if (nearSquare) {
-                    RecognizedKind.SQUARE
-                } else {
-                    RecognizedKind.RECTANGLE
+                val nextKind = when (state.kind) {
+                    RecognizedKind.ELLIPSE -> RecognizedKind.ELLIPSE
+                    RecognizedKind.TRIANGLE -> RecognizedKind.TRIANGLE
+                    else -> if (nearSquare) RecognizedKind.SQUARE else RecognizedKind.RECTANGLE
                 }
 
                 state.copy(
@@ -264,9 +289,44 @@ object AutoShapeRecognizer {
         }
     }
 
+    fun computeArrowWings(x1: Float, y1: Float, x2: Float, y2: Float): Pair<Pt, Pt> {
+        val len = hypot(x2 - x1, y2 - y1).coerceAtLeast(1f)
+        val ux = (x2 - x1) / len
+        val uy = (y2 - y1) / len
+        val wingLen = (len * 0.16f).coerceIn(22f, 56f)
+        val angle = Math.toRadians(28.0)
+        val c = cos(angle).toFloat()
+        val s = sin(angle).toFloat()
+        val bx = -ux
+        val by = -uy
+        val wx1 = x2 + (bx * c - by * s) * wingLen
+        val wy1 = y2 + (bx * s + by * c) * wingLen
+        val wx2 = x2 + (bx * c + by * s) * wingLen
+        val wy2 = y2 + (-bx * s + by * c) * wingLen
+        return Pt(wx1, wy1) to Pt(wx2, wy2)
+    }
+
+    fun resolveTriangleVertices(state: InteractiveShapeState): List<Pt> {
+        val left = state.anchorX - state.rx
+        val top = state.anchorY - state.ry
+        val width = state.rx * 2f
+        val height = state.ry * 2f
+        val norms = if (state.triNormPts.size == 3) {
+            state.triNormPts
+        } else {
+            listOf(Pt(0.5f, 0f), Pt(1f, 1f), Pt(0f, 1f))
+        }
+        return norms.map { n -> Pt(left + n.x * width, top + n.y * height) }
+    }
+
     fun buildTouchPoints(state: InteractiveShapeState): TouchPointList {
         val pts = when (state.kind) {
             RecognizedKind.LINE -> sampleLine(state.anchorX, state.anchorY, state.endX, state.endY)
+            RecognizedKind.ARROW -> sampleArrow(state.anchorX, state.anchorY, state.endX, state.endY)
+            RecognizedKind.TRIANGLE -> {
+                val verts = resolveTriangleVertices(state)
+                sampleTriangle(verts[0], verts[1], verts[2])
+            }
             RecognizedKind.RECTANGLE, RecognizedKind.SQUARE -> sampleRect(
                 state.anchorX - state.rx,
                 state.anchorY - state.ry,
@@ -350,7 +410,10 @@ object AutoShapeRecognizer {
         val end = trimmed.last()
         val chord = hypot(end.x - start.x, end.y - start.y)
 
-        // 1. Straight Line detection
+        // 1. Single-Stroke Arrow detection (shaft + barb or V-head at tip)
+        recognizeArrow(trimmed)?.let { return it }
+
+        // 2. Straight Line detection
         if (chord >= 55f && pathLen <= chord * 1.18f) {
             var maxDev = 0f
             for (p in trimmed) {
@@ -378,14 +441,14 @@ object AutoShapeRecognizer {
             }
         }
 
-        // 2. Closed Loop detection (Rectangle / Square / Circle / Ellipse)
+        // 3. Closed Loop detection (Triangle / Rectangle / Square / Circle / Ellipse)
         val maxDim = max(w, h)
         val minDim = min(w, h)
         if (maxDim < 60f || minDim < 36f) return null
         val closeGap = hypot(end.x - start.x, end.y - start.y)
         val maxCloseGap = max(60f, maxDim * 0.34f)
         if (closeGap > maxCloseGap) return null
-        if (pathLen < 1.35f * (w + h)) return null
+        if (pathLen < 1.28f * (w + h)) return null
 
         val cx = (minX + maxX) / 2f
         val cy = (minY + maxY) / 2f
@@ -393,7 +456,7 @@ object AutoShapeRecognizer {
         val ry = h / 2f
         val minR = min(rx, ry).coerceAtLeast(1f)
 
-        // Check quadrant coverage (all 4 quadrants around center must have points)
+        // Check quadrant coverage around bbox center (right triangles visit 3 quadrants; rects/ellipses visit all 4)
         var qMask = 0
         var sumEllipseSq = 0.0
         var sumRectSq = 0.0
@@ -438,15 +501,32 @@ object AutoShapeRecognizer {
             }
         }
 
-        if (qMask != 0b1111) return null
+        val visitedQuadrants = Integer.bitCount(qMask)
+        if (visitedQuadrants < 3) return null
 
         val ellipseRms = sqrt(sumEllipseSq / trimmed.size).toFloat()
         val rectRms = sqrt(sumRectSq / trimmed.size).toFloat()
         val cornersVisited = cornerMinDist.count { it <= minR * 0.30f }
         val allFourEdgesCovered = edgeHitCounts.all { it >= max(2, trimmed.size / 25) }
 
-        val isRectCandidate = allFourEdgesCovered && cornersVisited >= 3 && rectRms <= 0.22f
-        val isEllipseCandidate = ellipseRms <= 0.24f
+        val isRectCandidate = visitedQuadrants == 4 && allFourEdgesCovered && cornersVisited >= 3 && rectRms <= 0.22f
+        val isEllipseCandidate = visitedQuadrants == 4 && ellipseRms <= 0.24f
+
+        // Evaluate Triangle fit on closed 3-vertex polygon
+        val triMatch = evaluateTriangleCandidate(trimmed, maxDim, minR, edgeBand)
+        if (triMatch != null) {
+            val (triRms, triVerts) = triMatch
+            val beatsRect = !isRectCandidate || (triRms < rectRms - 0.03f && !(cornersVisited == 4 && rectRms <= 0.16f))
+            val beatsEllipse = !isEllipseCandidate || triRms < ellipseRms - 0.03f
+            if (beatsRect && beatsEllipse) {
+                val snappedVerts = snapTriangleEdges(triVerts)
+                return RecognitionResult(
+                    kind = RecognizedKind.TRIANGLE,
+                    points = sampleTriangle(snappedVerts[0], snappedVerts[1], snappedVerts[2]),
+                    triangleVertices = snappedVerts,
+                )
+            }
+        }
 
         if (isRectCandidate && (!isEllipseCandidate || rectRms <= ellipseRms + 0.04f)) {
             val ratio = minDim / maxDim
@@ -483,6 +563,212 @@ object AutoShapeRecognizer {
         return null
     }
 
+    private fun recognizeArrow(trimmed: List<Pt>): RecognitionResult? {
+        if (trimmed.size < 8) return null
+        val start = trimmed.first()
+        val end = trimmed.last()
+
+        var tipIdx = -1
+        var shaftLen = 0f
+        for (i in 1 until trimmed.size) {
+            val d = hypot(trimmed[i].x - start.x, trimmed[i].y - start.y)
+            if (d > shaftLen) {
+                shaftLen = d
+                tipIdx = i
+            }
+        }
+        if (shaftLen < 65f) return null
+        if (tipIdx < max(4, (trimmed.size * 0.40f).toInt())) return null
+        if (tipIdx > trimmed.lastIndex - 2) return null
+        if (hypot(end.x - start.x, end.y - start.y) < shaftLen * 0.35f) return null
+
+        val tip = trimmed[tipIdx]
+
+        // Verify straight shaft from start -> tip
+        var shaftPathLen = 0f
+        var maxShaftDev = 0f
+        for (i in 0..tipIdx) {
+            if (i > 0) {
+                shaftPathLen += hypot(trimmed[i].x - trimmed[i - 1].x, trimmed[i].y - trimmed[i - 1].y)
+            }
+            val dev = pointToSegmentDistance(trimmed[i].x, trimmed[i].y, start.x, start.y, tip.x, tip.y)
+            if (dev > maxShaftDev) maxShaftDev = dev
+        }
+        if (shaftPathLen > shaftLen * 1.22f) return null
+        if (maxShaftDev > max(18f, shaftLen * 0.085f)) return null
+
+        // Verify arrowhead drawn after tip (single barb or full V-head)
+        val ux = (tip.x - start.x) / shaftLen
+        val uy = (tip.y - start.y) / shaftLen
+        var headPathLen = 0f
+        var maxDistFromTip = 0f
+        var maxDistPt = tip
+        var minBackwardProj = 0f
+        var maxLateralDist = 0f
+        for (i in tipIdx + 1 until trimmed.size) {
+            val prev = trimmed[i - 1]
+            val p = trimmed[i]
+            headPathLen += hypot(p.x - prev.x, p.y - prev.y)
+            val vx = p.x - tip.x
+            val vy = p.y - tip.y
+            val dist = hypot(vx, vy)
+            if (dist > maxDistFromTip) {
+                maxDistFromTip = dist
+                maxDistPt = p
+            }
+            val proj = vx * ux + vy * uy
+            if (proj < minBackwardProj) minBackwardProj = proj
+            val lateral = abs(vx * (-uy) + vy * ux)
+            if (lateral > maxLateralDist) maxLateralDist = lateral
+        }
+
+        if (headPathLen < 18f || headPathLen > shaftLen * 0.88f) return null
+        if (maxDistFromTip < 15f || maxDistFromTip > shaftLen * 0.48f) return null
+        if (minBackwardProj > -10f) return null
+        if (maxLateralDist < 8f) return null
+
+        // Check acute barb angle relative to -shaftUnit (rejects 90° L-corners & retraces)
+        val bvx = maxDistPt.x - tip.x
+        val bvy = maxDistPt.y - tip.y
+        val backwardComp = -(bvx * ux + bvy * uy)
+        val lateralComp = abs(bvx * (-uy) + bvy * ux)
+        if (backwardComp <= 6f) return null
+        val barbAngleDeg = Math.toDegrees(atan2(lateralComp.toDouble(), backwardComp.toDouble()))
+        if (barbAngleDeg < 12.0 || barbAngleDeg > 76.0) return null
+
+        var x1 = start.x
+        var y1 = start.y
+        var x2 = tip.x
+        var y2 = tip.y
+        val absAngle = abs(Math.toDegrees(atan2((y2 - y1).toDouble(), (x2 - x1).toDouble())))
+        if (absAngle <= 6.0 || abs(absAngle - 180.0) <= 6.0) {
+            val midY = (y1 + y2) * 0.5f
+            y1 = midY
+            y2 = midY
+        } else if (abs(absAngle - 90.0) <= 6.0) {
+            val midX = (x1 + x2) * 0.5f
+            x1 = midX
+            x2 = midX
+        }
+        return RecognitionResult(
+            kind = RecognizedKind.ARROW,
+            points = sampleArrow(x1, y1, x2, y2),
+            arrowTip = Pt(x2, y2),
+        )
+    }
+
+    private fun evaluateTriangleCandidate(
+        trimmed: List<Pt>,
+        maxDim: Float,
+        minR: Float,
+        edgeBand: Float,
+    ): Pair<Float, List<Pt>>? {
+        if (trimmed.size < 9) return null
+        var sumX = 0f
+        var sumY = 0f
+        for (p in trimmed) {
+            sumX += p.x
+            sumY += p.y
+        }
+        val meanX = sumX / trimmed.size
+        val meanY = sumY / trimmed.size
+
+        // Vertex 0: farthest from centroid
+        var v0 = trimmed[0]
+        var maxD0 = -1f
+        for (p in trimmed) {
+            val d = hypot(p.x - meanX, p.y - meanY)
+            if (d > maxD0) {
+                maxD0 = d
+                v0 = p
+            }
+        }
+        // Vertex 1: farthest from v0
+        var v1 = trimmed[0]
+        var maxD1 = -1f
+        for (p in trimmed) {
+            val d = hypot(p.x - v0.x, p.y - v0.y)
+            if (d > maxD1) {
+                maxD1 = d
+                v1 = p
+            }
+        }
+        // Vertex 2: maximizes triangle area with v0-v1
+        var v2 = trimmed[0]
+        var maxArea2 = -1f
+        val ax = v1.x - v0.x
+        val ay = v1.y - v0.y
+        for (p in trimmed) {
+            val area2 = abs(ax * (p.y - v0.y) - ay * (p.x - v0.x))
+            if (area2 > maxArea2) {
+                maxArea2 = area2
+                v2 = p
+            }
+        }
+
+        val minEdgeLen = max(36f, maxDim * 0.24f)
+        val e01 = hypot(v1.x - v0.x, v1.y - v0.y)
+        val e12 = hypot(v2.x - v1.x, v2.y - v1.y)
+        val e20 = hypot(v0.x - v2.x, v0.y - v2.y)
+        if (e01 < minEdgeLen || e12 < minEdgeLen || e20 < minEdgeLen) return null
+
+        // Check interior angles (reject degenerate needles / straight lines)
+        fun angleDegAt(p: Pt, a: Pt, b: Pt): Double {
+            val ux = a.x - p.x
+            val uy = a.y - p.y
+            val vx = b.x - p.x
+            val vy = b.y - p.y
+            val denom = hypot(ux, uy) * hypot(vx, vy)
+            if (denom <= 1e-4f) return 0.0
+            val cosVal = ((ux * vx + uy * vy) / denom).toDouble().coerceIn(-1.0, 1.0)
+            return Math.toDegrees(kotlin.math.acos(cosVal))
+        }
+        val a0 = angleDegAt(v0, v1, v2)
+        val a1 = angleDegAt(v1, v0, v2)
+        val a2 = angleDegAt(v2, v0, v1)
+        if (a0 < 18.0 || a0 > 142.0 || a1 < 18.0 || a1 > 142.0 || a2 < 18.0 || a2 > 142.0) return null
+
+        var sumTriSq = 0.0
+        val edgeHits = IntArray(3)
+        for (p in trimmed) {
+            val d0 = pointToSegmentDistance(p.x, p.y, v0.x, v0.y, v1.x, v1.y)
+            val d1 = pointToSegmentDistance(p.x, p.y, v1.x, v1.y, v2.x, v2.y)
+            val d2 = pointToSegmentDistance(p.x, p.y, v2.x, v2.y, v0.x, v0.y)
+            val best = min(d0, min(d1, d2))
+            val err = (best / minR).toDouble()
+            sumTriSq += err * err
+            if (d0 <= edgeBand) edgeHits[0]++
+            if (d1 <= edgeBand) edgeHits[1]++
+            if (d2 <= edgeBand) edgeHits[2]++
+        }
+        val minHits = max(2, trimmed.size / 25)
+        if (edgeHits.any { it < minHits }) return null
+
+        val triRms = sqrt(sumTriSq / trimmed.size).toFloat()
+        if (triRms > 0.19f) return null
+        return triRms to listOf(v0, v1, v2)
+    }
+
+    private fun snapTriangleEdges(verts: List<Pt>): List<Pt> {
+        val m = verts.toMutableList()
+        val pairs = arrayOf(0 to 1, 1 to 2, 2 to 0)
+        for ((i, j) in pairs) {
+            val a = m[i]
+            val b = m[j]
+            val absAngle = abs(Math.toDegrees(atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble())))
+            if (absAngle <= 5.0 || abs(absAngle - 180.0) <= 5.0) {
+                val midY = (a.y + b.y) * 0.5f
+                m[i] = Pt(a.x, midY)
+                m[j] = Pt(b.x, midY)
+            } else if (abs(absAngle - 90.0) <= 5.0) {
+                val midX = (a.x + b.x) * 0.5f
+                m[i] = Pt(midX, a.y)
+                m[j] = Pt(midX, b.y)
+            }
+        }
+        return m
+    }
+
     private fun trimTrailingDwell(points: List<Pt>): List<Pt> {
         val last = points.last()
         var endIdx = points.lastIndex
@@ -499,6 +785,42 @@ object AutoShapeRecognizer {
             val t = i.toFloat() / steps.toFloat()
             Pt(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)
         }
+    }
+
+    private fun sampleArrow(x1: Float, y1: Float, x2: Float, y2: Float): List<Pt> {
+        val (leftWing, rightWing) = computeArrowWings(x1, y1, x2, y2)
+        val out = mutableListOf<Pt>()
+        fun addSeg(ax: Float, ay: Float, bx: Float, by: Float, includeFirst: Boolean, minSteps: Int) {
+            val len = hypot(bx - ax, by - ay)
+            val steps = (len / 6f).toInt().coerceIn(minSteps, 140)
+            val startIdx = if (includeFirst) 0 else 1
+            for (i in startIdx..steps) {
+                val t = i.toFloat() / steps.toFloat()
+                out += Pt(ax + (bx - ax) * t, ay + (by - ay) * t)
+            }
+        }
+        addSeg(x1, y1, x2, y2, includeFirst = true, minSteps = 12)
+        addSeg(x2, y2, leftWing.x, leftWing.y, includeFirst = false, minSteps = 6)
+        addSeg(leftWing.x, leftWing.y, x2, y2, includeFirst = false, minSteps = 6)
+        addSeg(x2, y2, rightWing.x, rightWing.y, includeFirst = false, minSteps = 6)
+        return out
+    }
+
+    private fun sampleTriangle(v0: Pt, v1: Pt, v2: Pt): List<Pt> {
+        val out = mutableListOf<Pt>()
+        fun addSeg(a: Pt, b: Pt, includeFirst: Boolean) {
+            val len = hypot(b.x - a.x, b.y - a.y)
+            val steps = (len / 8f).toInt().coerceIn(8, 64)
+            val startIdx = if (includeFirst) 0 else 1
+            for (i in startIdx..steps) {
+                val f = i.toFloat() / steps.toFloat()
+                out += Pt(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
+            }
+        }
+        addSeg(v0, v1, includeFirst = true)
+        addSeg(v1, v2, includeFirst = false)
+        addSeg(v2, v0, includeFirst = false)
+        return out
     }
 
     private fun sampleRect(l: Float, t: Float, r: Float, b: Float): List<Pt> {

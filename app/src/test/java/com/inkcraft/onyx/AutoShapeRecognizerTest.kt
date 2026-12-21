@@ -132,6 +132,124 @@ class AutoShapeRecognizerTest {
         assertEquals(RecognizedKind.CIRCLE, res!!.kind)
     }
 
+    @Test
+    fun recognizesSingleBarbHorizontalArrowAndSnapsFlat() {
+        val pts = mutableListOf<Pt>()
+        // Slightly tilted 2-degree horizontal shaft
+        for (i in 0..24) {
+            val t = i / 24f
+            pts += Pt(100f + t * 320f, 200f + t * 10f)
+        }
+        // Single backward barb flaring upward
+        for (i in 1..8) {
+            val t = i / 8f
+            pts += Pt(420f - t * 48f, 210f - t * 32f)
+        }
+        val res = AutoShapeRecognizer.recognize(pts)
+        assertNotNull(res)
+        assertEquals(RecognizedKind.ARROW, res!!.kind)
+        assertNotNull(res.arrowTip)
+        assertEquals(res.points.first().y, res.arrowTip!!.y, 0.01f)
+        assertTrue(res.arrowTip!!.x > res.points.first().x + 280f)
+    }
+
+    @Test
+    fun recognizesFullVHeadDiagonalArrowAndSupportsInteractiveDrag() {
+        val pts = mutableListOf<Pt>()
+        // Diagonal shaft from (100, 100) to (380, 320)
+        for (i in 0..24) {
+            val t = i / 24f
+            pts += Pt(100f + t * 280f, 100f + t * 220f)
+        }
+        // Left barb -> back to tip -> right barb
+        for (i in 1..6) {
+            val t = i / 6f
+            pts += Pt(380f - t * 50f, 320f - t * 12f)
+        }
+        for (i in 1..6) {
+            val t = i / 6f
+            pts += Pt(330f + t * 50f, 308f + t * 12f)
+        }
+        for (i in 1..6) {
+            val t = i / 6f
+            pts += Pt(380f - t * 22f, 320f - t * 48f)
+        }
+
+        val res = AutoShapeRecognizer.recognize(pts)
+        assertNotNull(res)
+        assertEquals(RecognizedKind.ARROW, res!!.kind)
+
+        val tpl = com.onyx.android.sdk.pen.data.TouchPointList()
+        pts.forEachIndexed { idx, p ->
+            tpl.add(com.onyx.android.sdk.data.note.TouchPoint(p.x, p.y, 0.5f, 1.0f, 1000L + idx * 5L))
+        }
+        val live = AutoShapeRecognizer.recognizeInteractive(tpl)
+        assertNotNull(live)
+        assertEquals(RecognizedKind.ARROW, live!!.kind)
+
+        // Drag tip nearly straight down -> should snap VERTICAL
+        val dragged = AutoShapeRecognizer.updateInteractiveTip(live, live.anchorX + 4f, live.anchorY + 340f)
+        assertEquals(AutoShapeRecognizer.SnapOrientation.VERTICAL, dragged.snapOrientation)
+        assertEquals(live.anchorX, dragged.endX, 0.01f)
+        val built = AutoShapeRecognizer.buildTouchPoints(dragged)
+        assertTrue(built.size() >= 30)
+    }
+
+    @Test
+    fun recognizesEquilateralTriangle() {
+        val v0 = Pt(300f, 120f)
+        val v1 = Pt(460f, 397f)
+        val v2 = Pt(140f, 397f)
+        val pts = sampleTriangleStroke(v0, v1, v2)
+        val res = AutoShapeRecognizer.recognize(pts)
+        assertNotNull(res)
+        assertEquals(RecognizedKind.TRIANGLE, res!!.kind)
+        assertEquals(3, res.triangleVertices.size)
+    }
+
+    @Test
+    fun recognizesRightTriangleAndSupportsInteractiveReshape() {
+        // Right triangle visits only 3 quadrants around bbox center — must still recognize cleanly!
+        val v0 = Pt(120f, 120f)
+        val v1 = Pt(380f, 120f)
+        val v2 = Pt(120f, 340f)
+        val pts = sampleTriangleStroke(v0, v1, v2)
+
+        val res = AutoShapeRecognizer.recognize(pts)
+        assertNotNull(res)
+        assertEquals(RecognizedKind.TRIANGLE, res!!.kind)
+        assertEquals(3, res.triangleVertices.size)
+
+        val tpl = com.onyx.android.sdk.pen.data.TouchPointList()
+        pts.forEachIndexed { idx, p ->
+            tpl.add(com.onyx.android.sdk.data.note.TouchPoint(p.x, p.y, 0.5f, 1.0f, 1000L + idx * 5L))
+        }
+        val live = AutoShapeRecognizer.recognizeInteractive(tpl)
+        assertNotNull(live)
+        assertEquals(RecognizedKind.TRIANGLE, live!!.kind)
+        assertEquals(3, live.triNormPts.size)
+
+        val reshaped = AutoShapeRecognizer.updateInteractiveTip(live, live.endX + 120f, live.endY + 80f)
+        assertEquals(RecognizedKind.TRIANGLE, reshaped.kind)
+        val built = AutoShapeRecognizer.buildTouchPoints(reshaped)
+        assertTrue(built.size() >= 24)
+    }
+
+    private fun sampleTriangleStroke(v0: Pt, v1: Pt, v2: Pt): List<Pt> {
+        val out = mutableListOf<Pt>()
+        fun edge(a: Pt, b: Pt) {
+            for (i in 0..16) {
+                val f = i / 16f
+                val wobble = sin(i.toDouble()).toFloat() * 2.0f
+                out += Pt(a.x + (b.x - a.x) * f + wobble, a.y + (b.y - a.y) * f + wobble)
+            }
+        }
+        edge(v0, v1)
+        edge(v1, v2)
+        edge(v2, v0)
+        return out
+    }
+
     private fun sampleBox(l: Float, t: Float, r: Float, b: Float): List<Pt> {
         val out = mutableListOf<Pt>()
         fun edge(x1: Float, y1: Float, x2: Float, y2: Float) {

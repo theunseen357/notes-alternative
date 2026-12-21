@@ -1109,6 +1109,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
         // Unified Lasso Action Bar listeners
         binding.btnLassoCrop.setOnClickListener { launchCropForSelectedImage() }
+        binding.btnLassoStyle.setOnClickListener { showLassoStrokeStyleDialog() }
         binding.btnLassoRotate90.setOnClickListener {
             binding.lassoOverlay.rotateSelectionBy(90f)
             refreshLassoActionBarOnEink()
@@ -1273,7 +1274,12 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             val itemBinding = ItemTopBarPenSlotBinding.inflate(layoutInflater, binding.penSlotsContainer, false)
             val shapeMeta = ShapeType.find(slot.shapeType)
             itemBinding.slotIcon.setImageResource(shapeMeta.iconResId)
-            itemBinding.slotWidth.text = ToolbarConfig.formatWidthBadge(slot.widthMm)
+            val widthBadge = ToolbarConfig.formatWidthBadge(slot.widthMm)
+            itemBinding.slotWidth.text = if (com.inkcraft.onyx.pen.data.ShapeTexture.isDashed(slot.texture)) {
+                "$widthBadge┄"
+            } else {
+                widthBadge
+            }
             itemBinding.slotRoot.contentDescription = ToolbarConfig.slotSummary(slot)
             itemBinding.slotRoot.setOnClickListener { selectPenSlot(slot, it) }
             itemBinding.slotRoot.setOnLongClickListener {
@@ -2035,6 +2041,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
         if (summary.isEmpty) {
             binding.btnLassoCrop.visibility = View.GONE
+            binding.btnLassoStyle.visibility = View.GONE
             binding.btnLassoRotate90.visibility = View.GONE
             binding.btnLassoFlipH.visibility = View.GONE
             binding.btnLassoFlipV.visibility = View.GONE
@@ -2053,6 +2060,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         }
         binding.lassoActionBar.visibility = View.VISIBLE
         binding.btnLassoCrop.visibility = if (summary.singleSelectedImage != null) View.VISIBLE else View.GONE
+        binding.btnLassoStyle.visibility = if (summary.strokeCount > 0) View.VISIBLE else View.GONE
         binding.btnLassoRotate90.visibility = View.VISIBLE
         binding.btnLassoFlipH.visibility = View.VISIBLE
         binding.btnLassoFlipV.visibility = View.VISIBLE
@@ -2068,6 +2076,25 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             binding.lassoActionBar.invalidate()
             runCatching { EpdController.invalidate(binding.lassoActionBar, UpdateMode.DU) }
         }
+    }
+
+    private fun showLassoStrokeStyleDialog() {
+        val styleSummary = binding.lassoOverlay.getSelectedStrokeStyleSummary() ?: return
+        val dialog = EditorialSheetHelper.buildLassoStyleSheetDialog(
+            activity = this,
+            strokeCount = styleSummary.strokeCount,
+            initialColor = styleSummary.color,
+            initialWidthMm = styleSummary.widthMm,
+            initialDashed = styleSummary.dashed,
+            hasMixedColors = styleSummary.hasMixedColors,
+            hasMixedWidths = styleSummary.hasMixedWidths,
+            isAllMarkers = styleSummary.isAllMarkers,
+        ) { newColor, newWidthMm, newDashed ->
+            if (binding.lassoOverlay.restyleSelectedStrokes(newColor, newWidthMm, newDashed)) {
+                refreshLassoActionBarOnEink()
+            }
+        }
+        showCustomDialogPausingRawDrawing(dialog)
     }
 
     // ---- Study Tape Active-Recall Masking Strips ----
@@ -3724,6 +3751,12 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 syncSheetState()
             }
         }
+        sheetBinding.btnOpenStorageManager.setOnClickListener {
+            dialog.dismiss()
+            saveCurrentPageAsync {
+                showStorageManagerDialog()
+            }
+        }
         sheetBinding.btnSyncNow.setOnClickListener {
             val nb = notebook ?: return@setOnClickListener
             val nbLabel = StorageSettings.getNotebookFolderLabel(this)
@@ -3759,6 +3792,96 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         )
 
         showCustomDialogPausingRawDrawing(dialog)
+    }
+
+    private fun showStorageManagerDialog() {
+        var controllerRef: EditorialSheetHelper.StorageManagerController? = null
+
+        fun refreshStorageStats() {
+            ioExecutor.execute {
+                val summary = repository.analyzeStorageUsage(applicationContext)
+                mainHandler.post {
+                    if (!isFinishing && !isDestroyed) {
+                        controllerRef?.bind(summary)
+                    }
+                }
+            }
+        }
+
+        val (dialog, controller) = EditorialSheetHelper.buildStorageManagerSheetDialog(
+            activity = this,
+            onClearCache = {
+                controllerRef?.setBusy("Clearing thumbnail & temp cache...")
+                ioExecutor.execute {
+                    val freed = repository.clearAppCaches(applicationContext)
+                    val summary = repository.analyzeStorageUsage(applicationContext)
+                    mainHandler.post {
+                        if (!isFinishing && !isDestroyed) {
+                            controllerRef?.bind(summary)
+                            Toast.makeText(
+                                this,
+                                "Cleared ${com.inkcraft.onyx.model.StorageStatsFormatter.formatBytes(freed)} of cache",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    }
+                }
+            },
+            onCompactDb = {
+                controllerRef?.setBusy("Compacting SQLite database (VACUUM)...")
+                ioExecutor.execute {
+                    val res = repository.compactDatabaseAndCleanOrphans()
+                    val summary = repository.analyzeStorageUsage(applicationContext)
+                    mainHandler.post {
+                        if (!isFinishing && !isDestroyed) {
+                            controllerRef?.bind(summary)
+                            val reclaimedStr = com.inkcraft.onyx.model.StorageStatsFormatter.formatBytes(res.totalReclaimedBytes)
+                            val orphanMsg = if (res.orphanFilesRemoved > 0) {
+                                " (${res.orphanFilesRemoved} unused files cleaned)"
+                            } else {
+                                ""
+                            }
+                            Toast.makeText(
+                                this,
+                                "Database compacted — reclaimed $reclaimedStr$orphanMsg",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                    }
+                }
+            },
+            onEmptyTrash = {
+                showCustomDialogPausingRawDrawing(
+                    EditorialSheetHelper.buildConfirmSheetDialog(
+                        activity = this,
+                        title = "Empty Trash",
+                        message = "Permanently delete all trashed folders and notebooks? This cannot be undone.",
+                        confirmText = "Empty Trash",
+                    ) {
+                        controllerRef?.setBusy("Emptying Trash & compacting...")
+                        ioExecutor.execute {
+                            val removed = repository.emptyTrash()
+                            val compact = repository.compactDatabaseAndCleanOrphans()
+                            val summary = repository.analyzeStorageUsage(applicationContext)
+                            mainHandler.post {
+                                if (!isFinishing && !isDestroyed) {
+                                    controllerRef?.bind(summary)
+                                    val reclaimed = com.inkcraft.onyx.model.StorageStatsFormatter.formatBytes(compact.totalReclaimedBytes)
+                                    Toast.makeText(
+                                        this,
+                                        "Deleted $removed trashed items (reclaimed $reclaimed)",
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            }
+                        }
+                    },
+                )
+            },
+        )
+        controllerRef = controller
+        showCustomDialogPausingRawDrawing(dialog)
+        refreshStorageStats()
     }
 
     private fun showClearPageDialog() {
@@ -4818,6 +4941,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     private fun showAutoShapeSnappedBadge(kind: AutoShapeRecognizer.RecognizedKind) {
         val label = when (kind) {
             AutoShapeRecognizer.RecognizedKind.LINE -> "Line ✓"
+            AutoShapeRecognizer.RecognizedKind.ARROW -> "Arrow ✓"
+            AutoShapeRecognizer.RecognizedKind.TRIANGLE -> "Triangle ✓"
             AutoShapeRecognizer.RecognizedKind.SQUARE -> "Square ✓"
             AutoShapeRecognizer.RecognizedKind.RECTANGLE -> "Box ✓"
             AutoShapeRecognizer.RecognizedKind.CIRCLE -> "Circle ✓"
@@ -4929,6 +5054,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 paneTopY = paneTopY,
                 strokeColor = displayColor,
                 strokeWidthPx = strokePx,
+                dashed = com.inkcraft.onyx.pen.data.ShapeTexture.isDashed(penBundle.currentTexture),
             )
             showAutoShapeSnappedBadge(spec.kind)
         }
