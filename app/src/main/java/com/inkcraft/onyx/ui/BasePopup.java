@@ -21,6 +21,12 @@ public class BasePopup extends PopupWindow {
     }
 
     @Override
+    public void showAtLocation(View parent, int gravity, int x, int y) {
+        onPopupWindowChange(true);
+        super.showAtLocation(parent, gravity, x, y);
+    }
+
+    @Override
     public void dismiss() {
         super.dismiss();
         onPopupWindowChange(false);

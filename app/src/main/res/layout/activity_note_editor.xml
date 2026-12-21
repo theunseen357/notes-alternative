@@ -16,22 +16,40 @@
         android:orientation="horizontal">
 
         <!-- Sleek Vertical Side Rail (width set dynamically in physical px from A4RailGeometry; UI Scale & Zen NEVER move the A4 sheet!) -->
-        <LinearLayout
+        <FrameLayout
             android:id="@+id/side_rail"
             android:layout_width="56dp"
-            android:layout_height="match_parent"
-            android:background="@color/white"
-            android:clickable="true"
-            android:focusable="true"
-            android:orientation="horizontal">
+            android:layout_height="match_parent">
 
-            <!-- Crisp 1.5dp border on Left edge (shown when Side Rail is docked on the Right) -->
-            <View
-                android:id="@+id/side_rail_divider_left"
-                android:layout_width="1.5dp"
+            <!-- Dedicated non-overlapping SurfaceView: renders Side Rail in HAND_WRITING_REPAINT_MODE while PEN_DRAWING stays armed! -->
+            <SurfaceView
+                android:id="@+id/side_rail_surface"
+                android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:background="@color/black"
-                android:visibility="gone" />
+                android:clickable="false"
+                android:focusable="false" />
+
+            <com.inkcraft.onyx.ui.SideRailSurfaceHost
+                android:id="@+id/side_rail_host"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@null"
+                android:clickable="true"
+                android:focusable="true">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:background="@color/white"
+                    android:orientation="horizontal">
+
+                    <!-- Crisp 1.5dp border on Left edge (shown when Side Rail is docked on the Right) -->
+                    <View
+                        android:id="@+id/side_rail_divider_left"
+                        android:layout_width="1.5dp"
+                        android:layout_height="match_parent"
+                        android:background="@color/black"
+                        android:visibility="gone" />
 
             <LinearLayout
                 android:id="@+id/side_rail_content"
@@ -174,6 +192,7 @@
 
                 <!-- Middle Scroll-Safe Tool Zone: Pen Slots + Eraser + Lasso + Study Tape + Image + Snip -->
                 <ScrollView
+                    android:id="@+id/side_rail_scroll"
                     android:layout_width="match_parent"
                     android:layout_height="0dp"
                     android:layout_weight="1"
@@ -390,7 +409,9 @@
                 android:layout_height="match_parent"
                 android:background="@color/black"
                 android:visibility="visible" />
-        </LinearLayout>
+                </LinearLayout>
+            </com.inkcraft.onyx.ui.SideRailSurfaceHost>
+        </FrameLayout>
 
         <!-- Unobstructed Exact ISO A4 Onyx SurfaceView Container (1754x2480 on Go 10.3; 100% visible from line 1!) -->
         <FrameLayout

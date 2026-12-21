@@ -405,6 +405,19 @@ public class PenManager {
 
     @WorkerThread
     public void updatePageTapesAndRender(boolean topPane, @Nullable List<StudyTape> tapes) {
+        updatePageTapesPartial(topPane, tapes, null);
+    }
+
+    /**
+     * Updates Study Tape state and performs a localized partial E-Ink refresh ONLY over
+     * [dirtyPageRect] (using HAND_WRITING_REPAINT_MODE while keeping hardware raw drawing armed),
+     * eliminating full-screen flashes when revealing, hiding, adding, or deleting a Study Tape!
+     */
+    @WorkerThread
+    public void updatePageTapesPartial(
+            boolean topPane,
+            @Nullable List<StudyTape> tapes,
+            @Nullable RectF dirtyPageRect) {
         boolean targetTop = splitModeEnabled && topPane;
         List<StudyTape> dst = targetTop ? splitPageTapes : pageTapes;
         synchronized (dst) {
@@ -413,10 +426,28 @@ public class PenManager {
                 dst.addAll(tapes);
             }
         }
-        setRawDrawingRenderEnabled(false);
         getRenderContext().eraseArgs = null;
+        Bitmap bitmap = getRenderContext().bitmap;
+        RectF screenDirty = (dirtyPageRect != null) ? panePageRectToScreen(dirtyPageRect, targetTop) : null;
+        if (dirtyPageRect != null && screenDirty != null && bitmap != null
+                && !shouldUseFullRefresh(screenDirty, bitmap.getWidth(), bitmap.getHeight())) {
+            RectF refreshScreenRect = redrawDirtyRegionToBitmap(targetTop, dirtyPageRect);
+            try {
+                if (refreshScreenRect != null) {
+                    refreshPartial(refreshScreenRect);
+                    return;
+                }
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }
+        boolean wasRaw = isRawDrawingRenderEnabled();
+        setRawDrawingRenderEnabled(false);
         redrawAllShapesToBitmap();
         renderToScreen();
+        if (wasRaw) {
+            setRawDrawingRenderEnabled(true);
+        }
     }
 
     public List<PageImage> getPaneImagesSnapshot(boolean topPane) {
@@ -2166,6 +2197,22 @@ public class PenManager {
             }
             activeRenderMode(InteractiveMode.SCRIBBLE);
             renderToBitmap(intersecting);
+            c.restoreToCount(save);
+        }
+        List<StudyTape> paneTapes = getPageTapesSnapshot(topPane);
+        if (!paneTapes.isEmpty()) {
+            Canvas c = getCanvas();
+            int save = c.save();
+            c.clipRect(screenFill);
+            ViewportState vp = getViewportState(topPane);
+            if (paneRect.top != 0) {
+                c.translate(0f, paneRect.top);
+            }
+            if (vp.isZoomed()) {
+                c.translate(vp.getOffsetX(), vp.getOffsetY());
+                c.scale(vp.getScale(), vp.getScale());
+            }
+            StudyTapeRenderer.drawStudyTapesInRect(c, paneTapes, false, pageDirty);
             c.restoreToCount(save);
         }
         return screenFill;
