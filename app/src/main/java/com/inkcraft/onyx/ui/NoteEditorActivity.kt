@@ -1141,10 +1141,6 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             showExportDialog()
         }
         binding.btnSettings.setOnClickListener { showBooxSettingsDialog() }
-        binding.btnZenFullscreen.setOnClickListener {
-            if (lassoMode) exitLassoMode()
-            setZenFullscreen(true)
-        }
         binding.btnExitZen.setOnClickListener { setZenFullscreen(false) }
 
         // Unified Lasso Action Bar listeners
