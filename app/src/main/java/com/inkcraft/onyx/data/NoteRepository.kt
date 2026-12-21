@@ -14,6 +14,7 @@ import com.inkcraft.onyx.model.NotebookRecord
 import com.inkcraft.onyx.model.NotebookScrollMode
 import com.inkcraft.onyx.model.NotebookStorageItem
 import com.inkcraft.onyx.model.PageImage
+import com.inkcraft.onyx.model.PageOutlineHelper
 import com.inkcraft.onyx.model.PageRecord
 import com.inkcraft.onyx.model.PageTemplate
 import com.inkcraft.onyx.model.StorageStatsFormatter
@@ -1420,6 +1421,8 @@ class NoteRepository private constructor(private val appContext: Context) {
                     put("height_px", p.heightPx)
                     put("shapes_blob", rawBlob)
                     put("updated_at", now)
+                    put("title", p.title)
+                    put("bookmarked", if (p.isBookmarked) 1 else 0)
                 })
                 for (img in listPageImages(p.id)) {
                     val srcImg = File(img.filePath)
@@ -1557,6 +1560,8 @@ class NoteRepository private constructor(private val appContext: Context) {
                         put("height_px", p.heightPx)
                         put("shapes_blob", rawBlob)
                         put("updated_at", now)
+                        put("title", p.title)
+                        put("bookmarked", if (p.isBookmarked) 1 else 0)
                     })
                     for (img in listPageImages(p.id)) {
                         val srcImg = File(img.filePath)
@@ -1702,7 +1707,7 @@ class NoteRepository private constructor(private val appContext: Context) {
         val out = mutableListOf<PageRecord>()
         dbHelper.readableDatabase.rawQuery(
             """
-            SELECT id, notebook_id, page_index, template, width_px, height_px, updated_at, pdf_page_index
+            SELECT id, notebook_id, page_index, template, width_px, height_px, updated_at, pdf_page_index, title, bookmarked
             FROM pages
             WHERE notebook_id = ?
             ORDER BY page_index ASC
@@ -1719,10 +1724,70 @@ class NoteRepository private constructor(private val appContext: Context) {
                     heightPx = c.getInt(5),
                     updatedAt = c.getLong(6),
                     pdfPageIndex = c.getInt(7),
+                    title = c.getString(8) ?: "",
+                    isBookmarked = c.getInt(9) != 0,
                 )
             }
         }
         return out
+    }
+
+    @Synchronized
+    fun updatePageTitle(notebookId: String, pageId: String, rawTitle: String): String {
+        val clean = PageOutlineHelper.sanitizePageTitle(rawTitle)
+        val now = System.currentTimeMillis()
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.update(
+                "pages",
+                ContentValues().apply {
+                    put("title", clean)
+                    put("updated_at", now)
+                },
+                "id = ?",
+                arrayOf(pageId),
+            )
+            db.update(
+                "notebooks",
+                ContentValues().apply { put("updated_at", now) },
+                "id = ?",
+                arrayOf(notebookId),
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        syncNotebookToCustomFolderAsync(notebookId)
+        return clean
+    }
+
+    @Synchronized
+    fun setPageBookmarked(notebookId: String, pageId: String, bookmarked: Boolean) {
+        val now = System.currentTimeMillis()
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.update(
+                "pages",
+                ContentValues().apply {
+                    put("bookmarked", if (bookmarked) 1 else 0)
+                    put("updated_at", now)
+                },
+                "id = ?",
+                arrayOf(pageId),
+            )
+            db.update(
+                "notebooks",
+                ContentValues().apply { put("updated_at", now) },
+                "id = ?",
+                arrayOf(notebookId),
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        syncNotebookToCustomFolderAsync(notebookId)
     }
 
     @Synchronized
@@ -1781,6 +1846,8 @@ class NoteRepository private constructor(private val appContext: Context) {
                 put("height_px", src.heightPx)
                 put("shapes_blob", srcBlob)
                 put("updated_at", now)
+                put("title", src.title)
+                put("bookmarked", if (src.isBookmarked) 1 else 0)
             })
             for (img in srcImages) {
                 val copyId = UUID.randomUUID().toString()
@@ -1808,7 +1875,7 @@ class NoteRepository private constructor(private val appContext: Context) {
             db.endTransaction()
         }
         syncNotebookToCustomFolderAsync(notebookId)
-        return PageRecord(newId, notebookId, nextIndex, src.template, src.widthPx, src.heightPx, now, src.pdfPageIndex)
+        return PageRecord(newId, notebookId, nextIndex, src.template, src.widthPx, src.heightPx, now, src.pdfPageIndex, src.title, src.isBookmarked)
     }
 
     @Synchronized
@@ -2579,6 +2646,8 @@ class NoteRepository private constructor(private val appContext: Context) {
                 heightPx = p.heightPx,
                 updatedAt = p.updatedAt,
                 shapesBlob = loadRawShapesBlob(p.id),
+                title = p.title,
+                isBookmarked = p.isBookmarked,
             )
         }
         val imgBundles = mutableListOf<NotebookArchiveCodec.ImageBundle>()
@@ -2676,6 +2745,8 @@ class NoteRepository private constructor(private val appContext: Context) {
                     put("height_px", p.heightPx)
                     put("shapes_blob", p.shapesBlob)
                     put("updated_at", p.updatedAt)
+                    put("title", p.title)
+                    put("bookmarked", if (p.isBookmarked) 1 else 0)
                 })
             }
             for (img in bundle.images) {

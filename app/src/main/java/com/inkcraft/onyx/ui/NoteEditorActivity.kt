@@ -1090,6 +1090,11 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             if (lassoMode) exitLassoMode()
             launchFullScreenPageOverview()
         }
+        binding.btnPageIndicatorContainer.setOnLongClickListener {
+            if (lassoMode) exitLassoMode()
+            showCurrentPageOutlineQuickSheet()
+            true
+        }
         binding.btnInsertPage.setOnClickListener {
             if (lassoMode) exitLassoMode()
             showInsertPageDialog()
@@ -1865,6 +1870,52 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                     refreshLassoActionBarOnEink()
                 }
             }, { it.printStackTrace() })
+    }
+
+    private fun enterLassoModeWithPreselectedShape(
+        targetShape: com.inkcraft.onyx.pen.shape.Shape,
+        targetTopPane: Boolean,
+    ) {
+        if (studyTapeMode || isFinishing || isDestroyed) {
+            resumeAfterToolSwitch()
+            return
+        }
+        lassoMode = true
+        penManager.isActiveInputOnTopPane = targetTopPane
+        syncFloatingOverlayPositions()
+        syncToolButtons()
+        penManager.createObservable()
+            .map { pm ->
+                pm.isActiveInputOnTopPane = targetTopPane
+                pm.snapshotActiveShapesForLasso()
+            }
+            .subscribe({ shapes ->
+                mainHandler.post {
+                    if (!lassoMode) return@post
+                    val activeImages = if (targetTopPane) splitPageImages else currentPageImages
+                    val targetIdx = shapes.indexOfLast { it === targetShape }
+                        .takeIf { it >= 0 }
+                        ?: shapes.lastIndex
+                    if (targetIdx !in shapes.indices) {
+                        exitLassoMode()
+                        return@post
+                    }
+                    binding.lassoOverlay.loadPageData(
+                        shapes = shapes,
+                        images = activeImages,
+                        currentViewport = penManager.getViewportState(targetTopPane),
+                        preselectImageId = null,
+                        paneTopY = penManager.getPaneTopY(targetTopPane).toFloat(),
+                        preselectShapeIndex = targetIdx,
+                    )
+                    disarmHardwareLassoDashAndPauseRaw()
+                    binding.lassoOverlay.invalidate()
+                    refreshLassoActionBarOnEink()
+                }
+            }, {
+                it.printStackTrace()
+                mainHandler.post { exitLassoMode() }
+            })
     }
 
     private fun armHardwareLassoDash() {
@@ -3360,6 +3411,26 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         }
         sheetBinding.txtSettingsSubtitle.text = pageMeta
 
+        fun syncCurrentPageOutlineCard() {
+            val curPage = pages.getOrNull(currentPageIdx)
+            val title = curPage?.title.orEmpty()
+            val starred = curPage?.isBookmarked == true
+            sheetBinding.txtCurrentPageTitle.text = if (title.isNotBlank()) title else "Untitled page"
+            sheetBinding.btnTogglePageBookmark.text = if (starred) "★ Starred" else "☆ Star"
+            EditorialSheetHelper.styleSegment(sheetBinding.btnTogglePageBookmark, starred)
+        }
+        syncCurrentPageOutlineCard()
+
+        sheetBinding.btnTogglePageBookmark.setOnClickListener {
+            toggleCurrentPageBookmark()
+            syncCurrentPageOutlineCard()
+            EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+        }
+        sheetBinding.btnEditPageTitle.setOnClickListener {
+            dialog.dismiss()
+            showEditCurrentPageTitleDialog()
+        }
+
         fun syncRefreshSegments() {
             val enabled = penBundle.isEnablePenUpRefresh
             val ms = penBundle.penUpRefreshTimeMs
@@ -3901,7 +3972,84 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
     // ---- Full-Screen Boox-Style Page Overview (Thumbnails, Drag-Reorder, Multi-Select Delete) ----
 
-    private fun launchFullScreenPageOverview() {
+    private fun showCurrentPageOutlineQuickSheet() {
+        val page = pages.getOrNull(currentPageIdx) ?: return
+        val actions = listOf(
+            EditorialSheetHelper.SheetAction(
+                title = if (page.isBookmarked) "Remove Bookmark (★)" else "Bookmark This Page (★)",
+                subtitle = if (page.isBookmarked) "Unstar page ${currentPageIdx + 1}" else "Pin page ${currentPageIdx + 1} to the Bookmarks tab",
+            ) {
+                toggleCurrentPageBookmark()
+            },
+            EditorialSheetHelper.SheetAction(
+                title = if (page.hasTitle) "Edit Page Title" else "Set Page Title",
+                subtitle = if (page.hasTitle) "Current: ${page.title}" else "Add a heading for quick jump in Outline",
+            ) {
+                showEditCurrentPageTitleDialog()
+            },
+            EditorialSheetHelper.SheetAction(
+                title = "Open Outline & Bookmarks",
+                subtitle = "Jump between PDF chapters, titled pages, and bookmarks",
+            ) {
+                launchFullScreenPageOverview(PageOverviewActivity.TAB_OUTLINE)
+            },
+        )
+        showCustomDialogPausingRawDrawing(
+            EditorialSheetHelper.buildActionSheetDialog(
+                activity = this,
+                title = "Page ${currentPageIdx + 1} Outline",
+                subtitle = if (page.hasTitle) page.title else "Bookmarks & section titles",
+                actions = actions,
+                closeText = "Close",
+            ),
+        )
+    }
+
+    private fun toggleCurrentPageBookmark() {
+        val nb = notebook ?: return
+        val idx = currentPageIdx
+        val page = pages.getOrNull(idx) ?: return
+        val nextStar = !page.isBookmarked
+        pages[idx] = page.copy(isBookmarked = nextStar)
+        syncPageHeaderUi()
+        ioExecutor.execute {
+            repository.setPageBookmarked(nb.id, page.id, nextStar)
+        }
+        Toast.makeText(
+            this,
+            if (nextStar) "Bookmarked page ${idx + 1} ★" else "Removed bookmark",
+            Toast.LENGTH_SHORT,
+        ).show()
+    }
+
+    private fun showEditCurrentPageTitleDialog() {
+        val nb = notebook ?: return
+        val idx = currentPageIdx
+        val page = pages.getOrNull(idx) ?: return
+        showCustomDialogPausingRawDrawing(
+            EditorialSheetHelper.buildInputSheetDialog(
+                activity = this,
+                title = if (page.hasTitle) "Edit Page ${idx + 1} Title" else "Set Page ${idx + 1} Title",
+                subtitle = "Shown in the Outline tab for fast navigation (leave blank to clear)",
+                initialText = page.title,
+                hint = "e.g., Lecture 7 - Stokes Theorem",
+                confirmText = "Save Title",
+            ) { raw ->
+                val clean = com.inkcraft.onyx.model.PageOutlineHelper.sanitizePageTitle(raw)
+                pages[idx] = page.copy(title = clean)
+                ioExecutor.execute {
+                    repository.updatePageTitle(nb.id, page.id, clean)
+                }
+                Toast.makeText(
+                    this,
+                    if (clean.isNotBlank()) "Page title saved: $clean" else "Page title cleared",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            },
+        )
+    }
+
+    private fun launchFullScreenPageOverview(initialTab: String? = null) {
         val nb = notebook ?: return
         saveCurrentPageAsync {
             launchingExternalActivity = true
@@ -3917,6 +4065,9 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 .putExtra(PageOverviewActivity.EXTRA_CURRENT_PAGE_INDEX, currentPageIdx)
                 .putExtra(PageOverviewActivity.EXTRA_EDITOR_WIDTH_PX, editorW)
                 .putExtra(PageOverviewActivity.EXTRA_EDITOR_HEIGHT_PX, editorH)
+            if (initialTab != null) {
+                intent.putExtra(PageOverviewActivity.EXTRA_INITIAL_TAB, initialTab)
+            }
             pageOverviewLauncher.launch(intent)
         }
     }
@@ -4843,7 +4994,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     private fun syncPageHeaderUi() {
         val total = pages.size.coerceAtLeast(1)
         val current = (currentPageIdx + 1).coerceIn(1, total)
-        binding.txtPageIndicator.text = if (isContinuousNotebook) "$current/$total∞" else "$current/$total"
+        val star = if (pages.getOrNull(currentPageIdx)?.isBookmarked == true) "★" else ""
+        binding.txtPageIndicator.text = if (isContinuousNotebook) "$current/$total∞$star" else "$current/$total$star"
         notebook?.let { nb ->
             binding.txtVerticalNotebookTitle.title = nb.title
             OpenNotebooksManager.openOrUpdate(nb, currentPageIdx, total)
@@ -4936,19 +5088,6 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         binding.topStatusCluster.invalidate()
         runCatching { EpdController.invalidate(binding.sideRail, UpdateMode.DU) }
         runCatching { EpdController.invalidate(binding.topStatusCluster, UpdateMode.DU) }
-    }
-
-    private fun showAutoShapeSnappedBadge(kind: AutoShapeRecognizer.RecognizedKind) {
-        val label = when (kind) {
-            AutoShapeRecognizer.RecognizedKind.LINE -> "Line ✓"
-            AutoShapeRecognizer.RecognizedKind.ARROW -> "Arrow ✓"
-            AutoShapeRecognizer.RecognizedKind.TRIANGLE -> "Triangle ✓"
-            AutoShapeRecognizer.RecognizedKind.SQUARE -> "Square ✓"
-            AutoShapeRecognizer.RecognizedKind.RECTANGLE -> "Box ✓"
-            AutoShapeRecognizer.RecognizedKind.CIRCLE -> "Circle ✓"
-            AutoShapeRecognizer.RecognizedKind.ELLIPSE -> "Oval ✓"
-        }
-        showQuickTopBarBadge(label)
     }
 
     private fun showQuickTopBarBadge(label: String) {
@@ -5056,7 +5195,6 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 strokeWidthPx = strokePx,
                 dashed = com.inkcraft.onyx.pen.data.ShapeTexture.isDashed(penBundle.currentTexture),
             )
-            showAutoShapeSnappedBadge(spec.kind)
         }
         return true
     }
@@ -5074,9 +5212,10 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             val combinedBounds = RectF(ShapeUtils.getBoundingRect(finalPoints) ?: RectF())
             liveShapeRoughBounds?.let { combinedBounds.union(it) }
             liveShapeRoughBounds = null
+            val targetTopPane = liveShapeAdjustTopPane
             penManager.createObservable()
                 .map { pm ->
-                    pm.isActiveInputOnTopPane = liveShapeAdjustTopPane
+                    pm.isActiveInputOnTopPane = targetTopPane
                     pm.commitSnappedShapeAndRefresh(finalShape, combinedBounds, false)
                     pm
                 }
@@ -5086,7 +5225,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                             if (studyTapeMode) {
                                 armStudyTapeDash()
                             } else {
-                                resumeAfterToolSwitch()
+                                enterLassoModeWithPreselectedShape(finalShape, targetTopPane)
                             }
                         }
                     }
@@ -5108,6 +5247,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             if (recognized != null) {
                 val roughBounds = ShapeUtils.getBoundingRect(pagePoints)
                 val snappedShape = ShapeUtils.createShape(penBundle, currentShapeType, recognized.second)
+                val targetTopPane = penManager.isActiveInputOnTopPane
                 penManager.createObservable()
                     .map { pm ->
                         pm.commitSnappedShapeAndRefresh(snappedShape, roughBounds, false)
@@ -5115,8 +5255,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                     }
                     .subscribe({
                         mainHandler.post {
-                            showAutoShapeSnappedBadge(recognized.first)
-                            resumeAfterToolSwitch()
+                            enterLassoModeWithPreselectedShape(snappedShape, targetTopPane)
                         }
                     }, {
                         it.printStackTrace()

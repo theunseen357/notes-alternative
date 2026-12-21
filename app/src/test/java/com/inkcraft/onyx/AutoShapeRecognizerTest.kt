@@ -235,6 +235,64 @@ class AutoShapeRecognizerTest {
         assertTrue(built.size() >= 24)
     }
 
+    @Test
+    fun recognizesContinuousChevronArrowDrawnWithoutLiftingPen() {
+        // Matches the user's continuous single-stroke chevron arrow:
+        // tail -> inner shaft end -> right wing tip -> outer apex -> left wing tip
+        val pts = mutableListOf<Pt>()
+        fun seg(ax: Float, ay: Float, bx: Float, by: Float, steps: Int, includeFirst: Boolean) {
+            val start = if (includeFirst) 0 else 1
+            for (i in start..steps) {
+                val t = i / steps.toFloat()
+                pts += Pt(ax + (bx - ax) * t, ay + (by - ay) * t)
+            }
+        }
+        seg(100f, 340f, 200f, 130f, 20, true)   // shaft up-right
+        seg(200f, 130f, 232f, 178f, 8, false)   // dip down-right to right wing
+        seg(232f, 178f, 224f, 60f, 12, false)   // shoot up to outer apex
+        seg(224f, 60f, 138f, 124f, 10, false)   // sweep down-left to left wing
+
+        val res = AutoShapeRecognizer.recognize(pts)
+        assertNotNull(res)
+        assertEquals(RecognizedKind.ARROW, res!!.kind)
+        assertNotNull(res.arrowTip)
+        // Outer apex should be recognized as the tip near (224, 60)
+        assertTrue(res.arrowTip!!.y < 85f)
+        assertTrue(res.arrowTip!!.x > 205f)
+    }
+
+    @Test
+    fun recognizesCompactContinuousChevronArrow() {
+        // Compact version of the continuous single-stroke chevron arrow
+        val pts = mutableListOf<Pt>()
+        fun seg(ax: Float, ay: Float, bx: Float, by: Float, steps: Int, includeFirst: Boolean) {
+            val start = if (includeFirst) 0 else 1
+            for (i in start..steps) {
+                val t = i / steps.toFloat()
+                pts += Pt(ax + (bx - ax) * t, ay + (by - ay) * t)
+            }
+        }
+        seg(300f, 360f, 372f, 215f, 16, true)
+        seg(372f, 215f, 384f, 252f, 6, false)
+        seg(384f, 252f, 376f, 175f, 8, false)
+        seg(376f, 175f, 322f, 212f, 8, false)
+
+        val res = AutoShapeRecognizer.recognize(pts)
+        assertNotNull(res)
+        assertEquals(RecognizedKind.ARROW, res!!.kind)
+        assertNotNull(res.arrowTip)
+        assertTrue(res.arrowTip!!.y < 190f)
+    }
+
+    @Test
+    fun rejectsRightAngleLCornerAsArrow() {
+        val pts = mutableListOf<Pt>()
+        for (i in 0..20) pts += Pt(100f + i * 12f, 200f)
+        for (i in 1..10) pts += Pt(340f, 200f + i * 8f)
+        val res = AutoShapeRecognizer.recognize(pts)
+        assertTrue(res == null || res.kind != RecognizedKind.ARROW)
+    }
+
     private fun sampleTriangleStroke(v0: Pt, v1: Pt, v2: Pt): List<Pt> {
         val out = mutableListOf<Pt>()
         fun edge(a: Pt, b: Pt) {

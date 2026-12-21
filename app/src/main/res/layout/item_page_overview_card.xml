@@ -52,7 +52,7 @@
             android:visibility="gone" />
     </FrameLayout>
 
-    <!-- Page Number + 3-Dot Overflow Footer (matches Boox Notes grid footer!) -->
+    <!-- Page Number + Quick Bookmark Star + 3-Dot Overflow Footer -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="30dp"
@@ -71,6 +71,16 @@
             android:textSize="13sp"
             android:textStyle="bold" />
 
+        <TextView
+            android:id="@+id/overview_bookmark_btn"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:contentDescription="Bookmark Page"
+            android:gravity="center"
+            android:text="☆"
+            android:textColor="@color/eink_muted"
+            android:textSize="16sp" />
+
         <ImageButton
             android:id="@+id/overview_page_menu"
             android:layout_width="28dp"
@@ -81,5 +91,18 @@
             android:src="@drawable/ic_more_vert"
             app:tint="@color/black" />
     </LinearLayout>
+
+    <TextView
+        android:id="@+id/overview_page_title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:paddingStart="2dp"
+        android:paddingEnd="2dp"
+        android:text=""
+        android:textColor="@color/eink_muted"
+        android:textSize="11sp"
+        android:visibility="gone" />
 
 </LinearLayout>

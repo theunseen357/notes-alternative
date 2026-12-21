@@ -4,10 +4,13 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
+import android.text.TextUtils
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -15,12 +18,14 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.ItemTouchHelper
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.inkcraft.onyx.R
 import com.inkcraft.onyx.data.AppUiPrefs
@@ -29,10 +34,12 @@ import com.inkcraft.onyx.data.NotebookThumbnailCache
 import com.inkcraft.onyx.databinding.ActivityPageOverviewBinding
 import com.inkcraft.onyx.databinding.ItemPageOverviewCardBinding
 import com.inkcraft.onyx.model.NotebookRecord
+import com.inkcraft.onyx.model.PageOutlineHelper
 import com.inkcraft.onyx.model.PageRecord
 import com.inkcraft.onyx.model.PageTemplate
 import com.onyx.android.sdk.api.device.epd.EpdController
 import com.onyx.android.sdk.api.device.epd.UpdateMode
+import java.io.File
 import java.util.Collections
 import java.util.concurrent.Executors
 
@@ -64,7 +71,23 @@ class PageOverviewActivity : AppCompatActivity() {
     private var multiSelectMode: Boolean = false
     private val selectedPageIds = LinkedHashSet<String>()
 
+    private enum class OverviewTab {
+        THUMBNAILS,
+        OUTLINE,
+        BOOKMARKS,
+    }
+
+    private sealed class OutlineRow {
+        data class Heading(val entry: PageOutlineHelper.OutlineEntry) : OutlineRow()
+        data class Bookmark(val page: PageRecord) : OutlineRow()
+    }
+
+    private var activeTab: OverviewTab = OverviewTab.THUMBNAILS
+    private var pdfOutlineRaw: List<PageOutlineHelper.PdfOutlineRawItem> = emptyList()
+    private var outlineRows: List<OutlineRow> = emptyList()
+
     private val adapter = PageOverviewAdapter()
+    private val outlineListAdapter = OutlineListAdapter()
     private var dragDirty = false
 
     override fun attachBaseContext(newBase: Context) {
@@ -108,9 +131,24 @@ class PageOverviewActivity : AppCompatActivity() {
         binding.overviewGrid.adapter = adapter
         attachDragAndDropHelper()
 
+        binding.overviewOutlineList.layoutManager = LinearLayoutManager(this)
+        binding.overviewOutlineList.adapter = outlineListAdapter
+
+        binding.tabOverviewThumbnails.setOnClickListener { switchTab(OverviewTab.THUMBNAILS) }
+        binding.tabOverviewOutline.setOnClickListener { switchTab(OverviewTab.OUTLINE) }
+        binding.tabOverviewBookmarks.setOnClickListener { switchTab(OverviewTab.BOOKMARKS) }
+        binding.btnNameCurrentPage.setOnClickListener {
+            showEditPageTitleDialog(currentPageIndex())
+        }
+
         binding.btnOverviewBack.setOnClickListener { finishWithCurrentResult() }
         binding.btnOverviewAdd.setOnClickListener { addNewPageAtEnd() }
-        binding.btnOverviewMultiselect.setOnClickListener { toggleMultiSelectMode(!multiSelectMode) }
+        binding.btnOverviewMultiselect.setOnClickListener {
+            if (activeTab != OverviewTab.THUMBNAILS) {
+                switchTab(OverviewTab.THUMBNAILS)
+            }
+            toggleMultiSelectMode(!multiSelectMode)
+        }
         binding.txtGotoPage.setOnClickListener { showGoToPageDialog() }
 
         binding.btnGrid2.setOnClickListener { setGridSpan(2) }
@@ -132,11 +170,34 @@ class PageOverviewActivity : AppCompatActivity() {
         binding.btnBatchDelete.setOnClickListener { batchDeleteSelected() }
         binding.btnMultiselectDone.setOnClickListener { toggleMultiSelectMode(false) }
 
+        activeTab = when (intent.getStringExtra(EXTRA_INITIAL_TAB)) {
+            TAB_OUTLINE -> OverviewTab.OUTLINE
+            TAB_BOOKMARKS -> OverviewTab.BOOKMARKS
+            else -> OverviewTab.THUMBNAILS
+        }
+
         syncGridButtonsUi()
         syncHeaderCounter()
+        syncTabsAndContent(invalidateEink = false)
+
         val scrollIdx = currentPageIndex()
         if (scrollIdx in pages.indices) {
             binding.overviewGrid.scrollToPosition(scrollIdx)
+        }
+
+        if (nb.isPdfNotebook && !nb.pdfPath.isNullOrBlank()) {
+            val pdfFile = File(nb.pdfPath)
+            ioExecutor.execute {
+                val parsed = PageOutlineHelper.parsePdfOutline(pdfFile)
+                if (parsed.isNotEmpty()) {
+                    mainHandler.post {
+                        if (!isFinishing && !isDestroyed) {
+                            pdfOutlineRaw = parsed
+                            syncTabsAndContent(invalidateEink = true)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -211,6 +272,141 @@ class PageOverviewActivity : AppCompatActivity() {
         val total = pages.size.coerceAtLeast(1)
         val cur = (currentPageIndex() + 1).coerceIn(1, total)
         binding.txtGotoPage.text = "Go to note page ($cur/$total)"
+        syncTabCountLabels()
+    }
+
+    private fun syncTabCountLabels() {
+        val outlineCount = PageOutlineHelper.buildOutlineEntries(pages, pdfOutlineRaw).size
+        val bookmarkCount = PageOutlineHelper.buildBookmarkedPages(pages).size
+        binding.tabOverviewThumbnails.text = "Thumbnails (${pages.size})"
+        binding.tabOverviewOutline.text = if (outlineCount > 0) "Outline ($outlineCount)" else "Outline"
+        binding.tabOverviewBookmarks.text = if (bookmarkCount > 0) "★ Bookmarks ($bookmarkCount)" else "★ Bookmarks"
+    }
+
+    private fun switchTab(next: OverviewTab) {
+        if (activeTab == next) return
+        if (next != OverviewTab.THUMBNAILS && multiSelectMode) {
+            toggleMultiSelectMode(false)
+        }
+        activeTab = next
+        syncTabsAndContent(invalidateEink = true)
+    }
+
+    private fun syncTabsAndContent(invalidateEink: Boolean) {
+        val outlineEntries = PageOutlineHelper.buildOutlineEntries(pages, pdfOutlineRaw)
+        val bookmarkedPages = PageOutlineHelper.buildBookmarkedPages(pages)
+
+        binding.tabOverviewThumbnails.text = "Thumbnails (${pages.size})"
+        binding.tabOverviewOutline.text = if (outlineEntries.isNotEmpty()) {
+            "Outline (${outlineEntries.size})"
+        } else {
+            "Outline"
+        }
+        binding.tabOverviewBookmarks.text = if (bookmarkedPages.isNotEmpty()) {
+            "★ Bookmarks (${bookmarkedPages.size})"
+        } else {
+            "★ Bookmarks"
+        }
+
+        EditorialSheetHelper.styleSegment(binding.tabOverviewThumbnails, activeTab == OverviewTab.THUMBNAILS)
+        EditorialSheetHelper.styleSegment(binding.tabOverviewOutline, activeTab == OverviewTab.OUTLINE)
+        EditorialSheetHelper.styleSegment(binding.tabOverviewBookmarks, activeTab == OverviewTab.BOOKMARKS)
+
+        when (activeTab) {
+            OverviewTab.THUMBNAILS -> {
+                binding.outlineSubBar.visibility = View.GONE
+                binding.normalSubBar.visibility = if (multiSelectMode) View.GONE else View.VISIBLE
+                binding.multiselectSubBar.visibility = if (multiSelectMode) View.VISIBLE else View.GONE
+                binding.overviewGrid.visibility = View.VISIBLE
+                binding.overviewOutlineList.visibility = View.GONE
+                binding.overviewEmptyState.visibility = View.GONE
+            }
+            OverviewTab.OUTLINE -> {
+                binding.normalSubBar.visibility = View.GONE
+                binding.multiselectSubBar.visibility = View.GONE
+                binding.outlineSubBar.visibility = View.VISIBLE
+                binding.btnNameCurrentPage.visibility = View.VISIBLE
+                binding.overviewGrid.visibility = View.GONE
+                outlineRows = outlineEntries.map { OutlineRow.Heading(it) }
+                outlineListAdapter.notifyDataSetChanged()
+                if (outlineRows.isEmpty()) {
+                    binding.txtOutlineSummary.text = "Add titles to pages or open a PDF with chapters"
+                    binding.overviewOutlineList.visibility = View.GONE
+                    binding.overviewEmptyState.visibility = View.VISIBLE
+                    binding.txtOverviewEmptyTitle.text = "No Outline Entries Yet"
+                    binding.txtOverviewEmptySub.text =
+                        "Tap '+ Name Page' above or open the ⋮ menu on any page thumbnail to add section headings."
+                } else {
+                    val pdfCount = outlineEntries.count { it.source == PageOutlineHelper.OutlineSource.PDF_OUTLINE }
+                    val userCount = outlineEntries.size - pdfCount
+                    binding.txtOutlineSummary.text = when {
+                        pdfCount > 0 && userCount > 0 -> "$userCount page titles  •  $pdfCount PDF chapters"
+                        pdfCount > 0 -> "$pdfCount PDF chapters  •  Tap any chapter to jump"
+                        else -> "$userCount titled ${if (userCount == 1) "page" else "pages"}  •  Long-press to rename"
+                    }
+                    binding.overviewOutlineList.visibility = View.VISIBLE
+                    binding.overviewEmptyState.visibility = View.GONE
+                }
+            }
+            OverviewTab.BOOKMARKS -> {
+                binding.normalSubBar.visibility = View.GONE
+                binding.multiselectSubBar.visibility = View.GONE
+                binding.outlineSubBar.visibility = View.VISIBLE
+                binding.btnNameCurrentPage.visibility = View.GONE
+                binding.overviewGrid.visibility = View.GONE
+                outlineRows = bookmarkedPages.map { OutlineRow.Bookmark(it) }
+                outlineListAdapter.notifyDataSetChanged()
+                if (outlineRows.isEmpty()) {
+                    binding.txtOutlineSummary.text = "Star important pages for quick revision"
+                    binding.overviewOutlineList.visibility = View.GONE
+                    binding.overviewEmptyState.visibility = View.VISIBLE
+                    binding.txtOverviewEmptyTitle.text = "No Bookmarked Pages"
+                    binding.txtOverviewEmptySub.text =
+                        "Tap ☆ on any page thumbnail or long-press the page counter in the editor to bookmark key pages."
+                } else {
+                    binding.txtOutlineSummary.text =
+                        "${bookmarkedPages.size} starred ${if (bookmarkedPages.size == 1) "page" else "pages"}  •  Tap to jump"
+                    binding.overviewOutlineList.visibility = View.VISIBLE
+                    binding.overviewEmptyState.visibility = View.GONE
+                }
+            }
+        }
+        if (invalidateEink) {
+            refreshScreenOnEink()
+        }
+    }
+
+    private fun togglePageBookmark(position: Int) {
+        val nb = notebook ?: return
+        val page = pages.getOrNull(position) ?: return
+        val nextStar = !page.isBookmarked
+        pages[position] = page.copy(isBookmarked = nextStar)
+        adapter.notifyItemChanged(position)
+        syncTabsAndContent(invalidateEink = true)
+        ioExecutor.execute {
+            repository.setPageBookmarked(nb.id, page.id, nextStar)
+        }
+    }
+
+    private fun showEditPageTitleDialog(position: Int) {
+        val nb = notebook ?: return
+        val page = pages.getOrNull(position) ?: return
+        EditorialSheetHelper.buildInputSheetDialog(
+            activity = this,
+            title = if (page.hasTitle) "Edit Page ${position + 1} Title" else "Set Page ${position + 1} Title",
+            subtitle = "Appears in the Outline tab for instant jumping (leave empty to clear)",
+            initialText = page.title,
+            hint = "e.g., Lecture 7 - Stokes Theorem",
+            confirmText = "Save Title",
+        ) { raw ->
+            val cleaned = PageOutlineHelper.sanitizePageTitle(raw)
+            pages[position] = page.copy(title = cleaned)
+            adapter.notifyItemChanged(position)
+            syncTabsAndContent(invalidateEink = true)
+            ioExecutor.execute {
+                repository.updatePageTitle(nb.id, page.id, cleaned)
+            }
+        }.show()
     }
 
     private fun toggleMultiSelectMode(enable: Boolean) {
@@ -345,6 +541,14 @@ class PageOverviewActivity : AppCompatActivity() {
         val page = pages.getOrNull(position) ?: return
         val actions = mutableListOf(
             EditorialSheetHelper.SheetAction(title = "Open Page ${position + 1}") { finishWithSelectedPage(position) },
+            EditorialSheetHelper.SheetAction(
+                title = if (page.isBookmarked) "Remove Bookmark (★)" else "Bookmark Page (★)",
+                subtitle = if (page.isBookmarked) "Unstar this page from Bookmarks" else "Pin to the Bookmarks tab for quick jump",
+            ) { togglePageBookmark(position) },
+            EditorialSheetHelper.SheetAction(
+                title = if (page.hasTitle) "Edit Page Title" else "Set Page Title",
+                subtitle = if (page.hasTitle) "Current: ${page.title}" else "Add a section heading to the Outline tab",
+            ) { showEditPageTitleDialog(position) },
             EditorialSheetHelper.SheetAction(title = "Insert Page Before", subtitle = "Creates a fresh page before page ${position + 1}") { insertPageAtIndex(position) },
             EditorialSheetHelper.SheetAction(title = "Insert Page After", subtitle = "Creates a fresh page after page ${position + 1}") { insertPageAtIndex(position + 1) },
             EditorialSheetHelper.SheetAction(title = "Duplicate Page", subtitle = "Clones ink and images into a copy right after") { duplicateSinglePage(page, position) },
@@ -569,6 +773,28 @@ class PageOverviewActivity : AppCompatActivity() {
                 "${position + 1}"
             }
 
+            b.overviewBookmarkBtn.visibility = if (multiSelectMode) View.INVISIBLE else View.VISIBLE
+            b.overviewBookmarkBtn.text = if (page.isBookmarked) "★" else "☆"
+            b.overviewBookmarkBtn.setTextColor(
+                ContextCompat.getColor(
+                    this@PageOverviewActivity,
+                    if (page.isBookmarked) R.color.black else R.color.eink_muted,
+                ),
+            )
+            b.overviewBookmarkBtn.setOnClickListener {
+                val idx = holder.adapterPosition
+                if (idx != RecyclerView.NO_POSITION) {
+                    togglePageBookmark(idx)
+                }
+            }
+
+            if (page.hasTitle) {
+                b.overviewPageTitle.text = page.title
+                b.overviewPageTitle.visibility = View.VISIBLE
+            } else {
+                b.overviewPageTitle.visibility = View.GONE
+            }
+
             val cacheKey = NotebookThumbnailCache.buildPageKey(page, editorWidthPx, editorHeightPx)
             b.overviewThumbImage.tag = cacheKey
             val cached = NotebookThumbnailCache.getCached(cacheKey)
@@ -637,11 +863,178 @@ class PageOverviewActivity : AppCompatActivity() {
         inner class VH(val binding: ItemPageOverviewCardBinding) : RecyclerView.ViewHolder(binding.root)
     }
 
+    private inner class OutlineListAdapter : RecyclerView.Adapter<OutlineListAdapter.VH>() {
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+            val dp = resources.displayMetrics.density
+            val black = ContextCompat.getColor(this@PageOverviewActivity, R.color.black)
+            val muted = ContextCompat.getColor(this@PageOverviewActivity, R.color.eink_muted)
+
+            val row = LinearLayout(parent.context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.bg_editorial_tile)
+                setPadding((14 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt())
+                layoutParams = RecyclerView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    bottomMargin = (8 * dp).toInt()
+                }
+            }
+
+            val badgeView = TextView(parent.context).apply {
+                textSize = 10.5f
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding((8 * dp).toInt(), (4 * dp).toInt(), (8 * dp).toInt(), (4 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { marginEnd = (10 * dp).toInt() }
+            }
+
+            val textCol = LinearLayout(parent.context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = (10 * dp).toInt()
+                }
+            }
+            val titleView = TextView(parent.context).apply {
+                textSize = 14.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(black)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val subtitleView = TextView(parent.context).apply {
+                textSize = 11.5f
+                setTextColor(muted)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = (2 * dp).toInt() }
+            }
+            textCol.addView(titleView)
+            textCol.addView(subtitleView)
+
+            val pagePill = TextView(parent.context).apply {
+                textSize = 12f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(black)
+                setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+                gravity = Gravity.CENTER
+                setPadding((10 * dp).toInt(), (5 * dp).toInt(), (10 * dp).toInt(), (5 * dp).toInt())
+            }
+
+            row.addView(badgeView)
+            row.addView(textCol)
+            row.addView(pagePill)
+            return VH(row, badgeView, titleView, subtitleView, pagePill)
+        }
+
+        override fun getItemCount(): Int = outlineRows.size
+
+        override fun onBindViewHolder(holder: VH, position: Int) {
+            val dp = resources.displayMetrics.density
+            val black = ContextCompat.getColor(this@PageOverviewActivity, R.color.black)
+            val white = ContextCompat.getColor(this@PageOverviewActivity, R.color.white)
+            val rowLp = holder.root.layoutParams as RecyclerView.LayoutParams
+
+            when (val item = outlineRows[position]) {
+                is OutlineRow.Heading -> {
+                    val e = item.entry
+                    val indentPx = (e.level * 18 * dp).toInt()
+                    rowLp.marginStart = indentPx
+                    holder.root.layoutParams = rowLp
+
+                    val isPdf = e.source == PageOutlineHelper.OutlineSource.PDF_OUTLINE
+                    holder.badge.text = when {
+                        isPdf -> "PDF"
+                        e.isBookmarked -> "★ Note"
+                        else -> "Title"
+                    }
+                    holder.badge.setBackgroundResource(
+                        if (isPdf) R.drawable.bg_island_active else R.drawable.bg_editorial_pill_btn,
+                    )
+                    holder.badge.setTextColor(if (isPdf) white else black)
+                    holder.badge.setOnClickListener(null)
+                    holder.badge.isClickable = false
+
+                    holder.title.text = e.title
+                    val isCur = e.pageIndex == currentPageIndex()
+                    holder.subtitle.text = if (isCur) "Current page  •  Page ${e.pageIndex + 1}" else "Page ${e.pageIndex + 1}"
+                    holder.pagePill.text = "p. ${e.pageIndex + 1}"
+
+                    holder.root.setOnClickListener {
+                        finishWithSelectedPage(e.pageIndex)
+                    }
+                    holder.root.setOnLongClickListener {
+                        if (!isPdf && e.pageIndex in pages.indices) {
+                            showEditPageTitleDialog(e.pageIndex)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                }
+                is OutlineRow.Bookmark -> {
+                    val p = item.page
+                    rowLp.marginStart = 0
+                    holder.root.layoutParams = rowLp
+
+                    holder.badge.text = "★"
+                    holder.badge.setBackgroundResource(R.drawable.bg_island_active)
+                    holder.badge.setTextColor(white)
+                    holder.badge.isClickable = true
+                    holder.badge.setOnClickListener {
+                        val idx = pages.indexOfFirst { it.id == p.id }
+                        if (idx >= 0) togglePageBookmark(idx)
+                    }
+
+                    holder.title.text = if (p.hasTitle) p.title else "Page ${p.pageIndex + 1}"
+                    val meta = if (p.isPdfPage) "PDF p.${p.pdfPageIndex + 1}" else p.template.label
+                    val isCur = p.id == currentPageId
+                    holder.subtitle.text = if (isCur) "Current page  •  $meta" else meta
+                    holder.pagePill.text = "p. ${p.pageIndex + 1}"
+
+                    holder.root.setOnClickListener {
+                        val idx = pages.indexOfFirst { it.id == p.id }.takeIf { it >= 0 } ?: p.pageIndex
+                        finishWithSelectedPage(idx)
+                    }
+                    holder.root.setOnLongClickListener {
+                        val idx = pages.indexOfFirst { it.id == p.id }
+                        if (idx >= 0) {
+                            showEditPageTitleDialog(idx)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                }
+            }
+        }
+
+        inner class VH(
+            val root: LinearLayout,
+            val badge: TextView,
+            val title: TextView,
+            val subtitle: TextView,
+            val pagePill: TextView,
+        ) : RecyclerView.ViewHolder(root)
+    }
+
     companion object {
         const val EXTRA_NOTEBOOK_ID = "extra_notebook_id"
         const val EXTRA_CURRENT_PAGE_INDEX = "extra_current_page_index"
         const val EXTRA_EDITOR_WIDTH_PX = "extra_editor_width_px"
         const val EXTRA_EDITOR_HEIGHT_PX = "extra_editor_height_px"
+        const val EXTRA_INITIAL_TAB = "extra_initial_tab"
+        const val TAB_THUMBNAILS = "thumbnails"
+        const val TAB_OUTLINE = "outline"
+        const val TAB_BOOKMARKS = "bookmarks"
         const val RESULT_SELECTED_PAGE_INDEX = "result_selected_page_index"
         const val RESULT_PAGES_MODIFIED = "result_pages_modified"
 

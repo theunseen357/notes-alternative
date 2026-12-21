@@ -102,6 +102,94 @@
         android:layout_height="1dp"
         android:background="@color/black" />
 
+    <!-- 3-Tab Switcher: Thumbnails | Outline | Bookmarks -->
+    <LinearLayout
+        android:id="@+id/overview_tabs_bar"
+        android:layout_width="match_parent"
+        android:layout_height="46dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="18dp">
+
+        <TextView
+            android:id="@+id/tab_overview_thumbnails"
+            android:layout_width="0dp"
+            android:layout_height="34dp"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_seg_selected"
+            android:gravity="center"
+            android:text="Thumbnails"
+            android:textColor="@color/white"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tab_overview_outline"
+            android:layout_width="0dp"
+            android:layout_height="34dp"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_seg_normal"
+            android:gravity="center"
+            android:text="Outline"
+            android:textColor="@color/black"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tab_overview_bookmarks"
+            android:layout_width="0dp"
+            android:layout_height="34dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_seg_normal"
+            android:gravity="center"
+            android:text="★ Bookmarks"
+            android:textColor="@color/black"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="#FFD8D8D8" />
+
+    <!-- Sub-Header Bar for Outline / Bookmarks Tabs -->
+    <LinearLayout
+        android:id="@+id/outline_sub_bar"
+        android:layout_width="match_parent"
+        android:layout_height="46dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="20dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/txt_outline_summary"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="10dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="Tap any entry to jump directly to that page"
+            android:textColor="@color/eink_muted"
+            android:textSize="12.5sp" />
+
+        <TextView
+            android:id="@+id/btn_name_current_page"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:background="@drawable/bg_editorial_pill_btn"
+            android:gravity="center"
+            android:paddingHorizontal="12dp"
+            android:text="+ Name Page"
+            android:textColor="@color/black"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
     <!-- Sub-Header Bar: Normal Mode ("Go to page (X/Y)" + 2/3/4 Grid Density Icons) -->
     <LinearLayout
         android:id="@+id/normal_sub_bar"
@@ -262,15 +350,60 @@
         android:layout_height="1dp"
         android:background="#FFD8D8D8" />
 
-    <!-- Full-Screen Drag-and-Drop Page Thumbnail Grid -->
-    <androidx.recyclerview.widget.RecyclerView
-        android:id="@+id/overview_grid"
+    <!-- Full-Screen Content Area: Thumbnails Grid | Outline & Bookmarks List | Empty State -->
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1"
-        android:clipToPadding="false"
-        android:paddingHorizontal="14dp"
-        android:paddingTop="14dp"
-        android:paddingBottom="28dp" />
+        android:layout_weight="1">
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/overview_grid"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:paddingHorizontal="14dp"
+            android:paddingTop="14dp"
+            android:paddingBottom="28dp" />
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/overview_outline_list"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:paddingHorizontal="18dp"
+            android:paddingTop="12dp"
+            android:paddingBottom="28dp"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/overview_empty_state"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:paddingHorizontal="36dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/txt_overview_empty_title"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:text="No Outline Entries Yet"
+                android:textColor="@color/black"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/txt_overview_empty_sub"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="center"
+                android:text="Tap '+ Name Page' above or open the ⋮ menu on any page thumbnail to add section headings."
+                android:textColor="@color/eink_muted"
+                android:textSize="13sp" />
+        </LinearLayout>
+    </FrameLayout>
 
 </LinearLayout>

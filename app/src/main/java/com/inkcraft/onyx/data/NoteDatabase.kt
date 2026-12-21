@@ -55,7 +55,9 @@ class NoteDatabase(context: Context) : SQLiteOpenHelper(
                 width_px INTEGER NOT NULL,
                 height_px INTEGER NOT NULL,
                 shapes_blob BLOB,
-                updated_at INTEGER NOT NULL
+                updated_at INTEGER NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                bookmarked INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -83,6 +85,10 @@ class NoteDatabase(context: Context) : SQLiteOpenHelper(
                 db.execSQL("ALTER TABLE folders ADD COLUMN parent_id TEXT REFERENCES folders(id) ON DELETE SET NULL")
             }
             runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders(parent_id)") }
+        }
+        if (oldVersion < 6) {
+            runCatching { db.execSQL("ALTER TABLE pages ADD COLUMN title TEXT NOT NULL DEFAULT ''") }
+            runCatching { db.execSQL("ALTER TABLE pages ADD COLUMN bookmarked INTEGER NOT NULL DEFAULT 0") }
         }
     }
 
@@ -124,6 +130,6 @@ class NoteDatabase(context: Context) : SQLiteOpenHelper(
 
     companion object {
         const val DB_NAME = "inkcraft_onyx.db"
-        private const val DB_VERSION = 5
+        private const val DB_VERSION = 6
     }
 }

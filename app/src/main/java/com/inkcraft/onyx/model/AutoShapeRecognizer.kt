@@ -568,78 +568,133 @@ object AutoShapeRecognizer {
         val start = trimmed.first()
         val end = trimmed.last()
 
-        var tipIdx = -1
-        var shaftLen = 0f
-        for (i in 1 until trimmed.size) {
-            val d = hypot(trimmed[i].x - start.x, trimmed[i].y - start.y)
-            if (d > shaftLen) {
-                shaftLen = d
-                tipIdx = i
+        // Find the straight shaft prefix 0..shaftEndIdx before the pen bends to draw the arrowhead.
+        // Stop immediately once the stroke turns sharply away from the established shaft direction
+        // so right-angle L-corners never overshoot past the corner vertex.
+        var shaftEndIdx = -1
+        var prefixLen = 0f
+        for (k in 1..trimmed.lastIndex - 2) {
+            prefixLen += hypot(trimmed[k].x - trimmed[k - 1].x, trimmed[k].y - trimmed[k - 1].y)
+            if (k < 4) continue
+            val chordK = hypot(trimmed[k].x - start.x, trimmed[k].y - start.y)
+            if (chordK < 50f) continue
+            // If we already have a straight shaft established, stop as soon as local step bends > 50°
+            if (shaftEndIdx >= 4) {
+                val baseEnd = trimmed[shaftEndIdx]
+                val baseLen = hypot(baseEnd.x - start.x, baseEnd.y - start.y).coerceAtLeast(1f)
+                val bux = (baseEnd.x - start.x) / baseLen
+                val buy = (baseEnd.y - start.y) / baseLen
+                var lookBack = k - 1
+                while (lookBack > 0 && hypot(trimmed[k].x - trimmed[lookBack].x, trimmed[k].y - trimmed[lookBack].y) < 4f) {
+                    lookBack--
+                }
+                val stepDx = trimmed[k].x - trimmed[lookBack].x
+                val stepDy = trimmed[k].y - trimmed[lookBack].y
+                val stepLen = hypot(stepDx, stepDy)
+                if (stepLen >= 4f) {
+                    val cosTurn = (stepDx * bux + stepDy * buy) / stepLen
+                    if (cosTurn < 0.65f) break
+                }
+            }
+            if (prefixLen > chordK * 1.18f) continue
+            var maxDev = 0f
+            for (j in 1 until k) {
+                val d = pointToSegmentDistance(trimmed[j].x, trimmed[j].y, start.x, start.y, trimmed[k].x, trimmed[k].y)
+                if (d > maxDev) maxDev = d
+            }
+            if (maxDev <= max(14f, chordK * 0.075f)) {
+                shaftEndIdx = k
             }
         }
-        if (shaftLen < 65f) return null
-        if (tipIdx < max(4, (trimmed.size * 0.40f).toInt())) return null
-        if (tipIdx > trimmed.lastIndex - 2) return null
-        if (hypot(end.x - start.x, end.y - start.y) < shaftLen * 0.35f) return null
+        if (shaftEndIdx < max(4, (trimmed.size * 0.25f).toInt())) return null
+        if (shaftEndIdx > trimmed.lastIndex - 2) return null
 
-        val tip = trimmed[tipIdx]
+        val shaftEnd = trimmed[shaftEndIdx]
+        val shaftChord = hypot(shaftEnd.x - start.x, shaftEnd.y - start.y)
+        if (shaftChord < 50f) return null
 
-        // Verify straight shaft from start -> tip
-        var shaftPathLen = 0f
-        var maxShaftDev = 0f
-        for (i in 0..tipIdx) {
-            if (i > 0) {
-                shaftPathLen += hypot(trimmed[i].x - trimmed[i - 1].x, trimmed[i].y - trimmed[i - 1].y)
+        val sux = (shaftEnd.x - start.x) / shaftChord
+        val suy = (shaftEnd.y - start.y) / shaftChord
+
+        // Identify the true arrow apex (point in shaftEnd..end extending forward along the shaft corridor)
+        var trueTip = shaftEnd
+        var maxForwardProj = shaftChord + 8f
+        val maxTipCorridorLat = max(28f, shaftChord * 0.28f)
+        for (i in shaftEndIdx + 1..trimmed.lastIndex) {
+            val p = trimmed[i]
+            val dx = p.x - start.x
+            val dy = p.y - start.y
+            val proj = dx * sux + dy * suy
+            val lat = abs(dx * (-suy) + dy * sux)
+            if (proj > maxForwardProj && lat <= maxTipCorridorLat) {
+                maxForwardProj = proj
+                trueTip = p
             }
-            val dev = pointToSegmentDistance(trimmed[i].x, trimmed[i].y, start.x, start.y, tip.x, tip.y)
-            if (dev > maxShaftDev) maxShaftDev = dev
         }
-        if (shaftPathLen > shaftLen * 1.22f) return null
-        if (maxShaftDev > max(18f, shaftLen * 0.085f)) return null
 
-        // Verify arrowhead drawn after tip (single barb or full V-head)
-        val ux = (tip.x - start.x) / shaftLen
-        val uy = (tip.y - start.y) / shaftLen
+        val arrowLen = hypot(trueTip.x - start.x, trueTip.y - start.y)
+        if (arrowLen < 65f) return null
+        // Reject closed loops / triangles that return near start
+        if (hypot(end.x - start.x, end.y - start.y) < arrowLen * 0.35f) return null
+
+        val aux = (trueTip.x - start.x) / arrowLen
+        val auy = (trueTip.y - start.y) / arrowLen
+
         var headPathLen = 0f
         var maxDistFromTip = 0f
-        var maxDistPt = tip
-        var minBackwardProj = 0f
-        var maxLateralDist = 0f
-        for (i in tipIdx + 1 until trimmed.size) {
+        var maxDistPt = trueTip
+        var minFwdFromTip = 0f
+        var minSignedLat = 0f
+        var maxSignedLat = 0f
+        var maxAbsLat = 0f
+        var leftSideBack = false
+        var rightSideBack = false
+
+        for (i in shaftEndIdx + 1 until trimmed.size) {
             val prev = trimmed[i - 1]
             val p = trimmed[i]
             headPathLen += hypot(p.x - prev.x, p.y - prev.y)
-            val vx = p.x - tip.x
-            val vy = p.y - tip.y
+            val vx = p.x - trueTip.x
+            val vy = p.y - trueTip.y
             val dist = hypot(vx, vy)
             if (dist > maxDistFromTip) {
                 maxDistFromTip = dist
                 maxDistPt = p
             }
-            val proj = vx * ux + vy * uy
-            if (proj < minBackwardProj) minBackwardProj = proj
-            val lateral = abs(vx * (-uy) + vy * ux)
-            if (lateral > maxLateralDist) maxLateralDist = lateral
+            val fwd = vx * aux + vy * auy
+            if (fwd < minFwdFromTip) minFwdFromTip = fwd
+            val signedLat = vx * (-auy) + vy * aux
+            if (signedLat < minSignedLat) minSignedLat = signedLat
+            if (signedLat > maxSignedLat) maxSignedLat = signedLat
+            val absLat = abs(signedLat)
+            if (absLat > maxAbsLat) maxAbsLat = absLat
+            if (signedLat >= 7f && fwd <= -6f) leftSideBack = true
+            if (signedLat <= -7f && fwd <= -6f) rightSideBack = true
         }
 
-        if (headPathLen < 18f || headPathLen > shaftLen * 0.88f) return null
-        if (maxDistFromTip < 15f || maxDistFromTip > shaftLen * 0.48f) return null
-        if (minBackwardProj > -10f) return null
-        if (maxLateralDist < 8f) return null
+        if (headPathLen < 18f || headPathLen > arrowLen * 1.50f) return null
+        if (maxDistFromTip < 15f || maxDistFromTip > arrowLen * 0.58f) return null
+        if (minFwdFromTip > -10f) return null
+        if (maxAbsLat < 8f) return null
 
-        // Check acute barb angle relative to -shaftUnit (rejects 90° L-corners & retraces)
-        val bvx = maxDistPt.x - tip.x
-        val bvy = maxDistPt.y - tip.y
-        val backwardComp = -(bvx * ux + bvy * uy)
-        val lateralComp = abs(bvx * (-uy) + bvy * ux)
-        if (backwardComp <= 6f) return null
-        val barbAngleDeg = Math.toDegrees(atan2(lateralComp.toDouble(), backwardComp.toDouble()))
-        if (barbAngleDeg < 12.0 || barbAngleDeg > 76.0) return null
+        val hasBilateralWings = leftSideBack && rightSideBack &&
+            minSignedLat <= -8f && maxSignedLat >= 8f
+
+        if (!hasBilateralWings) {
+            // Single-barb arrow: verify acute barb angle relative to -arrowAxis (rejects 90° L-corners & retraces)
+            val bvx = maxDistPt.x - trueTip.x
+            val bvy = maxDistPt.y - trueTip.y
+            val backwardComp = -(bvx * aux + bvy * auy)
+            val lateralComp = abs(bvx * (-auy) + bvy * aux)
+            if (backwardComp <= 6f) return null
+            val barbAngleDeg = Math.toDegrees(atan2(lateralComp.toDouble(), backwardComp.toDouble()))
+            if (barbAngleDeg < 12.0 || barbAngleDeg > 76.0) return null
+        }
 
         var x1 = start.x
         var y1 = start.y
-        var x2 = tip.x
-        var y2 = tip.y
+        var x2 = trueTip.x
+        var y2 = trueTip.y
         val absAngle = abs(Math.toDegrees(atan2((y2 - y1).toDouble(), (x2 - x1).toDouble())))
         if (absAngle <= 6.0 || abs(absAngle - 180.0) <= 6.0) {
             val midY = (y1 + y2) * 0.5f

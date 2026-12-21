@@ -202,6 +202,7 @@ class LassoOverlayView @JvmOverloads constructor(
         currentViewport: ViewportState,
         preselectImageId: String? = null,
         paneTopY: Float = 0f,
+        preselectShapeIndex: Int = -1,
     ) {
         recycleCaches()
         viewport = currentViewport
@@ -222,6 +223,10 @@ class LassoOverlayView @JvmOverloads constructor(
         }
         if (preselectImageId != null && allImages.any { it.id == preselectImageId }) {
             selectedImageIds.add(preselectImageId)
+            recomputeSelectionBounds()
+            visibility = VISIBLE
+        } else if (preselectShapeIndex in allShapes.indices) {
+            selectedShapeIndices.add(preselectShapeIndex)
             recomputeSelectionBounds()
             visibility = VISIBLE
         } else {
@@ -1419,6 +1424,20 @@ class LassoOverlayView @JvmOverloads constructor(
                 first = false
             } else {
                 selectionPageBounds.union(r)
+            }
+        }
+        if (!first) {
+            // Ensure snapped horizontal/vertical lines still have a comfortable grab/resize/rotate box
+            val minSpan = 40f
+            if (selectionPageBounds.width() < minSpan) {
+                val cx = selectionPageBounds.centerX()
+                selectionPageBounds.left = cx - minSpan * 0.5f
+                selectionPageBounds.right = cx + minSpan * 0.5f
+            }
+            if (selectionPageBounds.height() < minSpan) {
+                val cy = selectionPageBounds.centerY()
+                selectionPageBounds.top = cy - minSpan * 0.5f
+                selectionPageBounds.bottom = cy + minSpan * 0.5f
             }
         }
     }

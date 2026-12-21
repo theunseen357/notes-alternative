@@ -35,6 +35,8 @@ object NotebookArchiveCodec {
         val heightPx: Int,
         val updatedAt: Long,
         val shapesBlob: ByteArray,
+        val title: String = "",
+        val isBookmarked: Boolean = false,
     )
 
     data class ImageBundle(
@@ -151,7 +153,9 @@ object NotebookArchiveCodec {
                     .append(p.pdfPageIndex).append('|')
                     .append(p.widthPx).append('|')
                     .append(p.heightPx).append('|')
-                    .append(p.updatedAt).append('\n')
+                    .append(p.updatedAt).append('|')
+                    .append(escapePipe(p.title)).append('|')
+                    .append(if (p.isBookmarked) "1" else "0").append('\n')
                 putEntry(zos, "shapes/${p.id}.bin", p.shapesBlob)
             }
             putEntry(zos, "pages.txt", pagesTxt.toString().toByteArray(Charsets.UTF_8))
@@ -226,6 +230,8 @@ object NotebookArchiveCodec {
                         heightPx = parts[6].toIntOrNull() ?: 0,
                         updatedAt = parts[7].toLongOrNull() ?: updatedAt,
                         shapesBlob = entries["shapes/$pageId.bin"] ?: ByteArray(0),
+                        title = if (parts.size >= 9) parts[8] else "",
+                        isBookmarked = if (parts.size >= 10) parts[9] == "1" else false,
                     )
                 }
             }

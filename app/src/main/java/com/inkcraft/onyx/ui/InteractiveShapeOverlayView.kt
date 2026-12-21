@@ -194,11 +194,13 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
                     toScreenY(s.anchorY + s.ry),
                 )
                 canvas.drawOval(ovalRect, shapePaint)
-                if (s.kind == AutoShapeRecognizer.RecognizedKind.ELLIPSE && s.isAspectSnapped && ovalRect.width() >= 36f) {
+                if (ovalRect.width() >= 24f && ovalRect.height() >= 24f) {
                     val cx = ovalRect.centerX()
                     val cy = ovalRect.centerY()
-                    canvas.drawLine(cx - 10f, cy, cx + 10f, cy, endTickPaint)
-                    canvas.drawLine(cx, cy - 10f, cx, cy + 10f, endTickPaint)
+                    // Crisp horizontal & vertical dashed center axis guides + center dot
+                    canvas.drawLine(ovalRect.left, cy, ovalRect.right, cy, guideDashPaint)
+                    canvas.drawLine(cx, ovalRect.top, cx, ovalRect.bottom, guideDashPaint)
+                    canvas.drawCircle(cx, cy, 5.0f, anchorDotPaint)
                 }
             }
         }

@@ -63,9 +63,14 @@ data class PageRecord(
     val heightPx: Int,
     val updatedAt: Long,
     val pdfPageIndex: Int = -1,
+    val title: String = "",
+    val isBookmarked: Boolean = false,
 ) {
     val isPdfPage: Boolean
         get() = pdfPageIndex >= 0
+
+    val hasTitle: Boolean
+        get() = title.isNotBlank()
 }
 
 data class PageImage(
