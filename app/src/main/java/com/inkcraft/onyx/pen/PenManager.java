@@ -2069,7 +2069,6 @@ public class PenManager {
     private void applyRestoredShapes(boolean topPane, List<Shape> restored, boolean mutated) {
         List<Shape> targetList = topPane ? splitDrawShape : drawShape;
         RectF dirty = computeDiffDirtyRect(targetList, restored);
-        setRawDrawingRenderEnabled(false);
         getRenderContext().eraseArgs = null;
         targetList.clear();
         for (Shape s : restored) {
@@ -2082,6 +2081,8 @@ public class PenManager {
         RectF screenDirty = panePageRectToScreen(dirty, topPane);
         if (dirty != null && screenDirty != null && bitmap != null
                 && !shouldUseFullRefresh(screenDirty, bitmap.getWidth(), bitmap.getHeight())) {
+            // Keep hardware raw drawing armed (skip setRawDrawingRenderEnabled(false) / PEN_PAUSE)
+            // so partial Undo/Redo refreshes ONLY the single undone stroke's rect, never the full screen!
             RectF refreshScreenRect = redrawDirtyRegionToBitmap(topPane, dirty);
             try {
                 if (refreshScreenRect != null) {
@@ -2089,12 +2090,22 @@ public class PenManager {
                 }
             } catch (Exception e) {
                 e.printStackTrace();
+                boolean wasRaw = isRawDrawingRenderEnabled();
+                setRawDrawingRenderEnabled(false);
                 redrawAllShapesToBitmap();
                 renderToScreen();
+                if (wasRaw) {
+                    setRawDrawingRenderEnabled(true);
+                }
             }
         } else {
+            boolean wasRaw = isRawDrawingRenderEnabled();
+            setRawDrawingRenderEnabled(false);
             redrawAllShapesToBitmap();
             renderToScreen();
+            if (wasRaw) {
+                setRawDrawingRenderEnabled(true);
+            }
         }
         if (topPane) {
             notifySplitPageState(mutated);

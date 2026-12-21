@@ -200,6 +200,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     private var lastEditedTopPane: Boolean = false
     private var lastHoveredTopPane: Boolean? = null
     private val surfaceScreenLocation = IntArray(2)
+    private val sideRailTouchLocation = IntArray(2)
     private var fullScreenCanvasHeightPx: Int = 0
     private var lastZoomPillLabel: String? = null
     private var liveShapeAdjustTopPane: Boolean = false
@@ -414,6 +415,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
         // Exact OnyxPenDemo setup
         EpdController.enablePost(binding.root, 1)
+        runCatching { EpdController.enablePost(binding.sideRail, 1) }
         runCatching { EpdController.setViewDefaultUpdateMode(binding.sideRail, UpdateMode.DU) }
         runCatching { EpdController.setViewDefaultUpdateMode(binding.topStatusCluster, UpdateMode.DU) }
         deviceReceiver.enable(this, true)
@@ -651,8 +653,15 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         return super.dispatchGenericMotionEvent(ev)
     }
 
+    private fun isTouchInsideSideRail(ev: MotionEvent): Boolean {
+        if (binding.sideRail.visibility != View.VISIBLE || binding.sideRail.width <= 0) return false
+        binding.sideRail.getLocationOnScreen(sideRailTouchLocation)
+        val rx = ev.rawX
+        return rx >= sideRailTouchLocation[0] && rx <= sideRailTouchLocation[0] + binding.sideRail.width
+    }
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (isStylusEvent(ev)) {
+        if (isStylusEvent(ev) && !isTouchInsideSideRail(ev)) {
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN,
                 MotionEvent.ACTION_MOVE,
@@ -1351,7 +1360,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         binding.btnPalmLock.visibility = if (toolbarConfig.showPalmLock) View.VISIBLE else View.GONE
         binding.btnRefresh.visibility = if (toolbarConfig.showRefresh) View.VISIBLE else View.GONE
 
-        syncToolButtons()
+        syncToolButtons(forceAll = true)
     }
 
     private fun selectPenSlot(slot: PenSlot, anchor: View) {
@@ -1385,28 +1394,16 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     }
 
     /**
-     * Switches active Pen/Eraser smoothly with ZERO full-screen refresh:
-     *  - Updates ONLY the Side Rail selection state (no requestLayout, no topStatusCluster touch).
-     *  - Releases raw render briefly so ONLY the 106px Side Rail flushes in fast UpdateMode.DU.
-     *  - Re-arms TouchHelper via applyToolSwitchLight() without blitting the 1754x2480 canvas.
+     * Switches active Pen/Eraser LIVE with ZERO full-screen EPD refresh:
+     *  - Updates ONLY the 1-2 changed Side Rail buttons in fast UpdateMode.DU.
+     *  - Updates Onyx TouchHelper brush/eraser params LIVE without calling setRawDrawingRenderEnabled(false)
+     *    (which invokes leaveScribbleMode + PEN_PAUSE(3) and triggers a full-screen EPD sync!).
      */
     private fun applyLightToolSwitchUpdatingSideRail() {
-        syncToolButtons(refreshRail = false)
-        penManager.createObservable()
-            .map { pm ->
-                pm.setRawDrawingRenderEnabled(false)
-                pm
-            }
-            .subscribe({
-                mainHandler.post {
-                    refreshSideRailOnEink()
-                    mainHandler.postDelayed({
-                        if (!lassoMode && !studyTapeMode && isWindowClearForRawInput()) {
-                            runOnPenThread { pm -> pm.applyToolSwitchLight() }
-                        }
-                    }, 40L)
-                }
-            }, { it.printStackTrace() })
+        syncToolButtons()
+        if (!lassoMode && !studyTapeMode && isWindowClearForRawInput()) {
+            runOnPenThread { pm -> pm.applyToolSwitchLight() }
+        }
     }
 
     private fun showPenSlotContextMenu(slot: PenSlot, anchor: View) {
@@ -1919,16 +1916,12 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         penManager.isActiveInputOnTopPane = targetTop
         // Position floating Lasso bar cleanly below topBar + splitTopPane
         syncFloatingOverlayPositions()
-        syncToolButtons(refreshRail = false)
+        syncToolButtons()
         penManager.createObservable()
-            .map { pm ->
-                pm.setRawDrawingRenderEnabled(false)
-                pm.snapshotActiveShapesForLasso()
-            }
+            .map { pm -> pm.snapshotActiveShapesForLasso() }
             .subscribe({ shapes ->
                 mainHandler.post {
                     if (!lassoMode) return@post
-                    refreshSideRailOnEink()
                     val activeImages = if (targetTop) splitPageImages else currentPageImages
                     binding.lassoOverlay.loadPageData(
                         shapes = shapes,
@@ -1940,11 +1933,11 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                     if (preselectImageId != null) {
                         disarmHardwareLassoDashAndPauseRaw()
                     } else {
-                        mainHandler.postDelayed({
+                        binding.surfaceViewRoot.post {
                             if (lassoMode && binding.lassoOverlay.visibility != View.VISIBLE) {
                                 armHardwareLassoDash()
                             }
-                        }, 40L)
+                        }
                     }
                     refreshLassoActionBarOnEink()
                 }
@@ -2143,28 +2136,20 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
     private fun exitLassoMode() {
         if (!lassoMode) return
+        val hadActiveSelection = binding.lassoOverlay.visibility == View.VISIBLE
         lassoMode = false
         drawEraseHandler?.setLassoDashMode(false)
         binding.lassoOverlay.exitLassoMode()
         binding.lassoActionBar.visibility = View.GONE
-        syncToolButtons(refreshRail = false)
+        syncToolButtons()
         val excludeViews = collectOverlayExcludeViews()
-        penManager.createObservable()
-            .map { pm ->
+        runOnPenThread { pm ->
+            if (hadActiveSelection) {
                 pm.clearHardwareRawOverlay()
-                pm.setExcludeRectViews(excludeViews)
-                pm
             }
-            .subscribe({
-                mainHandler.post {
-                    refreshSideRailOnEink()
-                    mainHandler.postDelayed({
-                        if (!lassoMode && !studyTapeMode && isWindowClearForRawInput()) {
-                            runOnPenThread { pm -> pm.applyCurrentPenState() }
-                        }
-                    }, 40L)
-                }
-            }, { it.printStackTrace() })
+            pm.setExcludeRectViews(excludeViews)
+            pm.applyToolSwitchLight()
+        }
     }
 
     private fun updateLassoActionBar(summary: LassoOverlayView.SelectionSummary) {
@@ -2377,24 +2362,12 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         studyTapeDeleteMode = false
         drawEraseHandler?.setLassoDashMode(false)
         binding.studyTapeBar.visibility = View.GONE
-        syncToolButtons(refreshRail = false)
+        syncToolButtons()
         val excludeViews = collectOverlayExcludeViews()
-        penManager.createObservable()
-            .map { pm ->
-                pm.clearHardwareRawOverlay()
-                pm.setExcludeRectViews(excludeViews)
-                pm
-            }
-            .subscribe({
-                mainHandler.post {
-                    refreshSideRailOnEink()
-                    mainHandler.postDelayed({
-                        if (!lassoMode && !studyTapeMode && isWindowClearForRawInput()) {
-                            runOnPenThread { pm -> pm.applyCurrentPenState() }
-                        }
-                    }, 40L)
-                }
-            }, { it.printStackTrace() })
+        runOnPenThread { pm ->
+            pm.setExcludeRectViews(excludeViews)
+            pm.applyToolSwitchLight()
+        }
     }
 
     private fun armStudyTapeDash() {
@@ -3532,21 +3505,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     private fun performUndo(topPane: Boolean = lastEditedTopPane && penManager.isSplitModeEnabled) {
         penManager.createObservable()
             .map { pm -> pm.undoAndRender(topPane) }
-            .subscribe({ changed ->
-                if (changed) {
-                    mainHandler.post { resumeAfterToolSwitch() }
-                }
-            }, { it.printStackTrace() })
+            .subscribe({}, { it.printStackTrace() })
     }
 
     private fun performRedo(topPane: Boolean = lastEditedTopPane && penManager.isSplitModeEnabled) {
         penManager.createObservable()
             .map { pm -> pm.redoAndRender(topPane) }
-            .subscribe({ changed ->
-                if (changed) {
-                    mainHandler.post { resumeAfterToolSwitch() }
-                }
-            }, { it.printStackTrace() })
+            .subscribe({}, { it.printStackTrace() })
     }
 
     private fun togglePalmLock() {
@@ -5252,48 +5217,64 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         binding.iconPalmLock.setColorFilter(
             ContextCompat.getColor(this, if (palmLockEnabled) R.color.white else R.color.black),
         )
-        refreshSideRailOnEink()
+        runCatching { EpdController.invalidate(binding.btnPalmLock, UpdateMode.DU) }
     }
 
     private fun updateUndoRedoButtonsIfChanged(canUndo: Boolean, canRedo: Boolean) {
         if (lastCanUndo == canUndo && lastCanRedo == canRedo) return
+        val undoChanged = lastCanUndo != canUndo
+        val redoChanged = lastCanRedo != canRedo
         lastCanUndo = canUndo
         lastCanRedo = canRedo
         val black = ContextCompat.getColor(this, R.color.black)
         val muted = ContextCompat.getColor(this, R.color.eink_muted)
-        binding.btnUndo.isEnabled = canUndo
-        binding.btnUndo.setColorFilter(if (canUndo) black else muted)
-        binding.btnRedo.isEnabled = canRedo
-        binding.btnRedo.setColorFilter(if (canRedo) black else muted)
-        refreshSideRailOnEink()
+        if (undoChanged) {
+            binding.btnUndo.isEnabled = canUndo
+            binding.btnUndo.setColorFilter(if (canUndo) black else muted)
+            runCatching { EpdController.invalidate(binding.btnUndo, UpdateMode.DU) }
+        }
+        if (redoChanged) {
+            binding.btnRedo.isEnabled = canRedo
+            binding.btnRedo.setColorFilter(if (canRedo) black else muted)
+            runCatching { EpdController.invalidate(binding.btnRedo, UpdateMode.DU) }
+        }
     }
 
-    private fun syncToolButtons(refreshRail: Boolean = true) {
+    private fun syncToolButtons(forceAll: Boolean = false) {
         val erasing = penBundle.isErasing
         val black = ContextCompat.getColor(this, R.color.black)
         val white = ContextCompat.getColor(this, R.color.white)
+        val changedViews = mutableListOf<View>()
 
         for (slot in toolbarConfig.penSlots) {
             val viewBinding = penSlotViews[slot.id] ?: continue
             val selected = !lassoMode && !studyTapeMode && !erasing && activePenSlotId == slot.id
-            if (viewBinding.slotRoot.isSelected != selected) {
+            val stateChanged = forceAll || viewBinding.slotRoot.isSelected != selected
+            if (stateChanged) {
                 viewBinding.slotRoot.isSelected = selected
+                viewBinding.slotIcon.setColorFilter(if (selected) white else black)
+                viewBinding.slotWidth.setTextColor(if (selected) white else black)
+                val barColor = when (slot.color) {
+                    ToolbarConfig.COLOR_BLACK -> if (selected) white else black
+                    android.graphics.Color.WHITE -> if (selected) 0xFFCCCCCC.toInt() else 0xFF999999.toInt()
+                    else -> slot.color
+                }
+                viewBinding.slotColorBar.setBackgroundColor(barColor)
+                changedViews += viewBinding.slotRoot
             }
-            viewBinding.slotIcon.setColorFilter(if (selected) white else black)
-            viewBinding.slotWidth.setTextColor(if (selected) white else black)
-            val barColor = when (slot.color) {
-                ToolbarConfig.COLOR_BLACK -> if (selected) white else black
-                android.graphics.Color.WHITE -> if (selected) 0xFFCCCCCC.toInt() else 0xFF999999.toInt()
-                else -> slot.color
-            }
-            viewBinding.slotColorBar.setBackgroundColor(barColor)
         }
 
-        styleTopTool(binding.toolEraser, binding.iconEraser, !lassoMode && !studyTapeMode && erasing)
-        styleTopTool(binding.toolLasso, binding.iconLasso, lassoMode)
-        styleTopTool(binding.toolStudyTape, binding.iconStudyTape, studyTapeMode)
-        if (refreshRail) {
-            refreshSideRailOnEink()
+        if (styleTopTool(binding.toolEraser, binding.iconEraser, !lassoMode && !studyTapeMode && erasing, forceAll)) {
+            changedViews += binding.toolEraser
+        }
+        if (styleTopTool(binding.toolLasso, binding.iconLasso, lassoMode, forceAll)) {
+            changedViews += binding.toolLasso
+        }
+        if (styleTopTool(binding.toolStudyTape, binding.iconStudyTape, studyTapeMode, forceAll)) {
+            changedViews += binding.toolStudyTape
+        }
+        for (v in changedViews) {
+            runCatching { EpdController.invalidate(v, UpdateMode.DU) }
         }
     }
 
@@ -5318,13 +5299,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         mainHandler.postDelayed(hideShapeBadgeRunnable, 1000L)
     }
 
-    private fun styleTopTool(container: FrameLayout, icon: ImageView, selected: Boolean) {
+    private fun styleTopTool(container: FrameLayout, icon: ImageView, selected: Boolean, force: Boolean = false): Boolean {
+        if (!force && container.isSelected == selected) return false
         val black = ContextCompat.getColor(this, R.color.black)
         val white = ContextCompat.getColor(this, R.color.white)
-        if (container.isSelected != selected) {
-            container.isSelected = selected
-        }
+        container.isSelected = selected
         icon.setColorFilter(if (selected) white else black)
+        return true
     }
 
     // ---- Official OnyxPenDemo Raw Drawing, Partial Refresh, Live Auto-Shape & Hardware Lasso Plumbing ----
