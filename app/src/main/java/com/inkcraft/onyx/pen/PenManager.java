@@ -18,6 +18,7 @@ import androidx.annotation.WorkerThread;
 
 import com.inkcraft.onyx.data.PdfPageRenderer;
 import com.inkcraft.onyx.model.ContinuousPageMapper;
+import com.inkcraft.onyx.model.EinkPartialRefreshMode;
 import com.inkcraft.onyx.model.PageHistory;
 import com.inkcraft.onyx.model.PageImage;
 import com.inkcraft.onyx.model.PageTemplate;
@@ -158,6 +159,16 @@ public class PenManager {
     private Bitmap floatingOverlayBitmap = null;
     private final Rect floatingOverlayRect = new Rect();
 
+    private volatile boolean hardwareHandwritingPrimed = false;
+    @Nullable
+    private volatile HandwritingPrimeListener handwritingPrimeListener = null;
+    @Nullable
+    private volatile UpdateMode appliedSurfaceUpdateMode = null;
+
+    public interface HandwritingPrimeListener {
+        void onHandwritingPrimedChanged(boolean primed);
+    }
+
     public interface PageStateListener {
         void onPageStateChanged(boolean canUndo, boolean canRedo, int shapeCount, boolean mutated);
     }
@@ -191,6 +202,57 @@ public class PenManager {
 
     public void setPageStateListener(PageStateListener listener) {
         this.pageStateListener = listener;
+    }
+
+    public void setHandwritingPrimeListener(@Nullable HandwritingPrimeListener listener) {
+        this.handwritingPrimeListener = listener;
+        if (listener != null) {
+            listener.onHandwritingPrimedChanged(hardwareHandwritingPrimed);
+        }
+    }
+
+    public boolean isHardwareHandwritingPrimed() {
+        return hardwareHandwritingPrimed;
+    }
+
+    public void markHardwareHandwritingPrimed() {
+        setHardwareHandwritingPrimed(true);
+    }
+
+    public void setHardwareHandwritingPrimed(boolean primed) {
+        if (this.hardwareHandwritingPrimed == primed) {
+            return;
+        }
+        this.hardwareHandwritingPrimed = primed;
+        HandwritingPrimeListener listener = this.handwritingPrimeListener;
+        if (listener != null) {
+            listener.onHandwritingPrimedChanged(primed);
+        }
+    }
+
+    private void applySurfaceUpdateMode(@Nullable UpdateMode mode) {
+        SurfaceView sv = getSurfaceView();
+        if (sv == null) {
+            appliedSurfaceUpdateMode = null;
+            return;
+        }
+        if (mode == null) {
+            if (appliedSurfaceUpdateMode != null) {
+                appliedSurfaceUpdateMode = null;
+                try {
+                    EpdController.resetViewUpdateMode(sv);
+                } catch (Throwable ignored) {
+                }
+            }
+            return;
+        }
+        if (appliedSurfaceUpdateMode != mode) {
+            appliedSurfaceUpdateMode = mode;
+            try {
+                EpdController.setViewDefaultUpdateMode(sv, mode);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     public void setSplitPageStateListener(PageStateListener listener) {
@@ -618,7 +680,6 @@ public class PenManager {
         }
         setRawDrawingRenderEnabled(true);
         forceRawDrawingEnabled();
-        enterHardwareScribbleLock();
         recordHistoryBeforeMutation(before);
         return true;
     }
@@ -648,6 +709,7 @@ public class PenManager {
         }
         Rect limitRect = ViewUtils.localVisibleRect(getSurfaceView());
         List<Rect> excludes = excludeRects != null ? new ArrayList<>(excludeRects) : new ArrayList<>();
+        ensureNonEmptyExcludeRects(excludes, getSurfaceView());
         PenBundle.getInstance().setExcludeRectList(excludes);
         getTouchHelper().setLimitRect(limitRect, excludes);
         setBrushRawDrawingEnabled(true);
@@ -658,7 +720,6 @@ public class PenManager {
         setRawDrawingRenderEnabled(true);
         setRawInputReaderEnable(true);
         forceRawDrawingEnabled();
-        enterHardwareScribbleLock();
     }
 
     @WorkerThread
@@ -700,8 +761,25 @@ public class PenManager {
                 }
             }
         }
+        ensureNonEmptyExcludeRects(excludeRectList, sv);
         PenBundle.getInstance().setExcludeRectList(excludeRectList);
         getTouchHelper().setLimitRect(limitRect, excludeRectList);
+    }
+
+    /**
+     * Onyx `RawInputReader.setExcludeRect(List)` skips native updates when the list is empty,
+     * leaving previous exclude rects active! Providing a 1x1 bottom-right sentinel pixel forces
+     * Onyx to unconditionally overwrite/clear any prior exclude region (e.g. a dismissed popover).
+     */
+    private static void ensureNonEmptyExcludeRects(@NonNull List<Rect> excludeRectList, @Nullable SurfaceView sv) {
+        if (!excludeRectList.isEmpty() || sv == null) {
+            return;
+        }
+        int w = sv.getWidth();
+        int h = sv.getHeight();
+        if (w > 2 && h > 2) {
+            excludeRectList.add(new Rect(w - 1, h - 1, w, h));
+        }
     }
 
     /**
@@ -856,10 +934,7 @@ public class PenManager {
         lassoDragFloatBitmap = floatBmp;
         lassoLastBlittedScreenRect.set(padded);
 
-        try {
-            EpdController.setViewDefaultUpdateMode(sv, UpdateMode.ANIMATION_MONO);
-        } catch (Throwable ignored) {
-        }
+        applySurfaceUpdateMode(UpdateMode.ANIMATION_MONO);
         blitLassoDragFrame(selScreen);
     }
 
@@ -877,13 +952,7 @@ public class PenManager {
 
     @WorkerThread
     public void endLassoDragPreview() {
-        SurfaceView sv = getSurfaceView();
-        if (sv != null) {
-            try {
-                EpdController.resetViewUpdateMode(sv);
-            } catch (Throwable ignored) {
-            }
-        }
+        applySurfaceUpdateMode(null);
         recycleLassoDragBitmaps();
     }
 
@@ -2324,15 +2393,15 @@ public class PenManager {
         }
         redrawScreenRectToBitmap(dirty);
         try {
-            refreshPartial(new RectF(dirty));
+            refreshPartialStrict(new RectF(dirty));
         } catch (Exception e) {
             e.printStackTrace();
         }
     }
 
     /**
-     * Removes the floating action bar and restores ONLY the page pixels underneath it via
-     * HAND_WRITING_REPAINT_MODE partial refresh — ZERO `leaveScribbleMode`, ZERO full-screen refresh!
+     * Removes the floating action bar / inline popover and restores ONLY the page pixels underneath
+     * it via localized partial refresh — ZERO `leaveScribbleMode`, ZERO full-screen refresh!
      */
     @WorkerThread
     public void clearFloatingOverlayPartial() {
@@ -2357,7 +2426,7 @@ public class PenManager {
         }
         redrawScreenRectToBitmap(oldRect);
         try {
-            refreshPartial(new RectF(oldRect));
+            refreshPartialStrict(new RectF(oldRect));
         } catch (Exception e) {
             e.printStackTrace();
         }
@@ -2429,6 +2498,9 @@ public class PenManager {
         currentPdfPath = null;
         currentPdfPageIndex = -1;
         pageStateListener = null;
+        handwritingPrimeListener = null;
+        hardwareHandwritingPrimed = false;
+        appliedSurfaceUpdateMode = null;
         surfaceView = null;
         hostSurfaceAttached = false;
         rawSessionNeedsRestart = false;
@@ -2439,6 +2511,8 @@ public class PenManager {
 
     @WorkerThread
     public void releaseRawSession() {
+        setHardwareHandwritingPrimed(false);
+        appliedSurfaceUpdateMode = null;
         rawSessionNeedsRestart = true;
         hostSurfaceAttached = false;
         lastAttachedGlobalRect.setEmpty();
@@ -2477,6 +2551,8 @@ public class PenManager {
             return;
         }
         surfaceView = view;
+        appliedSurfaceUpdateMode = null;
+        setHardwareHandwritingPrimed(false);
         if (!preserveBitmap) {
             viewportState = viewportState.clamped(
                     view.getWidth(),
@@ -2532,7 +2608,9 @@ public class PenManager {
         }
         Rect limitRect = new Rect(0, 0, sv.getWidth(), sv.getHeight());
         List<Rect> excludes = PenBundle.getInstance().getExcludeRectList();
-        th.setLimitRect(limitRect, excludes != null ? new ArrayList<>(excludes) : new ArrayList<>());
+        List<Rect> resolved = excludes != null ? new ArrayList<>(excludes) : new ArrayList<>();
+        ensureNonEmptyExcludeRects(resolved, sv);
+        th.setLimitRect(limitRect, resolved);
     }
 
     private static boolean isHostSurfaceValid(SurfaceView view) {
@@ -2724,6 +2802,9 @@ public class PenManager {
 
     @WorkerThread
     public void setRawDrawingEnabled(final boolean enable) {
+        if (!enable) {
+            setHardwareHandwritingPrimed(false);
+        }
         if (getTouchHelper() == null) {
             return;
         }
@@ -2733,6 +2814,9 @@ public class PenManager {
 
     @WorkerThread
     public void setRawDrawingRenderEnabled(final boolean enable) {
+        if (!enable) {
+            setHardwareHandwritingPrimed(false);
+        }
         if (getTouchHelper() == null) {
             return;
         }
@@ -2829,33 +2913,22 @@ public class PenManager {
     }
 
     /**
-     * Restores full Onyx hardware raw drawing state AND explicitly locks SurfaceFlinger's
-     * scribble fast-path (`EpdController.enterScribbleMode(surfaceView)` == `enablePost(sv, 0)`).
-     * Call this AFTER a full GC refresh, popup dismissal, dialog dismissal, or page settle so
-     * Side Rail and Study Tape partial updates stay flashless immediately without needing a
-     * physical pen stroke first.
+     * Restores full Onyx hardware raw drawing state (`PEN_DRAWING = 2`, matching official
+     * `SFTouchRender` without prematurely locking `enablePost = 0` so pre-stroke `UpdateMode.DU`
+     * partial updates on Side Rail & overlays stay instantaneous and flashless).
      */
     @WorkerThread
     public void applyCurrentPenStateAndLockScribble() {
         applyCurrentPenState();
-        enterHardwareScribbleLock();
     }
 
     /**
-     * Explicitly locks Onyx's hardware scribble fast-path (`enablePost(surfaceView, 0)`), matching
-     * what Onyx's native driver enters on stylus ACTION_DOWN and what `AppTouchRender.openDrawing()`
-     * calls. Eliminates full-screen flashes on SideRailSurfaceHost & Study Tape partial refreshes
-     * after any `leaveScribbleMode` / `NormalRenderer` / `repaintEveryThing(GC)` call!
+     * Kept as a no-op compatibility hook: official `SFTouchRender` deliberately keeps
+     * `enablePost = 1` until a physical stylus stroke activates SurfaceFlinger's handwriting layer.
      */
     @WorkerThread
     public void enterHardwareScribbleLock() {
-        SurfaceView sv = getSurfaceView();
-        if (sv != null && isHostSurfaceValid(sv) && isRawDrawingRenderEnabled()) {
-            try {
-                EpdController.enterScribbleMode(sv);
-            } catch (Throwable ignored) {
-            }
-        }
+        // Intentionally left to SFTouchRender + physical stylus stroke activation.
     }
 
     /**
@@ -2918,6 +2991,16 @@ public class PenManager {
 
     @WorkerThread
     public void refreshPartial(@NonNull RectF refreshRect) throws Exception {
+        refreshPartialImpl(refreshRect, true);
+    }
+
+    @WorkerThread
+    public void refreshPartialStrict(@NonNull RectF refreshRect) throws Exception {
+        refreshPartialImpl(refreshRect, false);
+    }
+
+    @WorkerThread
+    private void refreshPartialImpl(@NonNull RectF refreshRect, boolean allowFullFallback) throws Exception {
         RendererHelper.RenderContext context = getRenderContext();
         Bitmap bitmap = context.bitmap;
         if (bitmap == null) {
@@ -2929,20 +3012,22 @@ public class PenManager {
         if (!padded.intersect(0f, 0f, bitmap.getWidth(), bitmap.getHeight()) || padded.isEmpty()) {
             return;
         }
-        if (shouldUseFullRefresh(padded, bitmap.getWidth(), bitmap.getHeight())) {
+        if (allowFullFallback && shouldUseFullRefresh(padded, bitmap.getWidth(), bitmap.getHeight())) {
             context.clipRect = null;
             activeRenderMode(InteractiveMode.SCRIBBLE);
             renderToScreen();
             return;
         }
         try {
-            EpdController.setViewDefaultUpdateMode(getSurfaceView(), UpdateMode.HAND_WRITING_REPAINT_MODE);
+            UpdateMode partialMode = EinkPartialRefreshMode.resolveUpdateMode(hardwareHandwritingPrimed);
+            applySurfaceUpdateMode(partialMode);
             context.clipRect = padded;
             activeRenderMode(InteractiveMode.SCRIBBLE_PARTIAL_REFRESH);
-            renderToScreen();
+            getRendererHelper().renderToScreen(getCurrentMode(), getSurfaceView(), getRenderContext());
         } finally {
             context.clipRect = null;
-            EpdController.resetViewUpdateMode(getSurfaceView());
+            // Do NOT call resetViewUpdateMode(sv) here: lockHardwareCanvas posts asynchronously via
+            // GPU RenderThread, so resetting immediately races SurfaceFlinger back to Regal/GC!
             activeRenderMode(InteractiveMode.SCRIBBLE);
         }
     }
@@ -3136,33 +3221,22 @@ public class PenManager {
 
     @WorkerThread
     public void renderToScreen() {
+        if (getCurrentMode() != InteractiveMode.SCRIBBLE_PARTIAL_REFRESH) {
+            // Reset any sticky DU / HAND_WRITING_REPAINT_MODE before full-page NormalRenderer blits
+            // so page loads, zoom commits, and manual full refreshes render at full Regal quality.
+            applySurfaceUpdateMode(null);
+        }
         getRendererHelper().renderToScreen(getCurrentMode(), getSurfaceView(), getRenderContext());
     }
 
     /**
      * Posts the already-rendered offscreen bitmap to SurfaceView using an explicit E-Ink waveform
-     * (e.g. flashless UpdateMode.REGAL or full UpdateMode.GC to scrub A2 ghosting), then restores
-     * HAND_WRITING_REPAINT_MODE for 0ms stylus writing.
+     * (e.g. flashless UpdateMode.REGAL or full UpdateMode.GC to scrub A2 ghosting).
      */
     @WorkerThread
     public void renderToScreenWithMode(@NonNull UpdateMode mode) {
-        SurfaceView sv = getSurfaceView();
-        if (sv != null) {
-            try {
-                EpdController.setViewDefaultUpdateMode(sv, mode);
-            } catch (Throwable ignored) {
-            }
-        }
-        try {
-            renderToScreen();
-        } finally {
-            if (sv != null) {
-                try {
-                    EpdController.resetViewUpdateMode(sv);
-                } catch (Throwable ignored) {
-                }
-            }
-        }
+        applySurfaceUpdateMode(mode);
+        getRendererHelper().renderToScreen(getCurrentMode(), getSurfaceView(), getRenderContext());
     }
 
     @WorkerThread

@@ -141,6 +141,7 @@ public class DrawEraseInputHandler extends RawInputCallback {
 
     @Override
     public void onBeginRawDrawing(boolean shortcutDrawing, TouchPoint touchPoint) {
+        penManager.markHardwareHandwritingPrimed();
         notifyPenContact(true);
         if (lassoDashMode) {
             beginLassoGesture();
@@ -244,6 +245,7 @@ public class DrawEraseInputHandler extends RawInputCallback {
 
     @Override
     public void onBeginRawErasing(boolean shortcutErasing, TouchPoint point) {
+        penManager.markHardwareHandwritingPrimed();
         notifyPenContact(true);
         cancelLiveHoldTimer();
         if (lassoDashMode) {

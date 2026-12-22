@@ -50,11 +50,9 @@ public class ResumeRawDrawingRequest extends RxRequest {
         penManager.setPenUpRefreshTimeMs(getPenBundle().getPenUpRefreshTimeMs());
         penManager.applyErasePenParams();
         if (resumeRawInputReader && resumeRawDrawingRender) {
-            // Unconditionally re-send PEN_DRAWING(2) + resumeRawInputReader AND re-lock Onyx
-            // hardware scribble mode (`enablePost(surfaceView, 0)`) so partial updates on the
-            // Side Rail and Study Tape stay flashless immediately without needing a pen stroke first.
+            // Unconditionally re-send PEN_DRAWING(2) + resumeRawInputReader (leaving enablePost = 1
+            // until a physical stylus stroke activates SurfaceFlinger's handwriting layer).
             penManager.forceRawDrawingEnabled();
-            penManager.enterHardwareScribbleLock();
         } else {
             if (resumeRawInputReader) {
                 penManager.setRawInputReaderEnable(true);

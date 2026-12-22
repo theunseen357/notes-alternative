@@ -111,11 +111,10 @@
 
         <TextView
             android:id="@+id/width"
-            android:layout_width="wrap_content"
+            android:layout_width="84dp"
             android:layout_height="wrap_content"
             android:gravity="center"
-            android:minWidth="74dp"
-            android:paddingHorizontal="8dp"
+            android:paddingHorizontal="6dp"
             android:text="0.35mm"
             android:textColor="@color/black"
             android:textSize="15sp"

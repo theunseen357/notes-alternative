@@ -31,6 +31,7 @@ class TaperedWidthSliderView @JvmOverloads constructor(
     private var progressValue: Int = 0
     private var listener: OnProgressChangeListener? = null
     private var dragging: Boolean = false
+    var useDirectEinkRefresh: Boolean = true
 
     private val wedgePath = Path()
     private val wedgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -109,7 +110,9 @@ class TaperedWidthSliderView @JvmOverloads constructor(
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 dragging = true
-                runCatching { EpdController.setViewDefaultUpdateMode(this, UpdateMode.DU) }
+                if (useDirectEinkRefresh) {
+                    runCatching { EpdController.setViewDefaultUpdateMode(this, UpdateMode.DU) }
+                }
                 updateFromTouchX(event.x)
                 return true
             }
@@ -123,9 +126,11 @@ class TaperedWidthSliderView @JvmOverloads constructor(
                 if (dragging) {
                     updateFromTouchX(event.x)
                     dragging = false
-                    runCatching {
-                        EpdController.resetViewUpdateMode(this)
-                        EpdController.invalidate(this, UpdateMode.DU)
+                    if (useDirectEinkRefresh) {
+                        runCatching {
+                            EpdController.resetViewUpdateMode(this)
+                            EpdController.invalidate(this, UpdateMode.DU)
+                        }
                     }
                 }
                 return true

@@ -920,6 +920,40 @@
                 </HorizontalScrollView>
             </com.inkcraft.onyx.ui.CanvasOverlayHost>
 
+            <!-- Zero-Pause In-Canvas Popover Backdrop (Pen Settings & Eraser Settings: ZERO PopupWindow, ZERO PEN_PAUSE, ZERO full-screen refresh!) -->
+            <com.inkcraft.onyx.ui.CanvasPopoverBackdrop
+                android:id="@+id/tool_popover_backdrop"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="visible">
+
+                <com.inkcraft.onyx.ui.CanvasOverlayHost
+                    android:id="@+id/pen_popover_host"
+                    android:layout_width="@dimen/pen_popup_size"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="start|center_vertical"
+                    android:layout_marginHorizontal="12dp"
+                    android:visibility="visible">
+
+                    <include
+                        android:id="@+id/inline_pen_settings"
+                        layout="@layout/layout_pen_setting_pop" />
+                </com.inkcraft.onyx.ui.CanvasOverlayHost>
+
+                <com.inkcraft.onyx.ui.CanvasOverlayHost
+                    android:id="@+id/erase_popover_host"
+                    android:layout_width="@dimen/pen_popup_size"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="start|center_vertical"
+                    android:layout_marginHorizontal="12dp"
+                    android:visibility="visible">
+
+                    <include
+                        android:id="@+id/inline_erase_settings"
+                        layout="@layout/layout_erase_setting_pop" />
+                </com.inkcraft.onyx.ui.CanvasOverlayHost>
+            </com.inkcraft.onyx.ui.CanvasPopoverBackdrop>
+
             <!-- Floating Zen Exit Button (shown ONLY in Zen Fullscreen; excluded in TouchHelper) -->
             <ImageButton
                 android:id="@+id/btn_exit_zen"

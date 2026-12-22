@@ -11,6 +11,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.widget.FrameLayout
+import com.inkcraft.onyx.model.EinkPartialRefreshMode
 import com.onyx.android.sdk.api.device.epd.EpdController
 import com.onyx.android.sdk.api.device.epd.UpdateMode
 import com.onyx.android.sdk.utils.CanvasUtils
@@ -42,6 +43,9 @@ class SideRailSurfaceHost @JvmOverloads constructor(
     private var surfaceValid: Boolean = false
     private var isCapturingOffscreen: Boolean = false
     private var blitPending: Boolean = false
+    @Volatile
+    private var hardwareHandwritingPrimed: Boolean = false
+    private var appliedUpdateMode: UpdateMode? = null
 
     private var offscreenBitmap: Bitmap? = null
     private var offscreenCanvas: Canvas? = null
@@ -53,6 +57,26 @@ class SideRailSurfaceHost @JvmOverloads constructor(
         blitNow()
     }
 
+    /**
+     * Synchronizes Side Rail's SurfaceView waveform with Onyx's actual SurfaceFlinger state:
+     *  - `false` (after Full Refresh / modal dialog / startup before 1st physical stroke):
+     *    `UpdateMode.DU` (fast 1-bit partial update with ZERO full-screen refresh).
+     *  - `true` (after a physical stylus stroke has activated SurfaceFlinger's handwriting layer):
+     *    `UpdateMode.HAND_WRITING_REPAINT_MODE` (bypasses scribble freeze with ZERO full-screen refresh).
+     */
+    fun setHardwareHandwritingPrimed(primed: Boolean) {
+        if (hardwareHandwritingPrimed == primed) return
+        hardwareHandwritingPrimed = primed
+        val sv = targetSurface
+        if (sv != null && surfaceValid) {
+            val desired = EinkPartialRefreshMode.resolveUpdateMode(primed)
+            if (appliedUpdateMode != desired) {
+                appliedUpdateMode = desired
+                runCatching { EpdController.setViewDefaultUpdateMode(sv, desired) }
+            }
+        }
+    }
+
     fun attachSurfaceView(surfaceView: SurfaceView) {
         detachSurfaceView()
         targetSurface = surfaceView
@@ -60,6 +84,7 @@ class SideRailSurfaceHost @JvmOverloads constructor(
         val callback = object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
                 surfaceValid = true
+                appliedUpdateMode = null
                 // Clear any initial ViewRootImpl draw over the SurfaceView punched hole once.
                 (parent as? View)?.invalidate()
                 super@SideRailSurfaceHost.invalidate()
@@ -73,6 +98,7 @@ class SideRailSurfaceHost @JvmOverloads constructor(
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {
                 surfaceValid = false
+                appliedUpdateMode = null
                 cancelPendingBlit()
             }
         }
@@ -94,6 +120,7 @@ class SideRailSurfaceHost @JvmOverloads constructor(
         targetSurface = null
         surfaceCallback = null
         surfaceValid = false
+        appliedUpdateMode = null
     }
 
     fun release() {
@@ -202,18 +229,18 @@ class SideRailSurfaceHost @JvmOverloads constructor(
             isCapturingOffscreen = false
         }
 
-        runCatching {
-            EpdController.setViewDefaultUpdateMode(sv, UpdateMode.HAND_WRITING_REPAINT_MODE)
+        val desiredMode = EinkPartialRefreshMode.resolveUpdateMode(hardwareHandwritingPrimed)
+        if (appliedUpdateMode != desiredMode) {
+            appliedUpdateMode = desiredMode
+            runCatching {
+                EpdController.setViewDefaultUpdateMode(sv, desiredMode)
+            }
         }
         val surfaceCanvas = try {
             CanvasUtils.lockHardwareCanvas(holder, null)
         } catch (t: Throwable) {
             null
-        }
-        if (surfaceCanvas == null) {
-            runCatching { EpdController.resetViewUpdateMode(sv) }
-            return
-        }
+        } ?: return
 
         try {
             srcRect.set(0, 0, bmp.width, bmp.height)
@@ -226,10 +253,6 @@ class SideRailSurfaceHost @JvmOverloads constructor(
                 holder.unlockCanvasAndPost(surfaceCanvas)
             } catch (t: Throwable) {
                 t.printStackTrace()
-            } finally {
-                // Mirror PenManager.refreshPartial(): never leave a sticky ViewDefaultUpdateMode
-                // on the window/SurfaceView after posting this HAND_WRITING_REPAINT_MODE frame.
-                runCatching { EpdController.resetViewUpdateMode(sv) }
             }
         }
     }

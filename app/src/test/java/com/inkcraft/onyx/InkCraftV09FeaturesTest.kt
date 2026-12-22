@@ -306,4 +306,19 @@ class InkCraftV09FeaturesTest {
             ),
         )
     }
+
+    @Test
+    fun einkPartialRefreshModeUsesDuBeforePhysicalStrokeAndHandwritingRepaintAfter() {
+        assertEquals(
+            com.onyx.android.sdk.api.device.epd.UpdateMode.DU,
+            com.inkcraft.onyx.model.EinkPartialRefreshMode.resolveUpdateMode(hardwareHandwritingPrimed = false),
+        )
+        assertEquals(
+            com.onyx.android.sdk.api.device.epd.UpdateMode.HAND_WRITING_REPAINT_MODE,
+            com.inkcraft.onyx.model.EinkPartialRefreshMode.resolveUpdateMode(hardwareHandwritingPrimed = true),
+        )
+        assertFalse(
+            com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldResetImmediatelyAfterPartialPost(),
+        )
+    }
 }

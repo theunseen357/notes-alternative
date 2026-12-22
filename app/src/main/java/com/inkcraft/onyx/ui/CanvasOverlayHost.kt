@@ -11,18 +11,19 @@ import android.view.View
 import android.widget.FrameLayout
 
 /**
- * Hosts a compact floating action bar (such as the Study Tape island) inside `surfaceViewRoot`
- * WITHOUT ever drawing on `ViewRootImpl` or toggling `View.GONE`/`VISIBLE`.
+ * Hosts a compact floating action bar or in-canvas popover (Study Tape island, Pen Settings,
+ * Eraser Settings) inside `surfaceViewRoot` WITHOUT ever drawing on `ViewRootImpl` or toggling
+ * `View.GONE`/`VISIBLE`.
  *
- * Why this eliminates full-screen refreshes when entering/exiting Study Tape:
+ * Why this eliminates full-screen refreshes:
  *  1. Stays permanently laid out (`View.VISIBLE`) with `dispatchDraw` suppressed so Android never
  *     runs `ViewRootImpl.requestLayout()` or wakes the full-window E-Ink compositor.
  *  2. When inactive (`overlayActive == false`), `dispatchTouchEvent` returns `false` so every
  *     stylus and finger gesture passes straight through to the canvas underneath.
- *  3. When active (`overlayActive == true`), taps hit the real child buttons natively while the
- *     bar's pixels are captured into a tiny offscreen bitmap and composited into `SurfaceView`
- *     via `PenManager.showOrUpdateFloatingOverlayPartial()` in `HAND_WRITING_REPAINT_MODE`
- *     while Onyx hardware scribble mode (`enablePost = 0`, `PEN_DRAWING = 2`) stays locked!
+ *  3. When active (`overlayActive == true`), taps hit the real child buttons/sliders natively while
+ *     the overlay's pixels are captured into a tight offscreen bitmap and composited into
+ *     `SurfaceView` via `PenManager.showOrUpdateFloatingOverlayPartial()` while Onyx `PEN_DRAWING`
+ *     stays armed — ZERO `PopupWindow`, ZERO `leaveScribbleMode`, ZERO full-screen refresh!
  */
 class CanvasOverlayHost @JvmOverloads constructor(
     context: Context,
@@ -33,13 +34,31 @@ class CanvasOverlayHost @JvmOverloads constructor(
     var overlayActive: Boolean = false
         private set
 
+    /**
+     * When true, internal `requestLayout()` calls while active (e.g. RecyclerView bind or toggling
+     * Charcoal texture / Move Eraser width rows) perform a self-contained local measure+layout on
+     * this card WITHOUT propagating `requestLayout()` to `ViewRootImpl`!
+     */
+    var localRelayoutOnlyWhenActive: Boolean = false
+
     var onOverlayVisualChanged: (() -> Unit)? = null
 
     private var isCapturingOffscreen: Boolean = false
     private var visualNotifyPending: Boolean = false
+    private var localRelayoutPending: Boolean = false
+    private var preferredAnchorCenterY: Int? = null
+    private var alignToRightEdge: Boolean = false
 
     private val visualNotifyRunnable = Runnable {
         visualNotifyPending = false
+        if (overlayActive) {
+            onOverlayVisualChanged?.invoke()
+        }
+    }
+
+    private val localRelayoutRunnable = Runnable {
+        localRelayoutPending = false
+        performLocalRelayoutNow()
         if (overlayActive) {
             onOverlayVisualChanged?.invoke()
         }
@@ -50,7 +69,49 @@ class CanvasOverlayHost @JvmOverloads constructor(
         overlayActive = active
         if (!active) {
             cancelPendingVisualNotify()
+            cancelPendingLocalRelayout()
         }
+    }
+
+    fun requestVisualRefresh() {
+        scheduleVisualNotify()
+    }
+
+    /**
+     * Synchronously measures and lays out this card's subtree beside the Side Rail (near
+     * [anchorCenterY] when provided) WITHOUT calling `ViewRootImpl.requestLayout()`.
+     */
+    fun performLocalRelayoutNow(
+        anchorCenterY: Int? = preferredAnchorCenterY,
+        alignRight: Boolean = alignToRightEdge,
+    ) {
+        preferredAnchorCenterY = anchorCenterY
+        alignToRightEdge = alignRight
+        val parentView = parent as? View ?: return
+        val parentW = parentView.width
+        val parentH = parentView.height
+        if (parentW <= 0 || parentH <= 0) return
+        val padH = (12 * resources.displayMetrics.density).toInt()
+        val padV = (14 * resources.displayMetrics.density).toInt()
+        val targetW = (if (width > 0) width else layoutParams?.width ?: 0)
+            .coerceIn(1, (parentW - padH * 2).coerceAtLeast(1))
+        val maxH = (parentH - padV * 2).coerceAtLeast(100)
+        val wSpec = MeasureSpec.makeMeasureSpec(targetW, MeasureSpec.EXACTLY)
+        val hSpec = MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST)
+        measure(wSpec, hSpec)
+        val measuredH = measuredHeight.coerceIn(1, maxH)
+        val newLeft = if (alignRight) {
+            (parentW - targetW - padH).coerceAtLeast(padH)
+        } else {
+            padH
+        }
+        val desiredTop = if (anchorCenterY != null) {
+            anchorCenterY - measuredH / 2
+        } else {
+            (parentH - measuredH) / 2
+        }
+        val newTop = desiredTop.coerceIn(padV, (parentH - measuredH - padV).coerceAtLeast(padV))
+        layout(newLeft, newTop, newLeft + targetW, newTop + measuredH)
     }
 
     private fun scheduleVisualNotify() {
@@ -64,6 +125,30 @@ class CanvasOverlayHost @JvmOverloads constructor(
             removeCallbacks(visualNotifyRunnable)
             visualNotifyPending = false
         }
+    }
+
+    private fun scheduleLocalRelayout() {
+        if (localRelayoutPending) return
+        localRelayoutPending = true
+        post(localRelayoutRunnable)
+    }
+
+    private fun cancelPendingLocalRelayout() {
+        if (localRelayoutPending) {
+            removeCallbacks(localRelayoutRunnable)
+            localRelayoutPending = false
+        }
+    }
+
+    override fun requestLayout() {
+        if (localRelayoutOnlyWhenActive && isLaidOut && width > 0 && height > 0) {
+            // Re-measure & re-layout ONLY this floating card locally — never wake ViewRootImpl!
+            if (overlayActive) {
+                scheduleLocalRelayout()
+            }
+            return
+        }
+        super.requestLayout()
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
@@ -103,7 +188,7 @@ class CanvasOverlayHost @JvmOverloads constructor(
             super.dispatchDraw(canvas)
         }
         // Intentionally skip ViewRootImpl draw pass — PenManager composites our tiny snapshot
-        // onto SurfaceView inside HAND_WRITING_REPAINT_MODE instead.
+        // onto SurfaceView via adaptive partial refresh instead.
     }
 
     /**
@@ -136,6 +221,7 @@ class CanvasOverlayHost @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         cancelPendingVisualNotify()
+        cancelPendingLocalRelayout()
         super.onDetachedFromWindow()
     }
 }
