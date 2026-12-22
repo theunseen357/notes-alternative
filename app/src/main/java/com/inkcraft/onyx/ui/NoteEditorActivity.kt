@@ -144,7 +144,6 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     private val dialogOverlayShowing: Boolean
         get() = activeDialogCount > 0
     private var popupOverlayShowing = false
-    private var suppressNextFocusRefresh = false
     private var launchingExternalActivity = false
     private var lassoMode = false
     private var studyTapeMode = false
@@ -163,8 +162,6 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
     private var lastCanUndo: Boolean? = null
     private var lastCanRedo: Boolean? = null
-    private var inlinePenSettingsController: InlinePenSettingsController? = null
-    private var inlineEraseSettingsController: InlineEraseSettingsController? = null
     private var gestureBaseViewport: ViewportState = ViewportState.IDENTITY
     private var latestGestureViewport: ViewportState = ViewportState.IDENTITY
     private var panPreviewBitmap: Bitmap? = null
@@ -437,7 +434,6 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 pushStudyTapeBarSnapshotPartial()
             }
         }
-        initInlineToolPopovers()
         penManager.setHandwritingPrimeListener { primed ->
             mainHandler.post {
                 binding.sideRailHost.setHardwareHandwritingPrimed(primed)
@@ -535,7 +531,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && !suppressNextFocusRefresh && !popupOverlayShowing) {
+        if (hasFocus && !popupOverlayShowing) {
             FullscreenHelper.applyFullscreen(this)
         }
         EventBusUtils.safelyPostEvent(penBundle.eventBus, ActivityFocusChangedEvent(hasFocus))
@@ -565,7 +561,6 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         viewportGestureActive = false
         panPreviewGeneration++
         hideAndRecyclePanPreview()
-        dismissInlineToolPopover(restoreExcludes = false)
         binding.interactiveShapeOverlay.cancelAndHide()
         activeQrSession?.close()
         activeQrSession = null
@@ -616,7 +611,6 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         viewportGestureActive = false
         panPreviewGeneration++
         hideAndRecyclePanPreview()
-        dismissInlineToolPopover(restoreExcludes = false)
         binding.interactiveShapeOverlay.cancelAndHide()
         activeQrSession?.close()
         activeQrSession = null
@@ -819,7 +813,6 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
-            binding.toolPopoverBackdrop.isPopoverOpen() -> dismissInlineToolPopover()
             sidebarOpen -> closeNotebooksSidebar(resumeDrawing = true)
             lassoMode -> exitLassoMode()
             studyTapeMode -> exitStudyTapeMode()
@@ -1115,29 +1108,16 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         binding.btnSplitSwap.setOnClickListener { swapSplitTopAndBottom() }
         binding.btnSplitClose.setOnClickListener { closeSplitScreen() }
         binding.btnUndo.setOnClickListener {
-            dismissInlineToolPopover()
             if (lassoMode) exitLassoMode()
             performUndo()
         }
         binding.btnRedo.setOnClickListener {
-            dismissInlineToolPopover()
             if (lassoMode) exitLassoMode()
             performRedo()
         }
 
-        binding.btnCustomizeToolbar.setOnClickListener {
-            dismissInlineToolPopover(restoreExcludes = false)
-            showCustomizeTopBarDialog()
-        }
+        binding.btnCustomizeToolbar.setOnClickListener { showCustomizeTopBarDialog() }
         binding.toolEraser.setOnClickListener { view ->
-            val eraseAlreadyOpen = binding.toolPopoverBackdrop.activeCard === binding.erasePopoverHost
-            if (eraseAlreadyOpen) {
-                dismissInlineToolPopover()
-                return@setOnClickListener
-            }
-            if (binding.toolPopoverBackdrop.isPopoverOpen()) {
-                dismissInlineToolPopover()
-            }
             val wasInStudyTape = studyTapeMode
             val wasInLasso = lassoMode
             val wasErasing = penBundle.isErasing
@@ -1165,7 +1145,6 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             }
         }
         binding.toolLasso.setOnClickListener {
-            dismissInlineToolPopover()
             if (studyTapeMode) exitStudyTapeMode(resumeDrawing = false)
             if (lassoMode) {
                 exitLassoMode()
@@ -1174,7 +1153,6 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             }
         }
         binding.toolStudyTape.setOnClickListener {
-            dismissInlineToolPopover()
             if (lassoMode) exitLassoMode(resumeDrawing = false)
             if (studyTapeMode) {
                 exitStudyTapeMode()
@@ -1450,14 +1428,6 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     }
 
     private fun selectPenSlot(slot: PenSlot, anchor: View) {
-        val penAlreadyOpen = binding.toolPopoverBackdrop.activeCard === binding.penPopoverHost
-        if (penAlreadyOpen && slot.id == activePenSlotId) {
-            dismissInlineToolPopover()
-            return
-        }
-        if (binding.toolPopoverBackdrop.isPopoverOpen()) {
-            dismissInlineToolPopover()
-        }
         val wasInStudyTape = studyTapeMode
         val wasInLasso = lassoMode
         val wasErasing = penBundle.isErasing
@@ -1796,19 +1766,6 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 binding.btnExitZen.layoutParams = lp
             }
         }
-        val popoverGravity = (if (sideRailOnRight) Gravity.END else Gravity.START) or Gravity.CENTER_VERTICAL
-        (binding.penPopoverHost.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
-            if (lp.gravity != popoverGravity) {
-                lp.gravity = popoverGravity
-                binding.penPopoverHost.layoutParams = lp
-            }
-        }
-        (binding.erasePopoverHost.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
-            if (lp.gravity != popoverGravity) {
-                lp.gravity = popoverGravity
-                binding.erasePopoverHost.layoutParams = lp
-            }
-        }
 
         if (reattachSurface) {
             binding.surfaceView.post {
@@ -1885,9 +1842,6 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     }
 
     private fun collectOverlayExcludeViews(): List<View> {
-        if (binding.toolPopoverBackdrop.isPopoverOpen()) {
-            return listOf(binding.toolPopoverBackdrop)
-        }
         val list = mutableListOf<View>()
         if (binding.splitTopPane.visibility == View.VISIBLE) {
             list += binding.splitTopPane
@@ -1962,25 +1916,41 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         }
     }
 
-    private fun initInlineToolPopovers() {
-        binding.penPopoverHost.localRelayoutOnlyWhenActive = true
-        binding.erasePopoverHost.localRelayoutOnlyWhenActive = true
+    private fun showPopupBesideSideRail(popup: BasePopup, anchor: View) {
+        val (screenW, screenH) = computePhysicalDisplaySizePx()
+        val gapPx = (10 * resources.displayMetrics.density).toInt()
+        val edgePadPx = (14 * resources.displayMetrics.density).toInt()
 
-        binding.toolPopoverBackdrop.onOutsideTap = {
-            dismissInlineToolPopover()
-        }
-        binding.penPopoverHost.onOverlayVisualChanged = {
-            pushInlinePopoverSnapshotPartial(binding.penPopoverHost)
-        }
-        binding.erasePopoverHost.onOverlayVisualChanged = {
-            pushInlinePopoverSnapshotPartial(binding.erasePopoverHost)
-        }
+        val desiredW = popup.width.takeIf { it > 0 }
+            ?: resources.getDimensionPixelSize(R.dimen.pen_popup_size)
+        val content = popup.contentView
+        content.measure(
+            View.MeasureSpec.makeMeasureSpec(desiredW, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(screenH - edgePadPx * 2, View.MeasureSpec.AT_MOST),
+        )
+        val popW = content.measuredWidth.takeIf { it > 0 } ?: desiredW
+        val popH = content.measuredHeight.takeIf { it > 0 } ?: (420 * resources.displayMetrics.density).toInt()
 
-        inlinePenSettingsController = InlinePenSettingsController(
-            context = this,
-            binding = binding.inlinePenSettings,
-            host = binding.penPopoverHost,
-            onSlotChanged = {
+        val railLoc = IntArray(2)
+        binding.sideRail.getLocationInWindow(railLoc)
+        val anchorLoc = IntArray(2)
+        anchor.getLocationInWindow(anchorLoc)
+
+        val rawX = if (sideRailOnRight) {
+            railLoc[0] - popW - gapPx
+        } else {
+            railLoc[0] + binding.sideRail.width + gapPx
+        }
+        val x = rawX.coerceIn(edgePadPx, (screenW - popW - edgePadPx).coerceAtLeast(edgePadPx))
+        val anchorCenterY = anchorLoc[1] + anchor.height / 2
+        val y = (anchorCenterY - popH / 2).coerceIn(edgePadPx, (screenH - popH - edgePadPx).coerceAtLeast(edgePadPx))
+        popup.showAtLocation(binding.editorFrameRoot, Gravity.TOP or Gravity.START, x, y)
+    }
+
+    private fun showPenSettingPopup(anchor: View) {
+        val canDelete = toolbarConfig.penSlots.size > 1
+        val popup = PenSettingPopup(this)
+            .setOnChanged {
                 toolbarConfig = toolbarConfig.updatePenSlot(
                     slotId = activePenSlotId,
                     shapeType = penBundle.currentShapeType,
@@ -1990,94 +1960,11 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 )
                 saveUserPrefs()
                 updatePenSlotViewInPlace(activePenSlotId)
-            },
-            onDeleteRequested = {
-                dismissInlineToolPopover()
+            }
+            .setOnDeletePen(canDelete) {
                 deleteActivePenSlot()
-            },
-            onApplyLivePenParams = {
-                runOnPenThread { pm -> pm.applyToolSwitchLight() }
-            },
-        )
-
-        inlineEraseSettingsController = InlineEraseSettingsController(
-            context = this,
-            binding = binding.inlineEraseSettings,
-            host = binding.erasePopoverHost,
-            onEraserChanged = {
-                syncToolButtons()
-                runOnPenThread { pm -> pm.applyToolSwitchLight() }
-            },
-        )
-    }
-
-    private fun computeAnchorCenterYInCanvas(anchor: View): Int {
-        val rootLoc = IntArray(2)
-        val anchorLoc = IntArray(2)
-        binding.surfaceViewRoot.getLocationInWindow(rootLoc)
-        anchor.getLocationInWindow(anchorLoc)
-        return (anchorLoc[1] + anchor.height / 2) - rootLoc[1]
-    }
-
-    private fun pushInlinePopoverSnapshotPartial(host: CanvasOverlayHost) {
-        if (binding.toolPopoverBackdrop.activeCard !== host || !host.overlayActive) return
-        val snap = host.captureSnapshotInParent() ?: return
-        runOnPenThread { pm ->
-            pm.showOrUpdateFloatingOverlayPartial(snap.first, snap.second)
-        }
-    }
-
-    private fun showInlineToolPopover(host: CanvasOverlayHost, anchor: View) {
-        val previous = binding.toolPopoverBackdrop.activeCard
-        if (previous != null && previous !== host) {
-            previous.setOverlayActive(false)
-        }
-        val anchorCenterY = computeAnchorCenterYInCanvas(anchor)
-        host.setOverlayActive(true)
-        binding.toolPopoverBackdrop.setActiveCard(host)
-        // Measure & lay out synchronously (twice if RecyclerView requested a second pass during bind)
-        // WITHOUT calling ViewRootImpl.requestLayout(), then composite ONLY the card rect via partial refresh!
-        host.performLocalRelayoutNow(anchorCenterY = anchorCenterY, alignRight = sideRailOnRight)
-        if (host.isLayoutRequested) {
-            host.performLocalRelayoutNow(anchorCenterY = anchorCenterY, alignRight = sideRailOnRight)
-        }
-        host.clearPendingVisualNotify()
-        val snap = host.captureSnapshotInParent()
-        val excludes = listOf<View>(binding.toolPopoverBackdrop)
-        runOnPenThread { pm ->
-            pm.setExcludeRectViews(excludes)
-            if (snap != null) {
-                pm.showOrUpdateFloatingOverlayPartial(
-                    snap.first,
-                    snap.second,
-                    com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldDeghostOnPopoverTransition(true),
-                )
             }
-        }
-    }
-
-    private fun dismissInlineToolPopover(restoreExcludes: Boolean = true) {
-        val active = binding.toolPopoverBackdrop.activeCard ?: return
-        active.setOverlayActive(false)
-        binding.toolPopoverBackdrop.setActiveCard(null)
-        val excludeViews = if (restoreExcludes) collectOverlayExcludeViews() else null
-        val deghost = restoreExcludes &&
-            com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldDeghostOnPopoverTransition(true)
-        runOnPenThread { pm ->
-            pm.clearFloatingOverlayPartial(deghost)
-            if (excludeViews != null) {
-                pm.setExcludeRectViews(excludeViews)
-                if (!lassoMode && !studyTapeMode && isWindowClearForRawInput()) {
-                    pm.applyToolSwitchLight()
-                }
-            }
-        }
-    }
-
-    private fun showPenSettingPopup(anchor: View) {
-        val canDelete = toolbarConfig.penSlots.size > 1
-        inlinePenSettingsController?.bindCurrentPenState(canDelete)
-        showInlineToolPopover(binding.penPopoverHost, anchor)
+        showPopupBesideSideRail(popup, anchor)
     }
 
     private fun deleteActivePenSlot() {
@@ -2095,8 +1982,17 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     }
 
     private fun showEraseSettingPopup(anchor: View) {
-        inlineEraseSettingsController?.bindCurrentEraseState()
-        showInlineToolPopover(binding.erasePopoverHost, anchor)
+        val popup = EraseSettingPopup(this)
+            .setPenBundle(penBundle)
+            .setOnChanged {
+                syncToolButtons()
+                if (penBundle.isEraseTool) {
+                    applyToolSwitch()
+                } else {
+                    refreshScreen()
+                }
+            }
+        showPopupBesideSideRail(popup, anchor)
     }
 
     // ---- Unified Hardware-Speed Lasso Mode (Strokes + Images: Move, Resize, Crop, Recolor, Duplicate, Copy/Paste, Delete) ----
@@ -3741,7 +3637,6 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     }
 
     private fun togglePalmLock() {
-        dismissInlineToolPopover()
         palmLockEnabled = !palmLockEnabled
         if (palmLockEnabled) {
             TouchUtils.disableFingerTouchOnView(this, surfaceView)
@@ -3754,29 +3649,22 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     }
 
     private fun performFullRefresh() {
-        dismissInlineToolPopover(restoreExcludes = false)
         mainHandler.removeCallbacks(restoreScribbleAfterOverlayRunnable)
         runCatching { EpdController.clearTransientUpdate(true) }
         penManager.createObservable()
             .map { pm ->
-                // Keep PEN_DRAWING(2) active throughout manual Full Refresh (ZERO PEN_PAUSE(3),
-                // ZERO leaveScribbleMode(), ZERO NormalRenderer enablePost(1) teardown!) so
-                // SurfaceFlinger's active handwriting session stays intact and subsequent Side Rail
-                // taps NEVER fall back to full-screen refreshes.
+                pm.setRawDrawingRenderEnabled(false)
                 pm.redrawAllShapesToBitmap()
-                pm.blitFullCanvasKeepingHandwritingState()
+                pm.renderToScreen()
                 pm
             }
             .subscribe({
                 mainHandler.post {
                     binding.sideRailHost.blitImmediatelyIfReady()
                     runCatching {
-                        // Flash the entire 1860x2480 Carta 1200 panel in GC directly.
                         EpdController.repaintEveryThing(UpdateMode.GC)
+                        EpdController.invalidate(window.decorView, UpdateMode.GC)
                     }
-                    // After the ~450ms GC waveform settles, softly send an invisible sub-pixel
-                    // stroke prime so even if GC reset SurfaceFlinger's internal flag (or if no
-                    // stroke was written yet since startup), Side Rail stays 100% flashless!
                     mainHandler.postDelayed({
                         if (isFinishing || isDestroyed || dialogOverlayShowing || popupOverlayShowing || !hasFocus) {
                             return@postDelayed
@@ -3788,11 +3676,9 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                                 armHardwareLassoDash()
                             }
                         } else {
-                            runOnPenThread { pm ->
-                                pm.primeHardwareHandwritingSession(true)
-                            }
+                            resumeAfterToolSwitch()
                         }
-                    }, 550L)
+                    }, 220L)
                 }
             }, { it.printStackTrace() })
     }
@@ -3801,9 +3687,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         dialog: AlertDialog,
         onDismissExtra: (() -> Unit)? = null,
     ) {
-        dismissInlineToolPopover(restoreExcludes = false)
         activeDialogCount++
-        suppressNextFocusRefresh = true
         mainHandler.removeCallbacks(restoreScribbleAfterOverlayRunnable)
         pauseRawDrawing()
         dialog.setOnDismissListener {
@@ -3811,8 +3695,11 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             activeDialogCount = (activeDialogCount - 1).coerceAtLeast(0)
             FullscreenHelper.applyFullscreen(this)
             if (activeDialogCount == 0 && !launchingExternalActivity) {
-                suppressNextFocusRefresh = true
-                scheduleRestoreScribbleAfterOverlay(delayMs = 260L)
+                if (studyTapeMode) {
+                    scheduleRestoreScribbleAfterOverlay(delayMs = PenEvent.POPUP_RESUME_PEN_TIME_MS.toLong())
+                } else if (!lassoMode) {
+                    resumeRawDrawing(true, true, PenEvent.POPUP_RESUME_PEN_TIME_MS)
+                }
             }
         }
         dialog.show()
@@ -4508,7 +4395,6 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
     private fun openNotebooksSidebar() {
         if (sidebarOpen) return
-        dismissInlineToolPopover(restoreExcludes = false)
         if (lassoMode) exitLassoMode()
         sidebarOpen = true
         activeDialogCount++
@@ -5922,20 +5808,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     fun onActivityFocusChangedEvent(event: ActivityFocusChangedEvent) {
         hasFocus = event.hasFocus
         if (hasFocus && penManager.needsRawSessionRestart()) {
-            suppressNextFocusRefresh = false
             requestAttachNoteView()
-            return
-        }
-        if (popupOverlayShowing || dialogOverlayShowing) {
-            // Local popup/dialog already paused raw drawing; skip redundant full-screen RefreshScreenAction.
-            return
-        }
-        if (hasFocus && suppressNextFocusRefresh) {
-            // Returning from our own PenSettingPopup / EraseSettingPopup / editorial dialog:
-            // skip the redundant NormalRenderer.renderToScreen() + enablePost(1) storm and instead
-            // run ONE clean post-overlay applyCurrentPenState() (forceRawDrawingEnabled()).
-            suppressNextFocusRefresh = false
-            scheduleRestoreScribbleAfterOverlay(delayMs = 260L)
             return
         }
         if (!lassoMode) {
@@ -5983,13 +5856,16 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     fun onPopupWindowChangeEvent(event: PopupWindowChangeEvent) {
         if (event.show) {
             popupOverlayShowing = true
-            suppressNextFocusRefresh = true
             mainHandler.removeCallbacks(restoreScribbleAfterOverlayRunnable)
             pauseRawDrawing()
         } else {
             popupOverlayShowing = false
-            suppressNextFocusRefresh = true
-            scheduleRestoreScribbleAfterOverlay(delayMs = 260L)
+            FullscreenHelper.applyFullscreen(this)
+            if (studyTapeMode) {
+                scheduleRestoreScribbleAfterOverlay(delayMs = PenEvent.POPUP_RESUME_PEN_TIME_MS.toLong())
+            } else if (!lassoMode) {
+                resumeRawDrawing(true, true, PenEvent.POPUP_RESUME_PEN_TIME_MS)
+            }
         }
     }
 

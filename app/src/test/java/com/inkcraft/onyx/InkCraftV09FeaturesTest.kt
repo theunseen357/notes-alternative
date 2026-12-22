@@ -308,7 +308,7 @@ class InkCraftV09FeaturesTest {
     }
 
     @Test
-    fun einkPartialRefreshModePreservesHandwritingAcrossFullRefreshAndDeghostsPopoversWithRegal() {
+    fun einkPartialRefreshModeUsesNativeBooxFullRefreshAndPopups() {
         assertEquals(
             com.onyx.android.sdk.api.device.epd.UpdateMode.HAND_WRITING_REPAINT_MODE,
             com.inkcraft.onyx.model.EinkPartialRefreshMode.resolveUpdateMode(hardwareHandwritingPrimed = false),
@@ -317,13 +317,8 @@ class InkCraftV09FeaturesTest {
             com.onyx.android.sdk.api.device.epd.UpdateMode.HAND_WRITING_REPAINT_MODE,
             com.inkcraft.onyx.model.EinkPartialRefreshMode.resolveUpdateMode(hardwareHandwritingPrimed = true),
         )
-        assertEquals(
-            com.onyx.android.sdk.api.device.epd.UpdateMode.REGAL,
-            com.inkcraft.onyx.model.EinkPartialRefreshMode.resolvePopoverDeghostMode(),
-        )
-        assertFalse(com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldPauseRawDrawingForFullRefresh())
+        assertTrue(com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldPauseRawDrawingForFullRefresh())
+        assertTrue(com.inkcraft.onyx.model.EinkPartialRefreshMode.useNativeBooxToolPopups())
         assertFalse(com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldResetImmediatelyAfterPartialPost())
-        assertTrue(com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldDeghostOnPopoverTransition(isOpenOrClose = true))
-        assertFalse(com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldDeghostOnPopoverTransition(isOpenOrClose = false))
     }
 }
