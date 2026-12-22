@@ -98,7 +98,8 @@ public class PenSettingPopup extends BasePopup {
         int desiredW = context.getResources().getDimensionPixelSize(R.dimen.pen_popup_size);
         setWidth(Math.min(desiredW, maxW));
         setHeight(WindowManager.LayoutParams.WRAP_CONTENT);
-        setFocusable(true);
+        setFocusable(false);
+        setTouchable(true);
         setOutsideTouchable(true);
         setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
 

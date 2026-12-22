@@ -2,12 +2,14 @@ package com.inkcraft.onyx.ui
 
 import android.app.Activity
 import android.app.Application
+import android.app.Dialog
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.view.Window
 import android.view.WindowManager
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -93,6 +95,44 @@ object FullscreenHelper {
 
         installBottomSwipeSuppression(activity, decorView)
         enforceOnyxGesturePolicy(blockBottom = true)
+    }
+
+    /**
+     * Shows a modal [Dialog] without allowing Android SystemUI to reveal the bottom navigation bar.
+     */
+    @JvmStatic
+    fun showDialogImmersive(dialog: Dialog) {
+        val win = dialog.window
+        if (win != null) {
+            win.setFlags(
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            )
+            applyImmersiveToWindow(win)
+        }
+        dialog.show()
+        if (win != null) {
+            applyImmersiveToWindow(win)
+            win.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        }
+    }
+
+    private fun applyImmersiveToWindow(window: Window) {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val decorView = window.decorView
+        val controller = WindowInsetsControllerCompat(window, decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+        @Suppress("DEPRECATION")
+        decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            )
     }
 
     private fun installBottomSwipeSuppression(activity: Activity, decorView: View) {

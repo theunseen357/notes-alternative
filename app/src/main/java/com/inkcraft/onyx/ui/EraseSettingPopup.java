@@ -82,7 +82,8 @@ public class EraseSettingPopup extends BasePopup {
         setContentView(binding.getRoot());
         setWidth(ResManager.getDimens(R.dimen.pen_popup_size));
         setHeight(WindowManager.LayoutParams.WRAP_CONTENT);
-        setFocusable(true);
+        setFocusable(false);
+        setTouchable(true);
         setOutsideTouchable(true);
         GradientDrawable drawable = new GradientDrawable();
         drawable.setColor(Color.WHITE);

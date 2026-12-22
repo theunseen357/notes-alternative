@@ -308,7 +308,7 @@ class InkCraftV09FeaturesTest {
     }
 
     @Test
-    fun einkPartialRefreshModeUsesNativeBooxFullRefreshAndPopups() {
+    fun einkPartialRefreshModeUsesSingleGcFullRefreshAndNonFocusablePopups() {
         assertEquals(
             com.onyx.android.sdk.api.device.epd.UpdateMode.HAND_WRITING_REPAINT_MODE,
             com.inkcraft.onyx.model.EinkPartialRefreshMode.resolveUpdateMode(hardwareHandwritingPrimed = false),
@@ -317,8 +317,9 @@ class InkCraftV09FeaturesTest {
             com.onyx.android.sdk.api.device.epd.UpdateMode.HAND_WRITING_REPAINT_MODE,
             com.inkcraft.onyx.model.EinkPartialRefreshMode.resolveUpdateMode(hardwareHandwritingPrimed = true),
         )
-        assertTrue(com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldPauseRawDrawingForFullRefresh())
-        assertTrue(com.inkcraft.onyx.model.EinkPartialRefreshMode.useNativeBooxToolPopups())
+        assertFalse(com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldPauseRawDrawingForFullRefresh())
+        assertTrue(com.inkcraft.onyx.model.EinkPartialRefreshMode.useSingleHardwareGcForFullRefresh())
+        assertTrue(com.inkcraft.onyx.model.EinkPartialRefreshMode.useNativeNonFocusableToolPopups())
         assertFalse(com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldResetImmediatelyAfterPartialPost())
     }
 }

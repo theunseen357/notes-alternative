@@ -144,6 +144,9 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     private val dialogOverlayShowing: Boolean
         get() = activeDialogCount > 0
     private var popupOverlayShowing = false
+    private var activeToolPopup: BasePopup? = null
+    private var swallowingOutsidePopupTouch = false
+    private var lastPopupOutsideDownTime = -1L
     private var launchingExternalActivity = false
     private var lassoMode = false
     private var studyTapeMode = false
@@ -561,6 +564,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         viewportGestureActive = false
         panPreviewGeneration++
         hideAndRecyclePanPreview()
+        activeToolPopup?.takeIf { it.isShowing }?.dismiss()
+        activeToolPopup = null
         binding.interactiveShapeOverlay.cancelAndHide()
         activeQrSession?.close()
         activeQrSession = null
@@ -611,6 +616,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         viewportGestureActive = false
         panPreviewGeneration++
         hideAndRecyclePanPreview()
+        activeToolPopup?.takeIf { it.isShowing }?.dismiss()
+        activeToolPopup = null
         binding.interactiveShapeOverlay.cancelAndHide()
         activeQrSession?.close()
         activeQrSession = null
@@ -687,6 +694,25 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (swallowingOutsidePopupTouch) {
+            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                swallowingOutsidePopupTouch = false
+            }
+            return true
+        }
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            val popup = activeToolPopup
+            if (popup != null && popup.isShowing) {
+                popup.dismiss()
+                swallowingOutsidePopupTouch = true
+                return true
+            }
+            if (lastPopupOutsideDownTime >= 0L && ev.downTime == lastPopupOutsideDownTime) {
+                lastPopupOutsideDownTime = -1L
+                swallowingOutsidePopupTouch = true
+                return true
+            }
+        }
         if (isStylusEvent(ev) && !isTouchInsideSideRail(ev)) {
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN,
@@ -813,6 +839,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
+            activeToolPopup?.isShowing == true -> activeToolPopup?.dismiss()
             sidebarOpen -> closeNotebooksSidebar(resumeDrawing = true)
             lassoMode -> exitLassoMode()
             studyTapeMode -> exitStudyTapeMode()
@@ -1917,6 +1944,17 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     }
 
     private fun showPopupBesideSideRail(popup: BasePopup, anchor: View) {
+        activeToolPopup?.takeIf { it.isShowing }?.dismiss()
+        activeToolPopup = popup
+        popup.setOnDismissListener {
+            val downTime = popup.lastOutsideTouchDownTime
+            if (downTime >= 0L) {
+                lastPopupOutsideDownTime = downTime
+            }
+            if (activeToolPopup === popup) {
+                activeToolPopup = null
+            }
+        }
         val (screenW, screenH) = computePhysicalDisplaySizePx()
         val gapPx = (10 * resources.displayMetrics.density).toInt()
         val edgePadPx = (14 * resources.displayMetrics.density).toInt()
@@ -1986,11 +2024,6 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             .setPenBundle(penBundle)
             .setOnChanged {
                 syncToolButtons()
-                if (penBundle.isEraseTool) {
-                    applyToolSwitch()
-                } else {
-                    refreshScreen()
-                }
             }
         showPopupBesideSideRail(popup, anchor)
     }
@@ -3649,44 +3682,25 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     }
 
     private fun performFullRefresh() {
-        mainHandler.removeCallbacks(restoreScribbleAfterOverlayRunnable)
-        runCatching { EpdController.clearTransientUpdate(true) }
-        penManager.createObservable()
-            .map { pm ->
-                pm.setRawDrawingRenderEnabled(false)
+        activeToolPopup?.takeIf { it.isShowing }?.dismiss()
+        if (!penBundle.isEnablePenUpRefresh) {
+            runOnPenThread { pm ->
                 pm.redrawAllShapesToBitmap()
-                pm.renderToScreen()
-                pm
+                pm.renderToScreenWithMode(UpdateMode.GC)
             }
-            .subscribe({
-                mainHandler.post {
-                    binding.sideRailHost.blitImmediatelyIfReady()
-                    runCatching {
-                        EpdController.repaintEveryThing(UpdateMode.GC)
-                        EpdController.invalidate(window.decorView, UpdateMode.GC)
-                    }
-                    mainHandler.postDelayed({
-                        if (isFinishing || isDestroyed || dialogOverlayShowing || popupOverlayShowing || !hasFocus) {
-                            return@postDelayed
-                        }
-                        if (studyTapeMode) {
-                            armStudyTapeDash()
-                        } else if (lassoMode) {
-                            if (binding.lassoOverlay.visibility != View.VISIBLE) {
-                                armHardwareLassoDash()
-                            }
-                        } else {
-                            resumeAfterToolSwitch()
-                        }
-                    }, 220L)
-                }
-            }, { it.printStackTrace() })
+            return
+        }
+        // Exact native Boox bottom-bar Full Refresh: ONE single hardware GC pass via
+        // EpdController.repaintEveryThing(UpdateMode.GC) — fast, sharp, zero extra flash,
+        // and keeps PEN_DRAWING active so Side Rail taps stay flashless afterward too.
+        runCatching { EpdController.repaintEveryThing(UpdateMode.GC) }
     }
 
     private fun showCustomDialogPausingRawDrawing(
         dialog: AlertDialog,
         onDismissExtra: (() -> Unit)? = null,
     ) {
+        activeToolPopup?.takeIf { it.isShowing }?.dismiss()
         activeDialogCount++
         mainHandler.removeCallbacks(restoreScribbleAfterOverlayRunnable)
         pauseRawDrawing()
@@ -3702,7 +3716,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 }
             }
         }
-        dialog.show()
+        FullscreenHelper.showDialogImmersive(dialog)
     }
 
     // ---- Paper Editorial Settings Sheet ----
@@ -5860,7 +5874,6 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             pauseRawDrawing()
         } else {
             popupOverlayShowing = false
-            FullscreenHelper.applyFullscreen(this)
             if (studyTapeMode) {
                 scheduleRestoreScribbleAfterOverlay(delayMs = PenEvent.POPUP_RESUME_PEN_TIME_MS.toLong())
             } else if (!lassoMode) {

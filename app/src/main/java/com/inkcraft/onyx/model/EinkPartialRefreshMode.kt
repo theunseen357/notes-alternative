@@ -4,11 +4,12 @@ import com.onyx.android.sdk.api.device.epd.UpdateMode
 
 /**
  * Pure decision policy for Boox Go 10.3 (SDM680) E-Ink refresh behavior:
- *  1. Manual Full Refresh uses Boox's original full GC refresh (`setRawDrawingRenderEnabled(false)`,
- *     `NormalRenderer` full-grayscale redraw, `EpdController.repaintEveryThing(UpdateMode.GC)` +
- *     `EpdController.invalidate(window.decorView, UpdateMode.GC)`).
- *  2. Pen Settings and Eraser Settings use Boox's native Android `PopupWindow` (`PenSettingPopup` /
- *     `EraseSettingPopup`) so Boox's native compositor handles opening and closing cleanly.
+ *  1. Manual Full Refresh triggers ONE direct hardware GC pass (`EpdController.repaintEveryThing(UpdateMode.GC)`)
+ *     matching Boox's own bottom-bar Full Refresh button — fast, sharp, zero extra flash, and zero
+ *     `PEN_PAUSE` teardown.
+ *  2. Pen Settings and Eraser Settings use native non-focusable `PopupWindow`s (`setFocusable(false)`,
+ *     `setOutsideTouchable(true)`) so Android SystemUI never pops up the bottom navigation bar or
+ *     triggers full-screen window focus refreshes on open/close.
  *  3. Lightweight Side Rail and Study Tape partial updates keep `HAND_WRITING_REPAINT_MODE` without
  *     calling `resetViewUpdateMode` immediately after `unlockCanvasAndPost`.
  */
@@ -20,10 +21,13 @@ object EinkPartialRefreshMode {
     }
 
     @JvmStatic
-    fun shouldPauseRawDrawingForFullRefresh(): Boolean = true
+    fun shouldPauseRawDrawingForFullRefresh(): Boolean = false
 
     @JvmStatic
-    fun useNativeBooxToolPopups(): Boolean = true
+    fun useSingleHardwareGcForFullRefresh(): Boolean = true
+
+    @JvmStatic
+    fun useNativeNonFocusableToolPopups(): Boolean = true
 
     @JvmStatic
     fun shouldResetImmediatelyAfterPartialPost(): Boolean = false
