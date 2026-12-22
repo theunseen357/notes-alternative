@@ -153,6 +153,11 @@ public class PenManager {
     private final Paint lassoDragHandleStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint lassoDragImgPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
 
+    private final Object floatingOverlayLock = new Object();
+    @Nullable
+    private Bitmap floatingOverlayBitmap = null;
+    private final Rect floatingOverlayRect = new Rect();
+
     public interface PageStateListener {
         void onPageStateChanged(boolean canUndo, boolean canRedo, int shapeCount, boolean mutated);
     }
@@ -612,6 +617,8 @@ public class PenManager {
             }
         }
         setRawDrawingRenderEnabled(true);
+        forceRawDrawingEnabled();
+        enterHardwareScribbleLock();
         recordHistoryBeforeMutation(before);
         return true;
     }
@@ -651,6 +658,7 @@ public class PenManager {
         setRawDrawingRenderEnabled(true);
         setRawInputReaderEnable(true);
         forceRawDrawingEnabled();
+        enterHardwareScribbleLock();
     }
 
     @WorkerThread
@@ -1238,7 +1246,12 @@ public class PenManager {
         boolean needsBoldTemplate = !hasPdfBackground && tpl != null && tpl != PageTemplate.BLANK;
 
         Bitmap existing = getRenderContext().bitmap;
+        boolean hasFloatingOverlay;
+        synchronized (floatingOverlayLock) {
+            hasFloatingOverlay = floatingOverlayBitmap != null && !floatingOverlayBitmap.isRecycled();
+        }
         if (!needsBoldTemplate
+                && !hasFloatingOverlay
                 && !splitModeEnabled
                 && !viewportState.isZoomed()
                 && existing != null
@@ -2215,7 +2228,139 @@ public class PenManager {
             StudyTapeRenderer.drawStudyTapesInRect(c, paneTapes, false, pageDirty);
             c.restoreToCount(save);
         }
+        drawFloatingOverlayIfPresent(getCanvas(), screenFill);
         return screenFill;
+    }
+
+    private void drawFloatingOverlayIfPresent(@NonNull Canvas canvas, @Nullable RectF screenClipRect) {
+        synchronized (floatingOverlayLock) {
+            if (floatingOverlayBitmap == null
+                    || floatingOverlayBitmap.isRecycled()
+                    || floatingOverlayRect.isEmpty()) {
+                return;
+            }
+            if (screenClipRect != null && !RectF.intersects(screenClipRect, new RectF(floatingOverlayRect))) {
+                return;
+            }
+            int save = canvas.save();
+            if (screenClipRect != null) {
+                canvas.clipRect(screenClipRect);
+            }
+            canvas.drawBitmap(floatingOverlayBitmap, null, floatingOverlayRect, null);
+            canvas.restoreToCount(save);
+        }
+    }
+
+    @WorkerThread
+    private void redrawScreenRectToBitmap(@NonNull Rect screenRect) {
+        Bitmap bitmap = getRenderContext().bitmap;
+        if (bitmap == null || screenRect.isEmpty()) {
+            return;
+        }
+        Rect clamped = new Rect(screenRect);
+        if (!clamped.intersect(0, 0, bitmap.getWidth(), bitmap.getHeight()) || clamped.isEmpty()) {
+            return;
+        }
+        if (splitModeEnabled) {
+            for (int i = 0; i < 2; i++) {
+                boolean top = (i == 0);
+                Rect pane = getPaneRect(top);
+                Rect inter = new Rect(clamped);
+                if (!inter.intersect(pane) || inter.isEmpty()) {
+                    continue;
+                }
+                ViewportState vp = getViewportState(top);
+                RectF pageRect = new RectF(
+                        vp.screenToPageX(inter.left),
+                        vp.screenToPageY(inter.top - pane.top),
+                        vp.screenToPageX(inter.right),
+                        vp.screenToPageY(inter.bottom - pane.top));
+                redrawDirtyRegionToBitmap(top, pageRect);
+            }
+            Canvas c = getCanvas();
+            int save = c.save();
+            c.clipRect(clamped);
+            drawSplitDividerLine(c, bitmap.getWidth());
+            c.restoreToCount(save);
+            drawFloatingOverlayIfPresent(c, new RectF(clamped));
+        } else {
+            ViewportState vp = getViewportState(false);
+            RectF pageRect = new RectF(
+                    vp.screenToPageX(clamped.left),
+                    vp.screenToPageY(clamped.top),
+                    vp.screenToPageX(clamped.right),
+                    vp.screenToPageY(clamped.bottom));
+            redrawDirtyRegionToBitmap(false, pageRect);
+        }
+    }
+
+    /**
+     * Composites a compact floating action bar (e.g. Study Tape bar) onto the SurfaceView using
+     * ONLY a localized HAND_WRITING_REPAINT_MODE partial refresh over its screen rect — keeping
+     * Onyx hardware scribble mode (`enablePost = 0`, `PEN_DRAWING = 2`) locked with ZERO full-screen refresh!
+     */
+    @WorkerThread
+    public void showOrUpdateFloatingOverlayPartial(@NonNull Bitmap overlayBmp, @NonNull Rect screenRect) {
+        Rect dirty = new Rect(screenRect);
+        Bitmap oldBmp;
+        synchronized (floatingOverlayLock) {
+            oldBmp = floatingOverlayBitmap;
+            if (!floatingOverlayRect.isEmpty()) {
+                dirty.union(floatingOverlayRect);
+            }
+            floatingOverlayBitmap = overlayBmp;
+            floatingOverlayRect.set(screenRect);
+        }
+        if (oldBmp != null && oldBmp != overlayBmp && !oldBmp.isRecycled()) {
+            oldBmp.recycle();
+        }
+        Bitmap bitmap = getRenderContext().bitmap;
+        if (bitmap == null || dirty.isEmpty()) {
+            return;
+        }
+        dirty.inset(-4, -4);
+        if (!dirty.intersect(0, 0, bitmap.getWidth(), bitmap.getHeight()) || dirty.isEmpty()) {
+            return;
+        }
+        redrawScreenRectToBitmap(dirty);
+        try {
+            refreshPartial(new RectF(dirty));
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    /**
+     * Removes the floating action bar and restores ONLY the page pixels underneath it via
+     * HAND_WRITING_REPAINT_MODE partial refresh — ZERO `leaveScribbleMode`, ZERO full-screen refresh!
+     */
+    @WorkerThread
+    public void clearFloatingOverlayPartial() {
+        Rect oldRect = new Rect();
+        Bitmap oldBmp;
+        synchronized (floatingOverlayLock) {
+            oldBmp = floatingOverlayBitmap;
+            oldRect.set(floatingOverlayRect);
+            floatingOverlayBitmap = null;
+            floatingOverlayRect.setEmpty();
+        }
+        if (oldBmp != null && !oldBmp.isRecycled()) {
+            oldBmp.recycle();
+        }
+        Bitmap bitmap = getRenderContext().bitmap;
+        if (bitmap == null || oldRect.isEmpty()) {
+            return;
+        }
+        oldRect.inset(-4, -4);
+        if (!oldRect.intersect(0, 0, bitmap.getWidth(), bitmap.getHeight()) || oldRect.isEmpty()) {
+            return;
+        }
+        redrawScreenRectToBitmap(oldRect);
+        try {
+            refreshPartial(new RectF(oldRect));
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
     }
 
     private RectF computeDiffDirtyRect(List<Shape> oldList, List<Shape> newList) {
@@ -2273,6 +2418,13 @@ public class PenManager {
         splitPageStateListener = null;
         clearImageBitmapCache();
         recycleLassoDragBitmaps();
+        synchronized (floatingOverlayLock) {
+            if (floatingOverlayBitmap != null && !floatingOverlayBitmap.isRecycled()) {
+                floatingOverlayBitmap.recycle();
+            }
+            floatingOverlayBitmap = null;
+            floatingOverlayRect.setEmpty();
+        }
         viewportState = ViewportState.Companion.getIDENTITY();
         currentPdfPath = null;
         currentPdfPageIndex = -1;
@@ -2677,6 +2829,36 @@ public class PenManager {
     }
 
     /**
+     * Restores full Onyx hardware raw drawing state AND explicitly locks SurfaceFlinger's
+     * scribble fast-path (`EpdController.enterScribbleMode(surfaceView)` == `enablePost(sv, 0)`).
+     * Call this AFTER a full GC refresh, popup dismissal, dialog dismissal, or page settle so
+     * Side Rail and Study Tape partial updates stay flashless immediately without needing a
+     * physical pen stroke first.
+     */
+    @WorkerThread
+    public void applyCurrentPenStateAndLockScribble() {
+        applyCurrentPenState();
+        enterHardwareScribbleLock();
+    }
+
+    /**
+     * Explicitly locks Onyx's hardware scribble fast-path (`enablePost(surfaceView, 0)`), matching
+     * what Onyx's native driver enters on stylus ACTION_DOWN and what `AppTouchRender.openDrawing()`
+     * calls. Eliminates full-screen flashes on SideRailSurfaceHost & Study Tape partial refreshes
+     * after any `leaveScribbleMode` / `NormalRenderer` / `repaintEveryThing(GC)` call!
+     */
+    @WorkerThread
+    public void enterHardwareScribbleLock() {
+        SurfaceView sv = getSurfaceView();
+        if (sv != null && isHostSurfaceValid(sv) && isRawDrawingRenderEnabled()) {
+            try {
+                EpdController.enterScribbleMode(sv);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /**
      * Lightweight tool switch (Pen <-> Pen or Pen <-> Eraser): updates ONLY TouchHelper pen/eraser
      * parameters without re-rendering or blitting the full SurfaceView bitmap (zero canvas refresh!).
      */
@@ -2731,6 +2913,7 @@ public class PenManager {
             }
             drawPaneStudyTapes(c, false, bitmap.getWidth(), bitmap.getHeight());
         }
+        drawFloatingOverlayIfPresent(c, null);
     }
 
     @WorkerThread

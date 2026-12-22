@@ -425,6 +425,16 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         binding.sideRailScroll.setOnScrollChangeListener { _, _, _, _, _ ->
             binding.sideRailHost.requestSurfaceBlit()
         }
+        binding.studyTapeHost.onOverlayVisualChanged = {
+            if (studyTapeMode) {
+                pushStudyTapeBarSnapshotPartial()
+            }
+        }
+        binding.studyTapeBar.setOnScrollChangeListener { _, _, _, _, _ ->
+            if (studyTapeMode) {
+                pushStudyTapeBarSnapshotPartial()
+            }
+        }
         deviceReceiver.enable(this, true)
         setNeedReceiveFloatButtonTouchStatus(true)
         EventBusUtils.ensureRegister(penManager.eventBus, this)
@@ -1811,10 +1821,10 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 }
             }
         }
-        (binding.studyTapeBar.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+        (binding.studyTapeHost.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
             if (lp.topMargin != actionBarTop) {
                 lp.topMargin = actionBarTop
-                binding.studyTapeBar.layoutParams = lp
+                binding.studyTapeHost.layoutParams = lp
             }
         }
         (binding.topStatusCluster.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
@@ -1830,8 +1840,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         if (binding.splitTopPane.visibility == View.VISIBLE) {
             list += binding.splitTopPane
         }
-        if (binding.studyTapeBar.visibility == View.VISIBLE) {
-            list += binding.studyTapeBar
+        if (studyTapeMode) {
+            list += binding.studyTapeHost
         }
         if (binding.btnZoomReset.visibility == View.VISIBLE) {
             list += binding.btnZoomReset
@@ -2103,8 +2113,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 list += Rect(0, dockBottom, rootW, dockBottom + h)
             }
         }
-        if (binding.studyTapeBar.visibility == View.VISIBLE) {
-            val bar = binding.studyTapeBar
+        if (studyTapeMode) {
+            val bar = binding.studyTapeHost
             if (bar.width > 0 && bar.height > 0) {
                 val left = (bar.left - halo).coerceAtLeast(0)
                 val top = (bar.top - halo).coerceAtLeast(0)
@@ -2437,26 +2447,21 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     private fun enterStudyTapeMode() {
         studyTapeMode = true
         studyTapeDeleteMode = false
-        binding.studyTapeBar.visibility = View.VISIBLE
         syncFloatingOverlayPositions()
+        binding.studyTapeHost.setOverlayActive(true)
+        applyStudyTapeBarButtonStyles()
         syncToolButtons()
-        // Briefly pause raw render ONLY while entering Study Tape mode so the floating action island paints cleanly.
-        penManager.createObservable()
-            .map { pm ->
-                pm.setRawDrawingRenderEnabled(false)
-                pm
+        // Zero leaveScribbleMode / zero ViewRootImpl draw: composite ONLY the compact top bar
+        // via HAND_WRITING_REPAINT_MODE partial refresh while keeping enablePost=0 locked!
+        drawEraseHandler?.setLassoDashMode(true)
+        val excludes = computeLassoExcludeRects()
+        val snap = binding.studyTapeHost.captureSnapshotInParent()
+        runOnPenThread { pm ->
+            if (snap != null) {
+                pm.showOrUpdateFloatingOverlayPartial(snap.first, snap.second)
             }
-            .subscribe({
-                mainHandler.post {
-                    if (!studyTapeMode) return@post
-                    syncStudyTapeBarUi()
-                    mainHandler.postDelayed({
-                        if (studyTapeMode) {
-                            armStudyTapeDash()
-                        }
-                    }, 35L)
-                }
-            }, { it.printStackTrace() })
+            pm.applyLassoDashParams(excludes)
+        }
     }
 
     private fun exitStudyTapeMode(resumeDrawing: Boolean = true) {
@@ -2464,45 +2469,56 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         studyTapeMode = false
         studyTapeDeleteMode = false
         drawEraseHandler?.setLassoDashMode(false)
-        binding.studyTapeBar.visibility = View.GONE
+        binding.studyTapeHost.setOverlayActive(false)
         syncToolButtons()
         val excludeViews = collectOverlayExcludeViews()
-        penManager.createObservable()
-            .map { pm ->
-                pm.clearHardwareRawOverlay()
-                pm.setExcludeRectViews(excludeViews)
-                pm
+        // Zero leaveScribbleMode / zero ViewRootImpl invalidate: restore ONLY the tiny top bar
+        // rect via HAND_WRITING_REPAINT_MODE partial refresh and switch back to the active tool live!
+        runOnPenThread { pm ->
+            pm.clearFloatingOverlayPartial()
+            pm.setExcludeRectViews(excludeViews)
+            if (resumeDrawing) {
+                pm.applyToolSwitchLight()
+                pm.enterHardwareScribbleLock()
             }
-            .subscribe({
-                mainHandler.post {
-                    runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.DU) }
-                    if (resumeDrawing) {
-                        scheduleRestoreScribbleAfterOverlay(delayMs = 80L)
-                    }
-                }
-            }, { it.printStackTrace() })
+        }
     }
 
     private fun armStudyTapeDash() {
         if (!studyTapeMode) return
         drawEraseHandler?.setLassoDashMode(true)
         val excludes = computeLassoExcludeRects()
+        applyStudyTapeBarButtonStyles()
+        val snap = binding.studyTapeHost.captureSnapshotInParent()
         runOnPenThread { pm ->
+            if (snap != null) {
+                pm.showOrUpdateFloatingOverlayPartial(snap.first, snap.second)
+            }
             pm.applyLassoDashParams(excludes)
         }
-        syncStudyTapeBarUi()
     }
 
-    private fun syncStudyTapeBarUi() {
-        if (binding.studyTapeBar.visibility != View.VISIBLE) return
+    private fun applyStudyTapeBarButtonStyles() {
         val black = ContextCompat.getColor(this, R.color.black)
         val white = ContextCompat.getColor(this, R.color.white)
         binding.btnTapeDeleteMode.setBackgroundResource(
             if (studyTapeDeleteMode) R.drawable.bg_island_active else R.drawable.bg_editorial_pill_btn,
         )
         binding.btnTapeDeleteMode.setTextColor(if (studyTapeDeleteMode) white else black)
-        binding.studyTapeBar.invalidate()
-        runCatching { EpdController.invalidate(binding.studyTapeBar, UpdateMode.DU) }
+    }
+
+    private fun pushStudyTapeBarSnapshotPartial() {
+        if (!studyTapeMode) return
+        val snap = binding.studyTapeHost.captureSnapshotInParent() ?: return
+        runOnPenThread { pm ->
+            pm.showOrUpdateFloatingOverlayPartial(snap.first, snap.second)
+        }
+    }
+
+    private fun syncStudyTapeBarUi() {
+        if (!studyTapeMode) return
+        applyStudyTapeBarButtonStyles()
+        pushStudyTapeBarSnapshotPartial()
     }
 
     private fun handleStudyTapeStroke(touchPointList: TouchPointList) {
@@ -5695,20 +5711,17 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         }
         if (studyTapeMode) {
             armStudyTapeDash()
-            binding.sideRailHost.requestSurfaceBlit()
             return
         }
         if (lassoMode) {
             if (binding.lassoOverlay.visibility != View.VISIBLE) {
                 armHardwareLassoDash()
             }
-            binding.sideRailHost.requestSurfaceBlit()
             return
         }
         runOnPenThread { pm ->
-            pm.applyCurrentPenState()
+            pm.applyCurrentPenStateAndLockScribble()
         }
-        binding.sideRailHost.requestSurfaceBlit()
     }
 
     private fun resumeRawDrawing(resumeRender: Boolean, resumeInput: Boolean, delayResumePenTime: Int) {
@@ -5745,7 +5758,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         hasFocus = hasWindowFocus()
         if (lassoMode) return
         runOnPenThread { pm ->
-            pm.applyCurrentPenState()
+            pm.applyCurrentPenStateAndLockScribble()
         }
     }
 
