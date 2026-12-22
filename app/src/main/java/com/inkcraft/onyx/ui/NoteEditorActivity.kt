@@ -2041,6 +2041,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         if (host.isLayoutRequested) {
             host.performLocalRelayoutNow(anchorCenterY = anchorCenterY, alignRight = sideRailOnRight)
         }
+        host.clearPendingVisualNotify()
         val snap = host.captureSnapshotInParent()
         val excludes = listOf<View>(binding.toolPopoverBackdrop)
         runOnPenThread { pm ->
@@ -2049,7 +2050,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 pm.showOrUpdateFloatingOverlayPartial(
                     snap.first,
                     snap.second,
-                    com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldScrubOnPopoverTransition(true),
+                    com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldDeghostOnPopoverTransition(true),
                 )
             }
         }
@@ -2060,10 +2061,10 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         active.setOverlayActive(false)
         binding.toolPopoverBackdrop.setActiveCard(null)
         val excludeViews = if (restoreExcludes) collectOverlayExcludeViews() else null
-        val scrubClean = restoreExcludes &&
-            com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldScrubOnPopoverTransition(true)
+        val deghost = restoreExcludes &&
+            com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldDeghostOnPopoverTransition(true)
         runOnPenThread { pm ->
-            pm.clearFloatingOverlayPartial(scrubClean)
+            pm.clearFloatingOverlayPartial(deghost)
             if (excludeViews != null) {
                 pm.setExcludeRectViews(excludeViews)
                 if (!lassoMode && !studyTapeMode && isWindowClearForRawInput()) {

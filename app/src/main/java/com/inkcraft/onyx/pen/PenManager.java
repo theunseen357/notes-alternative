@@ -158,6 +158,8 @@ public class PenManager {
     @Nullable
     private Bitmap floatingOverlayBitmap = null;
     private final Rect floatingOverlayRect = new Rect();
+    @Nullable
+    private Runnable pendingRegionDeghostRunnable = null;
 
     private volatile boolean hardwareHandwritingPrimed = false;
     @Nullable
@@ -2378,7 +2380,7 @@ public class PenManager {
     public void showOrUpdateFloatingOverlayPartial(
             @NonNull Bitmap overlayBmp,
             @NonNull Rect screenRect,
-            boolean scrubDeghostRegion) {
+            boolean deghostRegion) {
         Rect dirty = new Rect(screenRect);
         Bitmap oldBmp;
         synchronized (floatingOverlayLock) {
@@ -2400,14 +2402,15 @@ public class PenManager {
         if (!dirty.intersect(0, 0, bitmap.getWidth(), bitmap.getHeight()) || dirty.isEmpty()) {
             return;
         }
-        if (scrubDeghostRegion) {
-            performLocalizedDeghostScrub(dirty);
-        }
+        cancelPendingLocalizedDeghost();
         redrawScreenRectToBitmap(dirty);
         try {
             refreshPartialStrict(new RectF(dirty));
         } catch (Exception e) {
             e.printStackTrace();
+        }
+        if (deghostRegion) {
+            scheduleLocalizedRegalDeghost(dirty);
         }
     }
 
@@ -2421,7 +2424,7 @@ public class PenManager {
     }
 
     @WorkerThread
-    public void clearFloatingOverlayPartial(boolean scrubDeghostRegion) {
+    public void clearFloatingOverlayPartial(boolean deghostRegion) {
         Rect oldRect = new Rect();
         Bitmap oldBmp;
         synchronized (floatingOverlayLock) {
@@ -2441,63 +2444,63 @@ public class PenManager {
         if (!oldRect.intersect(0, 0, bitmap.getWidth(), bitmap.getHeight()) || oldRect.isEmpty()) {
             return;
         }
+        cancelPendingLocalizedDeghost();
         redrawScreenRectToBitmap(oldRect);
-        if (scrubDeghostRegion) {
-            performLocalizedDeghostScrub(oldRect);
-        }
         try {
             refreshPartialStrict(new RectF(oldRect));
         } catch (Exception e) {
             e.printStackTrace();
         }
+        if (deghostRegion) {
+            scheduleLocalizedRegalDeghost(oldRect);
+        }
+    }
+
+    private void cancelPendingLocalizedDeghost() {
+        SurfaceView sv = getSurfaceView();
+        Runnable prev;
+        synchronized (floatingOverlayLock) {
+            prev = pendingRegionDeghostRunnable;
+            pendingRegionDeghostRunnable = null;
+        }
+        if (sv != null && prev != null) {
+            sv.removeCallbacks(prev);
+        }
     }
 
     /**
-     * Clears 100% of E-Ink ghosting strictly inside [dirtyRect] (leaving the rest of the notebook
-     * untouched and flashless) by driving ONLY those pixels BLACK -> WHITE in HAND_WRITING_REPAINT_MODE
-     * before the final crisp card or restored notebook pixels are posted.
+     * Schedules a single flashless Carta 1200 Regal regional refresh strictly over [dirtyRect] on
+     * the UI thread right after RenderThread latches the final SurfaceView frame — ZERO blank white
+     * frame, ZERO sleep lag, ZERO full-screen refresh!
      */
-    @WorkerThread
-    private void performLocalizedDeghostScrub(@NonNull Rect dirtyRect) {
-        if (dirtyRect.isEmpty()) {
-            return;
-        }
-        blitSolidRectOnSurface(dirtyRect, Color.BLACK);
-        try {
-            Thread.sleep(EinkPartialRefreshMode.POPOVER_SCRUB_BLACK_HOLD_MS);
-        } catch (InterruptedException ignored) {
-        }
-        blitSolidRectOnSurface(dirtyRect, Color.WHITE);
-        try {
-            Thread.sleep(EinkPartialRefreshMode.POPOVER_SCRUB_WHITE_HOLD_MS);
-        } catch (InterruptedException ignored) {
-        }
-    }
-
-    @WorkerThread
-    private void blitSolidRectOnSurface(@NonNull Rect dirtyRect, int fillColor) {
+    private void scheduleLocalizedRegalDeghost(@NonNull Rect dirtyRect) {
         SurfaceView sv = getSurfaceView();
-        Bitmap bitmap = getRenderContext().bitmap;
-        if (sv == null || bitmap == null || !isHostSurfaceValid(sv) || dirtyRect.isEmpty()) {
+        if (sv == null || !isHostSurfaceValid(sv) || dirtyRect.isEmpty()) {
             return;
         }
-        applySurfaceUpdateMode(EinkPartialRefreshMode.resolveUpdateMode(hardwareHandwritingPrimed));
-        Canvas canvas = CanvasUtils.lockHardwareCanvas(sv.getHolder(), dirtyRect);
-        if (canvas == null) {
-            return;
+        final Rect region = new Rect(dirtyRect);
+        Runnable task = () -> {
+            synchronized (floatingOverlayLock) {
+                pendingRegionDeghostRunnable = null;
+            }
+            if (!sv.isAttachedToWindow() || !isHostSurfaceValid(sv)) {
+                return;
+            }
+            try {
+                EpdController.refreshScreenRegion(
+                        sv,
+                        region.left,
+                        region.top,
+                        region.right,
+                        region.bottom,
+                        EinkPartialRefreshMode.resolvePopoverDeghostMode());
+            } catch (Throwable ignored) {
+            }
+        };
+        synchronized (floatingOverlayLock) {
+            pendingRegionDeghostRunnable = task;
         }
-        try {
-            Rect full = new Rect(0, 0, bitmap.getWidth(), bitmap.getHeight());
-            canvas.drawBitmap(bitmap, full, full, null);
-            Paint fill = new Paint();
-            fill.setStyle(Paint.Style.FILL);
-            fill.setColor(fillColor);
-            canvas.drawRect(dirtyRect, fill);
-        } catch (Exception e) {
-            e.printStackTrace();
-        } finally {
-            sv.getHolder().unlockCanvasAndPost(canvas);
-        }
+        sv.postDelayed(task, EinkPartialRefreshMode.POPOVER_REGAL_CLEANUP_DELAY_MS);
     }
 
     /**
@@ -2573,6 +2576,7 @@ public class PenManager {
         splitPageStateListener = null;
         clearImageBitmapCache();
         recycleLassoDragBitmaps();
+        cancelPendingLocalizedDeghost();
         synchronized (floatingOverlayLock) {
             if (floatingOverlayBitmap != null && !floatingOverlayBitmap.isRecycled()) {
                 floatingOverlayBitmap.recycle();

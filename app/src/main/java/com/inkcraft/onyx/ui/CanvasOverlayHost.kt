@@ -77,8 +77,21 @@ class CanvasOverlayHost @JvmOverloads constructor(
         scheduleVisualNotify()
     }
 
+    fun clearPendingVisualNotify() {
+        cancelPendingVisualNotify()
+    }
+
+    private fun forceLayoutTree(view: View) {
+        view.forceLayout()
+        if (view is android.view.ViewGroup) {
+            for (i in 0 until view.childCount) {
+                forceLayoutTree(view.getChildAt(i))
+            }
+        }
+    }
+
     /**
-     * Synchronously measures and lays out this card's subtree beside the Side Rail (near
+     * Synchronously measures and lays out this card's entire subtree beside the Side Rail (near
      * [anchorCenterY] when provided) WITHOUT calling `ViewRootImpl.requestLayout()`.
      */
     fun performLocalRelayoutNow(
@@ -96,6 +109,7 @@ class CanvasOverlayHost @JvmOverloads constructor(
         val targetW = (if (width > 0) width else layoutParams?.width ?: 0)
             .coerceIn(1, (parentW - padH * 2).coerceAtLeast(1))
         val maxH = (parentH - padV * 2).coerceAtLeast(100)
+        forceLayoutTree(this)
         val wSpec = MeasureSpec.makeMeasureSpec(targetW, MeasureSpec.EXACTLY)
         val hSpec = MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST)
         measure(wSpec, hSpec)
@@ -142,7 +156,8 @@ class CanvasOverlayHost @JvmOverloads constructor(
 
     override fun requestLayout() {
         if (localRelayoutOnlyWhenActive && isLaidOut && width > 0 && height > 0) {
-            // Re-measure & re-layout ONLY this floating card locally — never wake ViewRootImpl!
+            // Keep local layout flag accurate without propagating requestLayout() to ViewRootImpl!
+            forceLayout()
             if (overlayActive) {
                 scheduleLocalRelayout()
             }

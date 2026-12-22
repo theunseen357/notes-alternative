@@ -73,6 +73,9 @@ class InlinePenSettingsController(
                 }
             }
         })
+        // Pre-bind adapters immediately at onCreate so initial View layout populates all icons &
+        // swatches before the very first tap (zero blank-card race!).
+        bindCurrentPenState(canDelete = true)
     }
 
     fun bindCurrentPenState(canDelete: Boolean) {
@@ -364,6 +367,7 @@ class InlineEraseSettingsController(
         binding.minus.setOnClickListener { updateEraseWidth(getClickEraseWidthPercent(false)) }
         binding.plus.setOnClickListener { updateEraseWidth(getClickEraseWidthPercent(true)) }
         bindTrackCheckListener()
+        bindCurrentEraseState()
     }
 
     fun bindCurrentEraseState() {
