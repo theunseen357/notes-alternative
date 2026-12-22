@@ -26,8 +26,6 @@ public class StrokeStyleChangeAction extends BaseAction<StrokeStyleChangeAction>
         final StrokeStyleChangeRequest request = new StrokeStyleChangeRequest(getPenManager())
                 .setShapeType(shapeType)
                 .setTexture(texture);
-        request.setPauseRawDraw(false);
-        request.setRenderToScreen(false);
         request.execute();
         return request;
     }

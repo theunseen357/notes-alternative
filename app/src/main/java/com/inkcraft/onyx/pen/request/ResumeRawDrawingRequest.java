@@ -46,21 +46,16 @@ public class ResumeRawDrawingRequest extends RxRequest {
         }
         ThreadUtils.mySleep(delayResumePenTimeMs);
         penManager.syncCurrentLimitAndExcludeRects();
+        penManager.applyErasePenParams();
         penManager.setPenUpRefreshEnabled(getPenBundle().isEnablePenUpRefresh());
         penManager.setPenUpRefreshTimeMs(getPenBundle().getPenUpRefreshTimeMs());
-        penManager.applyErasePenParams();
-        if (resumeRawInputReader && resumeRawDrawingRender) {
-            penManager.forceRawDrawingEnabled();
-            penManager.primeHardwareHandwritingSession(true);
+        if (resumeRawInputReader) {
+            penManager.setRawInputReaderEnable(true);
+        }
+        if (resumeRawDrawingRender) {
+            penManager.setRawDrawingRenderEnabled(true);
         } else {
-            if (resumeRawInputReader) {
-                penManager.setRawInputReaderEnable(true);
-            }
-            if (resumeRawDrawingRender) {
-                penManager.setRawDrawingRenderEnabled(true);
-            } else {
-                penManager.setRawDrawingRenderEnabled(false);
-            }
+            penManager.setRawDrawingRenderEnabled(false);
         }
     }
 

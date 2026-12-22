@@ -18,7 +18,6 @@ import androidx.annotation.WorkerThread;
 
 import com.inkcraft.onyx.data.PdfPageRenderer;
 import com.inkcraft.onyx.model.ContinuousPageMapper;
-import com.inkcraft.onyx.model.EinkPartialRefreshMode;
 import com.inkcraft.onyx.model.PageHistory;
 import com.inkcraft.onyx.model.PageImage;
 import com.inkcraft.onyx.model.PageTemplate;
@@ -154,21 +153,6 @@ public class PenManager {
     private final Paint lassoDragHandleStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint lassoDragImgPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
 
-    private final Object floatingOverlayLock = new Object();
-    @Nullable
-    private Bitmap floatingOverlayBitmap = null;
-    private final Rect floatingOverlayRect = new Rect();
-
-    private volatile boolean hardwareHandwritingPrimed = false;
-    @Nullable
-    private volatile HandwritingPrimeListener handwritingPrimeListener = null;
-    @Nullable
-    private volatile UpdateMode appliedSurfaceUpdateMode = null;
-
-    public interface HandwritingPrimeListener {
-        void onHandwritingPrimedChanged(boolean primed);
-    }
-
     public interface PageStateListener {
         void onPageStateChanged(boolean canUndo, boolean canRedo, int shapeCount, boolean mutated);
     }
@@ -202,57 +186,6 @@ public class PenManager {
 
     public void setPageStateListener(PageStateListener listener) {
         this.pageStateListener = listener;
-    }
-
-    public void setHandwritingPrimeListener(@Nullable HandwritingPrimeListener listener) {
-        this.handwritingPrimeListener = listener;
-        if (listener != null) {
-            listener.onHandwritingPrimedChanged(hardwareHandwritingPrimed);
-        }
-    }
-
-    public boolean isHardwareHandwritingPrimed() {
-        return hardwareHandwritingPrimed;
-    }
-
-    public void markHardwareHandwritingPrimed() {
-        setHardwareHandwritingPrimed(true);
-    }
-
-    public void setHardwareHandwritingPrimed(boolean primed) {
-        if (this.hardwareHandwritingPrimed == primed) {
-            return;
-        }
-        this.hardwareHandwritingPrimed = primed;
-        HandwritingPrimeListener listener = this.handwritingPrimeListener;
-        if (listener != null) {
-            listener.onHandwritingPrimedChanged(primed);
-        }
-    }
-
-    private void applySurfaceUpdateMode(@Nullable UpdateMode mode) {
-        SurfaceView sv = getSurfaceView();
-        if (sv == null) {
-            appliedSurfaceUpdateMode = null;
-            return;
-        }
-        if (mode == null) {
-            if (appliedSurfaceUpdateMode != null) {
-                appliedSurfaceUpdateMode = null;
-                try {
-                    EpdController.resetViewUpdateMode(sv);
-                } catch (Throwable ignored) {
-                }
-            }
-            return;
-        }
-        if (appliedSurfaceUpdateMode != mode) {
-            appliedSurfaceUpdateMode = mode;
-            try {
-                EpdController.setViewDefaultUpdateMode(sv, mode);
-            } catch (Throwable ignored) {
-            }
-        }
     }
 
     public void setSplitPageStateListener(PageStateListener listener) {
@@ -472,19 +405,6 @@ public class PenManager {
 
     @WorkerThread
     public void updatePageTapesAndRender(boolean topPane, @Nullable List<StudyTape> tapes) {
-        updatePageTapesPartial(topPane, tapes, null);
-    }
-
-    /**
-     * Updates Study Tape state and performs a localized partial E-Ink refresh ONLY over
-     * [dirtyPageRect] (using HAND_WRITING_REPAINT_MODE while keeping hardware raw drawing armed),
-     * eliminating full-screen flashes when revealing, hiding, adding, or deleting a Study Tape!
-     */
-    @WorkerThread
-    public void updatePageTapesPartial(
-            boolean topPane,
-            @Nullable List<StudyTape> tapes,
-            @Nullable RectF dirtyPageRect) {
         boolean targetTop = splitModeEnabled && topPane;
         List<StudyTape> dst = targetTop ? splitPageTapes : pageTapes;
         synchronized (dst) {
@@ -493,28 +413,10 @@ public class PenManager {
                 dst.addAll(tapes);
             }
         }
-        getRenderContext().eraseArgs = null;
-        Bitmap bitmap = getRenderContext().bitmap;
-        RectF screenDirty = (dirtyPageRect != null) ? panePageRectToScreen(dirtyPageRect, targetTop) : null;
-        if (dirtyPageRect != null && screenDirty != null && bitmap != null
-                && !shouldUseFullRefresh(screenDirty, bitmap.getWidth(), bitmap.getHeight())) {
-            RectF refreshScreenRect = redrawDirtyRegionToBitmap(targetTop, dirtyPageRect);
-            try {
-                if (refreshScreenRect != null) {
-                    refreshPartial(refreshScreenRect);
-                    return;
-                }
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
-        }
-        boolean wasRaw = isRawDrawingRenderEnabled();
         setRawDrawingRenderEnabled(false);
+        getRenderContext().eraseArgs = null;
         redrawAllShapesToBitmap();
         renderToScreen();
-        if (wasRaw) {
-            setRawDrawingRenderEnabled(true);
-        }
     }
 
     public List<PageImage> getPaneImagesSnapshot(boolean topPane) {
@@ -679,7 +581,6 @@ public class PenManager {
             }
         }
         setRawDrawingRenderEnabled(true);
-        forceRawDrawingEnabled();
         recordHistoryBeforeMutation(before);
         return true;
     }
@@ -709,7 +610,6 @@ public class PenManager {
         }
         Rect limitRect = ViewUtils.localVisibleRect(getSurfaceView());
         List<Rect> excludes = excludeRects != null ? new ArrayList<>(excludeRects) : new ArrayList<>();
-        ensureNonEmptyExcludeRects(excludes, getSurfaceView());
         PenBundle.getInstance().setExcludeRectList(excludes);
         getTouchHelper().setLimitRect(limitRect, excludes);
         setBrushRawDrawingEnabled(true);
@@ -761,25 +661,8 @@ public class PenManager {
                 }
             }
         }
-        ensureNonEmptyExcludeRects(excludeRectList, sv);
         PenBundle.getInstance().setExcludeRectList(excludeRectList);
         getTouchHelper().setLimitRect(limitRect, excludeRectList);
-    }
-
-    /**
-     * Onyx `RawInputReader.setExcludeRect(List)` skips native updates when the list is empty,
-     * leaving previous exclude rects active! Providing a 1x1 bottom-right sentinel pixel forces
-     * Onyx to unconditionally overwrite/clear any prior exclude region (e.g. a dismissed popover).
-     */
-    private static void ensureNonEmptyExcludeRects(@NonNull List<Rect> excludeRectList, @Nullable SurfaceView sv) {
-        if (!excludeRectList.isEmpty() || sv == null) {
-            return;
-        }
-        int w = sv.getWidth();
-        int h = sv.getHeight();
-        if (w > 2 && h > 2) {
-            excludeRectList.add(new Rect(w - 1, h - 1, w, h));
-        }
     }
 
     /**
@@ -934,7 +817,10 @@ public class PenManager {
         lassoDragFloatBitmap = floatBmp;
         lassoLastBlittedScreenRect.set(padded);
 
-        applySurfaceUpdateMode(UpdateMode.ANIMATION_MONO);
+        try {
+            EpdController.setViewDefaultUpdateMode(sv, UpdateMode.ANIMATION_MONO);
+        } catch (Throwable ignored) {
+        }
         blitLassoDragFrame(selScreen);
     }
 
@@ -952,7 +838,13 @@ public class PenManager {
 
     @WorkerThread
     public void endLassoDragPreview() {
-        applySurfaceUpdateMode(null);
+        SurfaceView sv = getSurfaceView();
+        if (sv != null) {
+            try {
+                EpdController.resetViewUpdateMode(sv);
+            } catch (Throwable ignored) {
+            }
+        }
         recycleLassoDragBitmaps();
     }
 
@@ -1315,12 +1207,7 @@ public class PenManager {
         boolean needsBoldTemplate = !hasPdfBackground && tpl != null && tpl != PageTemplate.BLANK;
 
         Bitmap existing = getRenderContext().bitmap;
-        boolean hasFloatingOverlay;
-        synchronized (floatingOverlayLock) {
-            hasFloatingOverlay = floatingOverlayBitmap != null && !floatingOverlayBitmap.isRecycled();
-        }
         if (!needsBoldTemplate
-                && !hasFloatingOverlay
                 && !splitModeEnabled
                 && !viewportState.isZoomed()
                 && existing != null
@@ -2182,6 +2069,7 @@ public class PenManager {
     private void applyRestoredShapes(boolean topPane, List<Shape> restored, boolean mutated) {
         List<Shape> targetList = topPane ? splitDrawShape : drawShape;
         RectF dirty = computeDiffDirtyRect(targetList, restored);
+        setRawDrawingRenderEnabled(false);
         getRenderContext().eraseArgs = null;
         targetList.clear();
         for (Shape s : restored) {
@@ -2194,8 +2082,6 @@ public class PenManager {
         RectF screenDirty = panePageRectToScreen(dirty, topPane);
         if (dirty != null && screenDirty != null && bitmap != null
                 && !shouldUseFullRefresh(screenDirty, bitmap.getWidth(), bitmap.getHeight())) {
-            // Keep hardware raw drawing armed (skip setRawDrawingRenderEnabled(false) / PEN_PAUSE)
-            // so partial Undo/Redo refreshes ONLY the single undone stroke's rect, never the full screen!
             RectF refreshScreenRect = redrawDirtyRegionToBitmap(topPane, dirty);
             try {
                 if (refreshScreenRect != null) {
@@ -2203,22 +2089,12 @@ public class PenManager {
                 }
             } catch (Exception e) {
                 e.printStackTrace();
-                boolean wasRaw = isRawDrawingRenderEnabled();
-                setRawDrawingRenderEnabled(false);
                 redrawAllShapesToBitmap();
                 renderToScreen();
-                if (wasRaw) {
-                    setRawDrawingRenderEnabled(true);
-                }
             }
         } else {
-            boolean wasRaw = isRawDrawingRenderEnabled();
-            setRawDrawingRenderEnabled(false);
             redrawAllShapesToBitmap();
             renderToScreen();
-            if (wasRaw) {
-                setRawDrawingRenderEnabled(true);
-            }
         }
         if (topPane) {
             notifySplitPageState(mutated);
@@ -2281,155 +2157,7 @@ public class PenManager {
             renderToBitmap(intersecting);
             c.restoreToCount(save);
         }
-        List<StudyTape> paneTapes = getPageTapesSnapshot(topPane);
-        if (!paneTapes.isEmpty()) {
-            Canvas c = getCanvas();
-            int save = c.save();
-            c.clipRect(screenFill);
-            ViewportState vp = getViewportState(topPane);
-            if (paneRect.top != 0) {
-                c.translate(0f, paneRect.top);
-            }
-            if (vp.isZoomed()) {
-                c.translate(vp.getOffsetX(), vp.getOffsetY());
-                c.scale(vp.getScale(), vp.getScale());
-            }
-            StudyTapeRenderer.drawStudyTapesInRect(c, paneTapes, false, pageDirty);
-            c.restoreToCount(save);
-        }
-        drawFloatingOverlayIfPresent(getCanvas(), screenFill);
         return screenFill;
-    }
-
-    private void drawFloatingOverlayIfPresent(@NonNull Canvas canvas, @Nullable RectF screenClipRect) {
-        synchronized (floatingOverlayLock) {
-            if (floatingOverlayBitmap == null
-                    || floatingOverlayBitmap.isRecycled()
-                    || floatingOverlayRect.isEmpty()) {
-                return;
-            }
-            if (screenClipRect != null && !RectF.intersects(screenClipRect, new RectF(floatingOverlayRect))) {
-                return;
-            }
-            int save = canvas.save();
-            if (screenClipRect != null) {
-                canvas.clipRect(screenClipRect);
-            }
-            canvas.drawBitmap(floatingOverlayBitmap, null, floatingOverlayRect, null);
-            canvas.restoreToCount(save);
-        }
-    }
-
-    @WorkerThread
-    private void redrawScreenRectToBitmap(@NonNull Rect screenRect) {
-        Bitmap bitmap = getRenderContext().bitmap;
-        if (bitmap == null || screenRect.isEmpty()) {
-            return;
-        }
-        Rect clamped = new Rect(screenRect);
-        if (!clamped.intersect(0, 0, bitmap.getWidth(), bitmap.getHeight()) || clamped.isEmpty()) {
-            return;
-        }
-        if (splitModeEnabled) {
-            for (int i = 0; i < 2; i++) {
-                boolean top = (i == 0);
-                Rect pane = getPaneRect(top);
-                Rect inter = new Rect(clamped);
-                if (!inter.intersect(pane) || inter.isEmpty()) {
-                    continue;
-                }
-                ViewportState vp = getViewportState(top);
-                RectF pageRect = new RectF(
-                        vp.screenToPageX(inter.left),
-                        vp.screenToPageY(inter.top - pane.top),
-                        vp.screenToPageX(inter.right),
-                        vp.screenToPageY(inter.bottom - pane.top));
-                redrawDirtyRegionToBitmap(top, pageRect);
-            }
-            Canvas c = getCanvas();
-            int save = c.save();
-            c.clipRect(clamped);
-            drawSplitDividerLine(c, bitmap.getWidth());
-            c.restoreToCount(save);
-            drawFloatingOverlayIfPresent(c, new RectF(clamped));
-        } else {
-            ViewportState vp = getViewportState(false);
-            RectF pageRect = new RectF(
-                    vp.screenToPageX(clamped.left),
-                    vp.screenToPageY(clamped.top),
-                    vp.screenToPageX(clamped.right),
-                    vp.screenToPageY(clamped.bottom));
-            redrawDirtyRegionToBitmap(false, pageRect);
-        }
-    }
-
-    /**
-     * Composites a compact floating action bar (e.g. Study Tape bar) onto the SurfaceView using
-     * ONLY a localized HAND_WRITING_REPAINT_MODE partial refresh over its screen rect — keeping
-     * Onyx PEN_DRAWING(2) active with ZERO full-screen refresh.
-     */
-    @WorkerThread
-    public void showOrUpdateFloatingOverlayPartial(@NonNull Bitmap overlayBmp, @NonNull Rect screenRect) {
-        Rect dirty = new Rect(screenRect);
-        Bitmap oldBmp;
-        synchronized (floatingOverlayLock) {
-            oldBmp = floatingOverlayBitmap;
-            if (!floatingOverlayRect.isEmpty()) {
-                dirty.union(floatingOverlayRect);
-            }
-            floatingOverlayBitmap = overlayBmp;
-            floatingOverlayRect.set(screenRect);
-        }
-        if (oldBmp != null && oldBmp != overlayBmp && !oldBmp.isRecycled()) {
-            oldBmp.recycle();
-        }
-        Bitmap bitmap = getRenderContext().bitmap;
-        if (bitmap == null || dirty.isEmpty()) {
-            return;
-        }
-        dirty.inset(-6, -6);
-        if (!dirty.intersect(0, 0, bitmap.getWidth(), bitmap.getHeight()) || dirty.isEmpty()) {
-            return;
-        }
-        redrawScreenRectToBitmap(dirty);
-        try {
-            refreshPartialStrict(new RectF(dirty));
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
-    }
-
-    /**
-     * Removes the floating action bar and restores ONLY the page pixels underneath it via
-     * localized partial refresh — ZERO `leaveScribbleMode`, ZERO full-screen refresh.
-     */
-    @WorkerThread
-    public void clearFloatingOverlayPartial() {
-        Rect oldRect = new Rect();
-        Bitmap oldBmp;
-        synchronized (floatingOverlayLock) {
-            oldBmp = floatingOverlayBitmap;
-            oldRect.set(floatingOverlayRect);
-            floatingOverlayBitmap = null;
-            floatingOverlayRect.setEmpty();
-        }
-        if (oldBmp != null && !oldBmp.isRecycled()) {
-            oldBmp.recycle();
-        }
-        Bitmap bitmap = getRenderContext().bitmap;
-        if (bitmap == null || oldRect.isEmpty()) {
-            return;
-        }
-        oldRect.inset(-6, -6);
-        if (!oldRect.intersect(0, 0, bitmap.getWidth(), bitmap.getHeight()) || oldRect.isEmpty()) {
-            return;
-        }
-        redrawScreenRectToBitmap(oldRect);
-        try {
-            refreshPartialStrict(new RectF(oldRect));
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
     }
 
     private RectF computeDiffDirtyRect(List<Shape> oldList, List<Shape> newList) {
@@ -2487,20 +2215,10 @@ public class PenManager {
         splitPageStateListener = null;
         clearImageBitmapCache();
         recycleLassoDragBitmaps();
-        synchronized (floatingOverlayLock) {
-            if (floatingOverlayBitmap != null && !floatingOverlayBitmap.isRecycled()) {
-                floatingOverlayBitmap.recycle();
-            }
-            floatingOverlayBitmap = null;
-            floatingOverlayRect.setEmpty();
-        }
         viewportState = ViewportState.Companion.getIDENTITY();
         currentPdfPath = null;
         currentPdfPageIndex = -1;
         pageStateListener = null;
-        handwritingPrimeListener = null;
-        hardwareHandwritingPrimed = false;
-        appliedSurfaceUpdateMode = null;
         surfaceView = null;
         hostSurfaceAttached = false;
         rawSessionNeedsRestart = false;
@@ -2511,8 +2229,6 @@ public class PenManager {
 
     @WorkerThread
     public void releaseRawSession() {
-        setHardwareHandwritingPrimed(false);
-        appliedSurfaceUpdateMode = null;
         rawSessionNeedsRestart = true;
         hostSurfaceAttached = false;
         lastAttachedGlobalRect.setEmpty();
@@ -2551,8 +2267,6 @@ public class PenManager {
             return;
         }
         surfaceView = view;
-        appliedSurfaceUpdateMode = null;
-        setHardwareHandwritingPrimed(false);
         if (!preserveBitmap) {
             viewportState = viewportState.clamped(
                     view.getWidth(),
@@ -2608,9 +2322,7 @@ public class PenManager {
         }
         Rect limitRect = new Rect(0, 0, sv.getWidth(), sv.getHeight());
         List<Rect> excludes = PenBundle.getInstance().getExcludeRectList();
-        List<Rect> resolved = excludes != null ? new ArrayList<>(excludes) : new ArrayList<>();
-        ensureNonEmptyExcludeRects(resolved, sv);
-        th.setLimitRect(limitRect, resolved);
+        th.setLimitRect(limitRect, excludes != null ? new ArrayList<>(excludes) : new ArrayList<>());
     }
 
     private static boolean isHostSurfaceValid(SurfaceView view) {
@@ -2802,9 +2514,6 @@ public class PenManager {
 
     @WorkerThread
     public void setRawDrawingEnabled(final boolean enable) {
-        if (!enable) {
-            setHardwareHandwritingPrimed(false);
-        }
         if (getTouchHelper() == null) {
             return;
         }
@@ -2814,9 +2523,6 @@ public class PenManager {
 
     @WorkerThread
     public void setRawDrawingRenderEnabled(final boolean enable) {
-        if (!enable) {
-            setHardwareHandwritingPrimed(false);
-        }
         if (getTouchHelper() == null) {
             return;
         }
@@ -2913,101 +2619,6 @@ public class PenManager {
     }
 
     /**
-     * Restores full Onyx hardware raw drawing state (`PEN_DRAWING = 2`) and primes SurfaceFlinger's
-     * hardware handwriting session via an invisible sub-pixel corner stroke cycle so Side Rail and
-     * partial updates stay flashless immediately without requiring a physical stylus stroke first.
-     */
-    @WorkerThread
-    public void applyCurrentPenStateAndLockScribble() {
-        applyCurrentPenState();
-        primeHardwareHandwritingSession(true);
-    }
-
-    /**
-     * Sends an invisible 0.5px background-colored hardware stroke cycle directly to Onyx
-     * SurfaceFlinger's handwriting compositor (`startStroke`/`finishStroke` + `moveTo`/`quadTo`/`penUp`),
-     * optionally restoring the active brush/eraser parameters right afterward.
-     */
-    @WorkerThread
-    public void primeHardwareHandwritingSession(boolean restoreActiveToolParams) {
-        SurfaceView sv = getSurfaceView();
-        TouchHelper th = getTouchHelper();
-        if (sv == null || th == null || !isHostSurfaceValid(sv) || !isRawDrawingRenderEnabled()) {
-            return;
-        }
-        int svW = sv.getWidth();
-        int svH = sv.getHeight();
-        if (svW <= 8 || svH <= 8) {
-            return;
-        }
-        float viewX = svW - 2f;
-        float viewY = svH - 2f;
-        int bgColor = Color.WHITE;
-        Bitmap bmp = getRenderContext().bitmap;
-        if (bmp != null && !bmp.isRecycled()) {
-            int px = Math.max(0, Math.min(bmp.getWidth() - 1, Math.round(viewX)));
-            int py = Math.max(0, Math.min(bmp.getHeight() - 1, Math.round(viewY)));
-            bgColor = bmp.getPixel(px, py) | 0xFF000000;
-        }
-        try {
-            EpdController.setStrokeStyle(TouchHelper.STROKE_STYLE_PENCIL);
-            EpdController.setStrokeColor(bgColor);
-            EpdController.setStrokeWidth(0.5f);
-
-            float[] epdPt = new float[]{viewX, viewY};
-            try {
-                EpdController.mapToEpd(sv, new float[]{viewX, viewY}, epdPt);
-            } catch (Throwable ignored) {
-            }
-            float nowMs = (float) (android.os.SystemClock.uptimeMillis() & 0xFFFFFL);
-            float tinyPressure = 1f;
-            try {
-                float maxP = EpdController.getMaxTouchPressure();
-                if (maxP > 0f) {
-                    tinyPressure = Math.max(1f, maxP * 0.01f);
-                }
-            } catch (Throwable ignored) {
-            }
-            try {
-                EpdController.startStroke(0.5f, epdPt[0], epdPt[1], tinyPressure, 1f, nowMs);
-                EpdController.finishStroke(0.5f, epdPt[0], epdPt[1], 0f, 1f, nowMs + 1f);
-            } catch (Throwable ignored) {
-            }
-            try {
-                EpdController.moveTo(sv, viewX, viewY, 0.5f);
-                EpdController.quadTo(sv, viewX, viewY, UpdateMode.DU);
-                EpdController.penUp();
-            } catch (Throwable ignored) {
-            }
-            setHardwareHandwritingPrimed(true);
-        } catch (Throwable ignored) {
-        } finally {
-            if (restoreActiveToolParams) {
-                try {
-                    applyErasePenParams();
-                    setRawInputReaderEnable(true);
-                } catch (Throwable ignored) {
-                }
-            }
-        }
-    }
-
-    /**
-     * Lightweight tool switch (Pen <-> Pen or Pen <-> Eraser): updates ONLY TouchHelper pen/eraser
-     * parameters without re-rendering or blitting the full SurfaceView bitmap (zero canvas refresh!).
-     */
-    @WorkerThread
-    public void applyToolSwitchLight() {
-        if (getTouchHelper() == null) {
-            return;
-        }
-        getRenderContext().eraseArgs = null;
-        activeRenderMode(InteractiveMode.SCRIBBLE);
-        applyErasePenParams();
-        setRawInputReaderEnable(true);
-    }
-
-    /**
      * Tool brush/erase switch: keep shape bitmap, apply current pen attrs, then blit to screen.
      */
     @WorkerThread
@@ -3047,21 +2658,10 @@ public class PenManager {
             }
             drawPaneStudyTapes(c, false, bitmap.getWidth(), bitmap.getHeight());
         }
-        drawFloatingOverlayIfPresent(c, null);
     }
 
     @WorkerThread
     public void refreshPartial(@NonNull RectF refreshRect) throws Exception {
-        refreshPartialImpl(refreshRect, true);
-    }
-
-    @WorkerThread
-    public void refreshPartialStrict(@NonNull RectF refreshRect) throws Exception {
-        refreshPartialImpl(refreshRect, false);
-    }
-
-    @WorkerThread
-    private void refreshPartialImpl(@NonNull RectF refreshRect, boolean allowFullFallback) throws Exception {
         RendererHelper.RenderContext context = getRenderContext();
         Bitmap bitmap = context.bitmap;
         if (bitmap == null) {
@@ -3073,22 +2673,20 @@ public class PenManager {
         if (!padded.intersect(0f, 0f, bitmap.getWidth(), bitmap.getHeight()) || padded.isEmpty()) {
             return;
         }
-        if (allowFullFallback && shouldUseFullRefresh(padded, bitmap.getWidth(), bitmap.getHeight())) {
+        if (shouldUseFullRefresh(padded, bitmap.getWidth(), bitmap.getHeight())) {
             context.clipRect = null;
             activeRenderMode(InteractiveMode.SCRIBBLE);
             renderToScreen();
             return;
         }
         try {
-            UpdateMode partialMode = EinkPartialRefreshMode.resolveUpdateMode(hardwareHandwritingPrimed);
-            applySurfaceUpdateMode(partialMode);
+            EpdController.setViewDefaultUpdateMode(getSurfaceView(), UpdateMode.HAND_WRITING_REPAINT_MODE);
             context.clipRect = padded;
             activeRenderMode(InteractiveMode.SCRIBBLE_PARTIAL_REFRESH);
-            getRendererHelper().renderToScreen(getCurrentMode(), getSurfaceView(), getRenderContext());
+            renderToScreen();
         } finally {
             context.clipRect = null;
-            // Do NOT call resetViewUpdateMode(sv) here: lockHardwareCanvas posts asynchronously via
-            // GPU RenderThread, so resetting immediately races SurfaceFlinger back to Regal/GC!
+            EpdController.resetViewUpdateMode(getSurfaceView());
             activeRenderMode(InteractiveMode.SCRIBBLE);
         }
     }
@@ -3221,8 +2819,7 @@ public class PenManager {
         getTouchHelper().setStrokeWidth(strokeWidthPx);
     }
 
-    @WorkerThread
-    public void forceRawDrawingEnabled() {
+    private void forceRawDrawingEnabled() {
         if (getTouchHelper() == null) {
             return;
         }
@@ -3282,22 +2879,30 @@ public class PenManager {
 
     @WorkerThread
     public void renderToScreen() {
-        if (getCurrentMode() != InteractiveMode.SCRIBBLE_PARTIAL_REFRESH) {
-            // Reset any sticky DU / HAND_WRITING_REPAINT_MODE before full-page NormalRenderer blits
-            // so page loads, zoom commits, and manual full refreshes render at full Regal quality.
-            applySurfaceUpdateMode(null);
-        }
         getRendererHelper().renderToScreen(getCurrentMode(), getSurfaceView(), getRenderContext());
     }
 
     /**
      * Posts the already-rendered offscreen bitmap to SurfaceView using an explicit E-Ink waveform
-     * (e.g. flashless UpdateMode.REGAL or full UpdateMode.GC to scrub A2 ghosting).
+     * (e.g. flashless UpdateMode.REGAL or full UpdateMode.GC to scrub A2 ghosting), then restores
+     * HAND_WRITING_REPAINT_MODE for 0ms stylus writing.
      */
     @WorkerThread
     public void renderToScreenWithMode(@NonNull UpdateMode mode) {
-        applySurfaceUpdateMode(mode);
-        getRendererHelper().renderToScreen(getCurrentMode(), getSurfaceView(), getRenderContext());
+        SurfaceView sv = getSurfaceView();
+        if (sv != null) {
+            try {
+                EpdController.setViewDefaultUpdateMode(sv, mode);
+            } catch (Throwable ignored) {
+            }
+        }
+        renderToScreen();
+        if (sv != null) {
+            try {
+                EpdController.setViewDefaultUpdateMode(sv, UpdateMode.HAND_WRITING_REPAINT_MODE);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     @WorkerThread

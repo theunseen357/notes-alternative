@@ -23,8 +23,6 @@ public class StrokeColorChangeAction extends BaseAction<StrokeColorChangeAction>
     private StrokeColorChangeRequest change() throws Exception {
         final StrokeColorChangeRequest request = new StrokeColorChangeRequest(getPenManager())
                 .setColor(color);
-        request.setPauseRawDraw(false);
-        request.setRenderToScreen(false);
         request.execute();
         return request;
     }

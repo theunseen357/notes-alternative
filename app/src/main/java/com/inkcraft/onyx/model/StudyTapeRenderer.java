@@ -23,76 +23,8 @@ public final class StudyTapeRenderer {
     private static final float MIN_TAPE_HEIGHT_PX = 44f;
     private static final float VERTICAL_PAD_PX = 10f;
     private static final float HORIZONTAL_PAD_PX = 8f;
-    public static final float DIRTY_RECT_PAD_PX = 20f;
 
     private StudyTapeRenderer() {
-    }
-
-    /**
-     * Pure JVM helper returning padded Page-Space bounds [left, top, right, bottom] for a single tape.
-     */
-    @Nullable
-    public static float[] computeDirtyBoundsArray(@Nullable StudyTape tape) {
-        if (tape == null) {
-            return null;
-        }
-        return new float[]{
-                tape.getX() - DIRTY_RECT_PAD_PX,
-                tape.getY() - DIRTY_RECT_PAD_PX,
-                tape.getX() + tape.getWidth() + DIRTY_RECT_PAD_PX,
-                tape.getY() + tape.getHeight() + DIRTY_RECT_PAD_PX
-        };
-    }
-
-    /**
-     * Pure JVM helper returning the padded Page-Space union [left, top, right, bottom] across tapes.
-     */
-    @Nullable
-    public static float[] computeUnionDirtyBoundsArray(@Nullable List<StudyTape> tapes) {
-        if (tapes == null || tapes.isEmpty()) {
-            return null;
-        }
-        float minL = Float.MAX_VALUE;
-        float minT = Float.MAX_VALUE;
-        float maxR = -Float.MAX_VALUE;
-        float maxB = -Float.MAX_VALUE;
-        boolean found = false;
-        for (StudyTape t : tapes) {
-            float[] b = computeDirtyBoundsArray(t);
-            if (b == null) continue;
-            if (!found) {
-                minL = b[0];
-                minT = b[1];
-                maxR = b[2];
-                maxB = b[3];
-                found = true;
-            } else {
-                minL = Math.min(minL, b[0]);
-                minT = Math.min(minT, b[1]);
-                maxR = Math.max(maxR, b[2]);
-                maxB = Math.max(maxB, b[3]);
-            }
-        }
-        return found ? new float[]{minL, minT, maxR, maxB} : null;
-    }
-
-    /**
-     * Returns the padded Page-Space bounding rectangle for a single Study Tape strip,
-     * covering its border, rounded corners, and dashed revealed outline for partial E-Ink refresh.
-     */
-    @Nullable
-    public static RectF computeDirtyPageRect(@Nullable StudyTape tape) {
-        float[] b = computeDirtyBoundsArray(tape);
-        return b != null ? new RectF(b[0], b[1], b[2], b[3]) : null;
-    }
-
-    /**
-     * Returns the padded Page-Space union rectangle covering all given Study Tapes (or null if empty).
-     */
-    @Nullable
-    public static RectF computeUnionDirtyPageRect(@Nullable List<StudyTape> tapes) {
-        float[] b = computeUnionDirtyBoundsArray(tapes);
-        return b != null ? new RectF(b[0], b[1], b[2], b[3]) : null;
     }
 
     @NonNull
@@ -126,14 +58,6 @@ public final class StudyTapeRenderer {
             @NonNull Canvas canvas,
             @Nullable List<StudyTape> tapes,
             boolean skipRevealed) {
-        drawStudyTapesInRect(canvas, tapes, skipRevealed, null);
-    }
-
-    public static void drawStudyTapesInRect(
-            @NonNull Canvas canvas,
-            @Nullable List<StudyTape> tapes,
-            boolean skipRevealed,
-            @Nullable RectF pageDirtyClip) {
         if (tapes == null || tapes.isEmpty()) {
             return;
         }
@@ -158,18 +82,10 @@ public final class StudyTapeRenderer {
         revealedOutlinePaint.setPathEffect(new DashPathEffect(new float[]{10f, 7f}, 0f));
 
         RectF rect = new RectF();
-        RectF testRect = new RectF();
         for (StudyTape tape : tapes) {
             if (tape == null) continue;
             if (tape.getRevealed() && skipRevealed) continue;
             rect.set(tape.getX(), tape.getY(), tape.getX() + tape.getWidth(), tape.getY() + tape.getHeight());
-            if (pageDirtyClip != null) {
-                testRect.set(rect);
-                testRect.inset(-6f, -6f);
-                if (!RectF.intersects(testRect, pageDirtyClip)) {
-                    continue;
-                }
-            }
             if (tape.getRevealed()) {
                 canvas.drawRoundRect(rect, 5f, 5f, revealedOutlinePaint);
             } else {

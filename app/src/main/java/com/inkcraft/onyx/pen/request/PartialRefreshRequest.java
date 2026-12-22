@@ -19,8 +19,13 @@ public class PartialRefreshRequest extends RxRequest {
 
     @Override
     public void execute() throws Exception {
-        if (refreshRect != null) {
-            penManager.refreshPartial(refreshRect);
+        try {
+            EpdController.setViewDefaultUpdateMode(penManager.getSurfaceView(), UpdateMode.HAND_WRITING_REPAINT_MODE);
+            penManager.getRenderContext().clipRect = refreshRect;
+            penManager.activeRenderMode(InteractiveMode.SCRIBBLE_PARTIAL_REFRESH);
+            penManager.renderToScreen();
+        } finally {
+            EpdController.resetViewUpdateMode(penManager.getSurfaceView());
         }
     }
 }

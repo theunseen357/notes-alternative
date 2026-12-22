@@ -98,8 +98,7 @@ public class PenSettingPopup extends BasePopup {
         int desiredW = context.getResources().getDimensionPixelSize(R.dimen.pen_popup_size);
         setWidth(Math.min(desiredW, maxW));
         setHeight(WindowManager.LayoutParams.WRAP_CONTENT);
-        setFocusable(false);
-        setTouchable(true);
+        setFocusable(true);
         setOutsideTouchable(true);
         setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
 
@@ -240,7 +239,7 @@ public class PenSettingPopup extends BasePopup {
     private void refreshPopupOnEink() {
         if (binding != null) {
             try {
-                EpdController.invalidate(binding.getRoot(), UpdateMode.HAND_WRITING_REPAINT_MODE);
+                EpdController.invalidate(binding.getRoot(), UpdateMode.DU);
             } catch (Throwable ignored) {
             }
         }

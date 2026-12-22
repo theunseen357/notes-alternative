@@ -150,29 +150,6 @@ class InkCraftV09FeaturesTest {
     }
 
     @Test
-    fun studyTapeDirtyRectStaysLocalizedToTappedStripAndUnionsMultipleTapes() {
-        val t1 = StudyTapeRenderer.createFromSwipeBounds("page_1", 100f, 200f, 400f, 250f)
-        val t2 = StudyTapeRenderer.createFromSwipeBounds("page_1", 600f, 800f, 900f, 860f)
-
-        val pad = StudyTapeRenderer.DIRTY_RECT_PAD_PX
-        val b1 = StudyTapeRenderer.computeDirtyBoundsArray(t1)!!
-        assertEquals(t1.x - pad, b1[0], 0.01f)
-        assertEquals(t1.y - pad, b1[1], 0.01f)
-        assertEquals(t1.x + t1.width + pad, b1[2], 0.01f)
-        assertEquals(t1.y + t1.height + pad, b1[3], 0.01f)
-        // Single strip dirty area must be a tiny fraction of a 1754x2480 A4 page (< 5%)
-        val areaRatio = ((b1[2] - b1[0]) * (b1[3] - b1[1])) / (1754f * 2480f)
-        assertTrue("Expected localized partial refresh area < 5%, got $areaRatio", areaRatio < 0.05f)
-
-        val union = StudyTapeRenderer.computeUnionDirtyBoundsArray(listOf(t1, t2))!!
-        assertEquals(t1.x - pad, union[0], 0.01f)
-        assertEquals(t1.y - pad, union[1], 0.01f)
-        assertEquals(t2.x + t2.width + pad, union[2], 0.01f)
-        assertEquals(t2.y + t2.height + pad, union[3], 0.01f)
-        assertEquals(null, StudyTapeRenderer.computeUnionDirtyBoundsArray(emptyList()))
-    }
-
-    @Test
     fun continuousA4PageMapperRoutesAndAutoAppendsCleanly() {
         assertEquals(NotebookScrollMode.PAGED, NotebookScrollMode.fromId("unknown"))
         assertEquals(NotebookScrollMode.CONTINUOUS, NotebookScrollMode.fromId("continuous"))
@@ -305,24 +282,6 @@ class InkCraftV09FeaturesTest {
                 elapsedSinceSwitchMs = 500L,
             ),
         )
-    }
-
-    @Test
-    fun einkPartialRefreshModeUsesSingleGcFullRefreshPrimedAndFlashlessPopups() {
-        assertEquals(
-            com.onyx.android.sdk.api.device.epd.UpdateMode.HAND_WRITING_REPAINT_MODE,
-            com.inkcraft.onyx.model.EinkPartialRefreshMode.resolveUpdateMode(hardwareHandwritingPrimed = false),
-        )
-        assertEquals(
-            com.onyx.android.sdk.api.device.epd.UpdateMode.HAND_WRITING_REPAINT_MODE,
-            com.inkcraft.onyx.model.EinkPartialRefreshMode.resolveUpdateMode(hardwareHandwritingPrimed = true),
-        )
-        assertFalse(com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldPauseRawDrawingForFullRefresh())
-        assertFalse(com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldPauseRawDrawingRenderForToolPopup())
-        assertTrue(com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldPrimeHandwritingAfterFullRefresh())
-        assertTrue(com.inkcraft.onyx.model.EinkPartialRefreshMode.useSingleHardwareGcForFullRefresh())
-        assertTrue(com.inkcraft.onyx.model.EinkPartialRefreshMode.useNativeNonFocusableToolPopups())
-        assertFalse(com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldResetImmediatelyAfterPartialPost())
     }
 
     @Test
