@@ -9,8 +9,6 @@ import android.text.TextPaint
 import android.text.TextUtils
 import android.util.AttributeSet
 import android.view.View
-import com.onyx.android.sdk.api.device.epd.EpdController
-import com.onyx.android.sdk.api.device.epd.UpdateMode
 
 /**
  * Crisp monochrome book-spine notebook title rendered rotated -90° (bottom-to-top)
@@ -38,7 +36,6 @@ class VerticalTitleView @JvmOverloads constructor(
             field = cleaned
             contentDescription = cleaned
             invalidate()
-            runCatching { EpdController.invalidate(this, UpdateMode.DU) }
         }
 
     override fun onDraw(canvas: Canvas) {

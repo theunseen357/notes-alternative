@@ -19,26 +19,12 @@ public class PopupChangeAction extends RxBaseAction<PopupChangeAction> {
     protected Observable<PopupChangeAction> create() {
         return Observable.just(this)
                 .observeOn(trampolineMainThread())
-                .map(o -> postPopShowEvent())
-                .flatMap(o -> new RefreshScreenAction()
-                        .setResumeRawDrawing(false).build())
-                .map(o -> postPopDismissEvent());
-    }
-
-    private PopupChangeAction postPopShowEvent() {
-        if (show) {
-            EventBusUtils.safelyPostEvent(getPenManager().getEventBus()
-                    , new PopupWindowChangeEvent(true));
-        }
-        return this;
-    }
-
-    private PopupChangeAction postPopDismissEvent() {
-        if (!show) {
-            EventBusUtils.safelyPostEvent(getPenManager().getEventBus()
-                    , new PopupWindowChangeEvent(false));
-        }
-        return this;
+                .map(o -> {
+                    EventBusUtils.safelyPostEvent(
+                            getPenManager().getEventBus(),
+                            new PopupWindowChangeEvent(show));
+                    return this;
+                });
     }
 
     public PenBundle getDataBundle() {

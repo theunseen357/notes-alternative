@@ -144,6 +144,53 @@ data class ToolbarConfig(
     companion object {
         const val MAX_PEN_SLOTS = 10
         const val DEFAULT_TEXTURE = 1 // Matches PenTexture.CHARCOAL_SHAPE_V1
+        const val SETTINGS_REOPEN_DEBOUNCE_MS = 350L
+
+        enum class ToolTapDecision {
+            SWITCH_TOOL,
+            OPEN_SETTINGS,
+            IGNORE_DEBOUNCE,
+        }
+
+        /**
+         * Determines whether tapping a pen slot on the Side Rail should switch to that pen
+         * (including returning from Study Tape, Lasso, or Eraser!) or open its Pen Settings popup.
+         */
+        fun resolvePenSlotTap(
+            tappedSlotId: String,
+            activePenSlotId: String,
+            wasInLasso: Boolean,
+            wasInStudyTape: Boolean,
+            wasErasing: Boolean,
+            elapsedSinceSwitchMs: Long,
+        ): ToolTapDecision {
+            val alreadyActivePen = !wasInLasso && !wasInStudyTape && !wasErasing && activePenSlotId == tappedSlotId
+            if (!alreadyActivePen) return ToolTapDecision.SWITCH_TOOL
+            return if (elapsedSinceSwitchMs >= SETTINGS_REOPEN_DEBOUNCE_MS) {
+                ToolTapDecision.OPEN_SETTINGS
+            } else {
+                ToolTapDecision.IGNORE_DEBOUNCE
+            }
+        }
+
+        /**
+         * Determines whether tapping the Eraser button on the Side Rail should switch to Eraser
+         * (including returning from Study Tape or Lasso!) or open its Eraser Settings popup.
+         */
+        fun resolveEraserTap(
+            wasInLasso: Boolean,
+            wasInStudyTape: Boolean,
+            wasErasing: Boolean,
+            elapsedSinceSwitchMs: Long,
+        ): ToolTapDecision {
+            val alreadyActiveEraser = !wasInLasso && !wasInStudyTape && wasErasing
+            if (!alreadyActiveEraser) return ToolTapDecision.SWITCH_TOOL
+            return if (elapsedSinceSwitchMs >= SETTINGS_REOPEN_DEBOUNCE_MS) {
+                ToolTapDecision.OPEN_SETTINGS
+            } else {
+                ToolTapDecision.IGNORE_DEBOUNCE
+            }
+        }
 
         const val COLOR_BLACK = 0xFF000000.toInt()
         const val COLOR_DARK_GRAY = 0xFF404040.toInt()

@@ -2892,7 +2892,8 @@ public class PenManager {
         getTouchHelper().setStrokeWidth(strokeWidthPx);
     }
 
-    private void forceRawDrawingEnabled() {
+    @WorkerThread
+    public void forceRawDrawingEnabled() {
         if (getTouchHelper() == null) {
             return;
         }
@@ -2969,11 +2970,14 @@ public class PenManager {
             } catch (Throwable ignored) {
             }
         }
-        renderToScreen();
-        if (sv != null) {
-            try {
-                EpdController.setViewDefaultUpdateMode(sv, UpdateMode.HAND_WRITING_REPAINT_MODE);
-            } catch (Throwable ignored) {
+        try {
+            renderToScreen();
+        } finally {
+            if (sv != null) {
+                try {
+                    EpdController.resetViewUpdateMode(sv);
+                } catch (Throwable ignored) {
+                }
             }
         }
     }

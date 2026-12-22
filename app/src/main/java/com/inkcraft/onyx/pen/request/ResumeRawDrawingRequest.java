@@ -46,16 +46,23 @@ public class ResumeRawDrawingRequest extends RxRequest {
         }
         ThreadUtils.mySleep(delayResumePenTimeMs);
         penManager.syncCurrentLimitAndExcludeRects();
-        penManager.applyErasePenParams();
         penManager.setPenUpRefreshEnabled(getPenBundle().isEnablePenUpRefresh());
         penManager.setPenUpRefreshTimeMs(getPenBundle().getPenUpRefreshTimeMs());
-        if (resumeRawInputReader) {
-            penManager.setRawInputReaderEnable(true);
-        }
-        if (resumeRawDrawingRender) {
-            penManager.setRawDrawingRenderEnabled(true);
+        penManager.applyErasePenParams();
+        if (resumeRawInputReader && resumeRawDrawingRender) {
+            // Unconditionally re-send PEN_DRAWING(2) + resumeRawInputReader to hardware so
+            // popup dismissal or GC full refreshes cannot leave EPDC out of scribble mode
+            // while TouchHelper's cached boolean still reads true.
+            penManager.forceRawDrawingEnabled();
         } else {
-            penManager.setRawDrawingRenderEnabled(false);
+            if (resumeRawInputReader) {
+                penManager.setRawInputReaderEnable(true);
+            }
+            if (resumeRawDrawingRender) {
+                penManager.setRawDrawingRenderEnabled(true);
+            } else {
+                penManager.setRawDrawingRenderEnabled(false);
+            }
         }
     }
 

@@ -197,4 +197,113 @@ class InkCraftV09FeaturesTest {
         assertEquals(0, winStart[0])
         assertEquals(1, winStart[1])
     }
+
+    @Test
+    fun returningFromStudyTapeLassoOrEraserSwitchesToolBeforeOpeningSettingsPopup() {
+        val dec = com.inkcraft.onyx.model.ToolbarConfig.Companion.ToolTapDecision.SWITCH_TOOL
+        val open = com.inkcraft.onyx.model.ToolbarConfig.Companion.ToolTapDecision.OPEN_SETTINGS
+        val debounce = com.inkcraft.onyx.model.ToolbarConfig.Companion.ToolTapDecision.IGNORE_DEBOUNCE
+
+        // Returning from Study Tape to the previously active pen MUST switch first, NEVER open PenSettingPopup
+        assertEquals(
+            dec,
+            com.inkcraft.onyx.model.ToolbarConfig.resolvePenSlotTap(
+                tappedSlotId = "slot_fountain",
+                activePenSlotId = "slot_fountain",
+                wasInLasso = false,
+                wasInStudyTape = true,
+                wasErasing = false,
+                elapsedSinceSwitchMs = 5_000L,
+            ),
+        )
+        // Returning from Lasso to the previously active pen MUST switch first
+        assertEquals(
+            dec,
+            com.inkcraft.onyx.model.ToolbarConfig.resolvePenSlotTap(
+                tappedSlotId = "slot_fountain",
+                activePenSlotId = "slot_fountain",
+                wasInLasso = true,
+                wasInStudyTape = false,
+                wasErasing = false,
+                elapsedSinceSwitchMs = 5_000L,
+            ),
+        )
+        // Returning from Eraser to the previously active pen MUST switch first
+        assertEquals(
+            dec,
+            com.inkcraft.onyx.model.ToolbarConfig.resolvePenSlotTap(
+                tappedSlotId = "slot_fountain",
+                activePenSlotId = "slot_fountain",
+                wasInLasso = false,
+                wasInStudyTape = false,
+                wasErasing = true,
+                elapsedSinceSwitchMs = 5_000L,
+            ),
+        )
+        // Switching to a different pen slot always switches first
+        assertEquals(
+            dec,
+            com.inkcraft.onyx.model.ToolbarConfig.resolvePenSlotTap(
+                tappedSlotId = "slot_marker",
+                activePenSlotId = "slot_fountain",
+                wasInLasso = false,
+                wasInStudyTape = false,
+                wasErasing = false,
+                elapsedSinceSwitchMs = 5_000L,
+            ),
+        )
+        // Tapping the ALREADY active pen after debounce opens PenSettingPopup
+        assertEquals(
+            open,
+            com.inkcraft.onyx.model.ToolbarConfig.resolvePenSlotTap(
+                tappedSlotId = "slot_fountain",
+                activePenSlotId = "slot_fountain",
+                wasInLasso = false,
+                wasInStudyTape = false,
+                wasErasing = false,
+                elapsedSinceSwitchMs = 500L,
+            ),
+        )
+        // Tapping the already active pen too quickly after switch is debounced
+        assertEquals(
+            debounce,
+            com.inkcraft.onyx.model.ToolbarConfig.resolvePenSlotTap(
+                tappedSlotId = "slot_fountain",
+                activePenSlotId = "slot_fountain",
+                wasInLasso = false,
+                wasInStudyTape = false,
+                wasErasing = false,
+                elapsedSinceSwitchMs = 120L,
+            ),
+        )
+        // Returning from Study Tape or Lasso to Eraser (even when isErasing was previously true) MUST switch first
+        assertEquals(
+            dec,
+            com.inkcraft.onyx.model.ToolbarConfig.resolveEraserTap(
+                wasInLasso = false,
+                wasInStudyTape = true,
+                wasErasing = true,
+                elapsedSinceSwitchMs = 5_000L,
+            ),
+        )
+        assertEquals(
+            dec,
+            com.inkcraft.onyx.model.ToolbarConfig.resolveEraserTap(
+                wasInLasso = true,
+                wasInStudyTape = false,
+                wasErasing = true,
+                elapsedSinceSwitchMs = 5_000L,
+            ),
+        )
+        // Tapping Eraser a second time while already erasing opens EraseSettingPopup
+        assertEquals(
+            open,
+            com.inkcraft.onyx.model.ToolbarConfig.resolveEraserTap(
+                wasInLasso = false,
+                wasInStudyTape = false,
+                wasErasing = true,
+                elapsedSinceSwitchMs = 500L,
+            ),
+        )
+    }
 }

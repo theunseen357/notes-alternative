@@ -209,7 +209,11 @@ class SideRailSurfaceHost @JvmOverloads constructor(
             CanvasUtils.lockHardwareCanvas(holder, null)
         } catch (t: Throwable) {
             null
-        } ?: return
+        }
+        if (surfaceCanvas == null) {
+            runCatching { EpdController.resetViewUpdateMode(sv) }
+            return
+        }
 
         try {
             srcRect.set(0, 0, bmp.width, bmp.height)
@@ -222,6 +226,10 @@ class SideRailSurfaceHost @JvmOverloads constructor(
                 holder.unlockCanvasAndPost(surfaceCanvas)
             } catch (t: Throwable) {
                 t.printStackTrace()
+            } finally {
+                // Mirror PenManager.refreshPartial(): never leave a sticky ViewDefaultUpdateMode
+                // on the window/SurfaceView after posting this HAND_WRITING_REPAINT_MODE frame.
+                runCatching { EpdController.resetViewUpdateMode(sv) }
             }
         }
     }

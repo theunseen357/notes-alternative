@@ -25,6 +25,8 @@ public class StrokeWidthChangeAction extends BaseAction<StrokeWidthChangeAction>
     private StrokeWidthChangeRequest change() throws Exception {
         final StrokeWidthChangeRequest request = new StrokeWidthChangeRequest(getPenManager())
                 .setWidth(width);
+        request.setPauseRawDraw(false);
+        request.setRenderToScreen(false);
         request.execute();
         return request;
     }

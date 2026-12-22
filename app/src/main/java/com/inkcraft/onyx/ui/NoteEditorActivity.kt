@@ -143,6 +143,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     private var activeDialogCount = 0
     private val dialogOverlayShowing: Boolean
         get() = activeDialogCount > 0
+    private var popupOverlayShowing = false
+    private var suppressNextFocusRefresh = false
     private var launchingExternalActivity = false
     private var lassoMode = false
     private var studyTapeMode = false
@@ -227,6 +229,9 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             sideButtonDetector.reset()
             updatePenProximity(PenProximityState.AWAY)
         }
+    }
+    private val restoreScribbleAfterOverlayRunnable = Runnable {
+        restoreHardwareScribbleNow()
     }
 
     // Activity Result Launchers
@@ -512,7 +517,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) {
+        if (hasFocus && !suppressNextFocusRefresh && !popupOverlayShowing) {
             FullscreenHelper.applyFullscreen(this)
         }
         EventBusUtils.safelyPostEvent(penBundle.eventBus, ActivityFocusChangedEvent(hasFocus))
@@ -538,6 +543,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         mainHandler.removeCallbacks(splitAutoSaveRunnable)
         mainHandler.removeCallbacks(hideShapeBadgeRunnable)
         mainHandler.removeCallbacks(penAwayFallbackRunnable)
+        mainHandler.removeCallbacks(restoreScribbleAfterOverlayRunnable)
         viewportGestureActive = false
         panPreviewGeneration++
         hideAndRecyclePanPreview()
@@ -587,6 +593,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         mainHandler.removeCallbacks(splitAutoSaveRunnable)
         mainHandler.removeCallbacks(hideShapeBadgeRunnable)
         mainHandler.removeCallbacks(penAwayFallbackRunnable)
+        mainHandler.removeCallbacks(restoreScribbleAfterOverlayRunnable)
         viewportGestureActive = false
         panPreviewGeneration++
         hideAndRecyclePanPreview()
@@ -1019,13 +1026,19 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 .subscribe({
                     mainHandler.post {
                         runCatching { EpdController.repaintEveryThing(cleanupMode) }
-                        onFinished?.invoke()
+                        val settleMs = if (fullRefreshAfterMotion) 480L else 120L
+                        if (onFinished != null) {
+                            mainHandler.postDelayed({ onFinished.invoke() }, settleMs)
+                        }
                     }
                 }, {
                     it.printStackTrace()
                     mainHandler.post {
                         runCatching { EpdController.repaintEveryThing(cleanupMode) }
-                        onFinished?.invoke()
+                        val settleMs = if (fullRefreshAfterMotion) 480L else 120L
+                        if (onFinished != null) {
+                            mainHandler.postDelayed({ onFinished.invoke() }, settleMs)
+                        }
                     }
                 })
         }
@@ -1089,26 +1102,34 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
         binding.btnCustomizeToolbar.setOnClickListener { showCustomizeTopBarDialog() }
         binding.toolEraser.setOnClickListener { view ->
-            if (studyTapeMode) exitStudyTapeMode()
+            val wasInStudyTape = studyTapeMode
             val wasInLasso = lassoMode
-            if (wasInLasso) {
-                lastPenSwitchUptimeMs = SystemClock.uptimeMillis()
-                penBundle.isErasing = true
-                penBundle.currentEraseType = penBundle.lastEraseType
-                exitLassoMode()
-                return@setOnClickListener
-            }
-            if (penBundle.isErasing) {
-                if (SystemClock.uptimeMillis() - lastPenSwitchUptimeMs >= 350L) {
-                    showEraseSettingPopup(view)
+            val wasErasing = penBundle.isErasing
+            val elapsed = SystemClock.uptimeMillis() - lastPenSwitchUptimeMs
+            when (
+                ToolbarConfig.resolveEraserTap(
+                    wasInLasso = wasInLasso,
+                    wasInStudyTape = wasInStudyTape,
+                    wasErasing = wasErasing,
+                    elapsedSinceSwitchMs = elapsed,
+                )
+            ) {
+                ToolbarConfig.Companion.ToolTapDecision.OPEN_SETTINGS -> showEraseSettingPopup(view)
+                ToolbarConfig.Companion.ToolTapDecision.IGNORE_DEBOUNCE -> Unit
+                ToolbarConfig.Companion.ToolTapDecision.SWITCH_TOOL -> {
+                    lastPenSwitchUptimeMs = SystemClock.uptimeMillis()
+                    penBundle.isErasing = true
+                    penBundle.currentEraseType = penBundle.lastEraseType
+                    when {
+                        wasInStudyTape -> exitStudyTapeMode()
+                        wasInLasso -> exitLassoMode()
+                        else -> selectEraserTool()
+                    }
                 }
-            } else {
-                lastPenSwitchUptimeMs = SystemClock.uptimeMillis()
-                selectEraserTool()
             }
         }
         binding.toolLasso.setOnClickListener {
-            if (studyTapeMode) exitStudyTapeMode()
+            if (studyTapeMode) exitStudyTapeMode(resumeDrawing = false)
             if (lassoMode) {
                 exitLassoMode()
             } else {
@@ -1116,7 +1137,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             }
         }
         binding.toolStudyTape.setOnClickListener {
-            if (lassoMode) exitLassoMode()
+            if (lassoMode) exitLassoMode(resumeDrawing = false)
             if (studyTapeMode) {
                 exitStudyTapeMode()
             } else {
@@ -1366,17 +1387,52 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         syncToolButtons(forceAll = true)
     }
 
+    private fun updatePenSlotViewInPlace(slotId: String) {
+        val slot = toolbarConfig.penSlots.firstOrNull { it.id == slotId }
+        val itemBinding = penSlotViews[slotId]
+        if (slot == null || itemBinding == null) {
+            rebuildPenSlotsUi()
+            return
+        }
+        val shapeMeta = ShapeType.find(slot.shapeType)
+        itemBinding.slotIcon.setImageResource(shapeMeta.iconResId)
+        val widthBadge = ToolbarConfig.formatWidthBadge(slot.widthMm)
+        itemBinding.slotWidth.text = if (com.inkcraft.onyx.pen.data.ShapeTexture.isDashed(slot.texture)) {
+            "$widthBadge┄"
+        } else {
+            widthBadge
+        }
+        itemBinding.slotRoot.contentDescription = ToolbarConfig.slotSummary(slot)
+        itemBinding.slotRoot.setOnClickListener { selectPenSlot(slot, it) }
+        itemBinding.slotRoot.setOnLongClickListener {
+            showPenSlotContextMenu(slot, it)
+            true
+        }
+        syncToolButtons(forceAll = true)
+    }
+
     private fun selectPenSlot(slot: PenSlot, anchor: View) {
-        if (studyTapeMode) exitStudyTapeMode()
+        val wasInStudyTape = studyTapeMode
         val wasInLasso = lassoMode
         val wasErasing = penBundle.isErasing
-        val alreadyOnThisPen = !wasInLasso && !wasErasing && activePenSlotId == slot.id
+        val elapsed = SystemClock.uptimeMillis() - lastPenSwitchUptimeMs
 
-        if (alreadyOnThisPen) {
-            if (SystemClock.uptimeMillis() - lastPenSwitchUptimeMs >= 350L) {
+        when (
+            ToolbarConfig.resolvePenSlotTap(
+                tappedSlotId = slot.id,
+                activePenSlotId = activePenSlotId,
+                wasInLasso = wasInLasso,
+                wasInStudyTape = wasInStudyTape,
+                wasErasing = wasErasing,
+                elapsedSinceSwitchMs = elapsed,
+            )
+        ) {
+            ToolbarConfig.Companion.ToolTapDecision.OPEN_SETTINGS -> {
                 showPenSettingPopup(anchor)
+                return
             }
-            return
+            ToolbarConfig.Companion.ToolTapDecision.IGNORE_DEBOUNCE -> return
+            ToolbarConfig.Companion.ToolTapDecision.SWITCH_TOOL -> Unit
         }
 
         lastPenSwitchUptimeMs = SystemClock.uptimeMillis()
@@ -1388,6 +1444,10 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         applyPenSlotToBundle(slot)
         saveUserPrefs()
 
+        if (wasInStudyTape) {
+            exitStudyTapeMode()
+            return
+        }
         if (wasInLasso) {
             exitLassoMode()
             return
@@ -1829,10 +1889,15 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     }
 
     private fun selectEraserTool() {
-        if (lassoMode) exitLassoMode()
+        val wasInStudyTape = studyTapeMode
+        val wasInLasso = lassoMode
         penBundle.isErasing = true
         penBundle.currentEraseType = penBundle.lastEraseType
-        applyLightToolSwitchUpdatingSideRail()
+        when {
+            wasInStudyTape -> exitStudyTapeMode()
+            wasInLasso -> exitLassoMode()
+            else -> applyLightToolSwitchUpdatingSideRail()
+        }
     }
 
     private fun showPopupBesideSideRail(popup: BasePopup, anchor: View) {
@@ -1878,7 +1943,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                     texture = penBundle.currentTexture,
                 )
                 saveUserPrefs()
-                rebuildPenSlotsUi()
+                // Update active pen slot in place: zero removeAllViews/addView, zero ViewRootImpl.requestLayout!
+                updatePenSlotViewInPlace(activePenSlotId)
             }
             .setOnDeletePen(canDelete) {
                 deleteActivePenSlot()
@@ -1904,12 +1970,9 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         val popup = EraseSettingPopup(this)
             .setPenBundle(penBundle)
             .setOnChanged {
+                // Only refresh Side Rail UI while popup is open; updated eraser params are armed
+                // cleanly via applyCurrentPenState() once the popup closes.
                 syncToolButtons()
-                if (penBundle.isEraseTool) {
-                    applyToolSwitch()
-                } else {
-                    refreshScreen()
-                }
             }
         showPopupBesideSideRail(popup, anchor)
     }
@@ -2141,7 +2204,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         }
     }
 
-    private fun exitLassoMode() {
+    private fun exitLassoMode(resumeDrawing: Boolean = true) {
         if (!lassoMode) return
         val hadActiveSelection = binding.lassoOverlay.visibility == View.VISIBLE ||
             binding.lassoActionBar.visibility == View.VISIBLE
@@ -2151,8 +2214,18 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         binding.lassoActionBar.visibility = View.GONE
         syncToolButtons()
         val excludeViews = collectOverlayExcludeViews()
+        if (!resumeDrawing) {
+            if (hadActiveSelection) {
+                runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.DU) }
+            }
+            runOnPenThread { pm ->
+                pm.clearHardwareRawOverlay()
+                pm.setExcludeRectViews(excludeViews)
+            }
+            return
+        }
         if (hadActiveSelection) {
-            // Clear the floating selection overlay on ViewRootImpl cleanly before re-arming raw pen drawing.
+            // Clear the floating selection overlay on ViewRootImpl cleanly before forcing raw pen drawing.
             runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.DU) }
             penManager.createObservable()
                 .map { pm ->
@@ -2161,11 +2234,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                     pm
                 }
                 .subscribe({
-                    mainHandler.postDelayed({
-                        if (!lassoMode && !studyTapeMode && isWindowClearForRawInput()) {
-                            runOnPenThread { pm -> pm.applyToolSwitchLight() }
-                        }
-                    }, 35L)
+                    scheduleRestoreScribbleAfterOverlay(delayMs = 80L)
                 }, { it.printStackTrace() })
         } else {
             runOnPenThread { pm ->
@@ -2390,7 +2459,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             }, { it.printStackTrace() })
     }
 
-    private fun exitStudyTapeMode() {
+    private fun exitStudyTapeMode(resumeDrawing: Boolean = true) {
         if (!studyTapeMode) return
         studyTapeMode = false
         studyTapeDeleteMode = false
@@ -2407,11 +2476,9 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             .subscribe({
                 mainHandler.post {
                     runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.DU) }
-                    mainHandler.postDelayed({
-                        if (!lassoMode && !studyTapeMode && isWindowClearForRawInput()) {
-                            runOnPenThread { pm -> pm.applyToolSwitchLight() }
-                        }
-                    }, 35L)
+                    if (resumeDrawing) {
+                        scheduleRestoreScribbleAfterOverlay(delayMs = 80L)
+                    }
                 }
             }, { it.printStackTrace() })
     }
@@ -3559,6 +3626,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     }
 
     private fun performFullRefresh() {
+        mainHandler.removeCallbacks(restoreScribbleAfterOverlayRunnable)
         runCatching { EpdController.clearTransientUpdate(true) }
         penManager.createObservable()
             .map { pm ->
@@ -3571,16 +3639,15 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 mainHandler.post {
                     binding.sideRailHost.blitImmediatelyIfReady()
                     runCatching {
+                        // Flash the physical Carta 1200 panel cleanly with GC WITHOUT
+                        // calling EpdController.invalidate(window.decorView, GC), which would
+                        // schedule a trailing ViewRootImpl GC draw over the Side Rail.
                         EpdController.repaintEveryThing(UpdateMode.GC)
-                        EpdController.invalidate(window.decorView, UpdateMode.GC)
                     }
-                    mainHandler.postDelayed({
-                        if (!lassoMode) {
-                            resumeAfterToolSwitch()
-                        } else if (binding.lassoOverlay.visibility != View.VISIBLE) {
-                            armHardwareLassoDash()
-                        }
-                    }, 220L)
+                    // Wait for the ~450ms Carta 1200 GC waveform to finish completely before
+                    // unconditionally forcing PEN_DRAWING(2) via applyCurrentPenState(),
+                    // restoring the exact same zero-refresh hardware state as initial startup.
+                    scheduleRestoreScribbleAfterOverlay(delayMs = 550L)
                 }
             }, { it.printStackTrace() })
     }
@@ -3590,13 +3657,16 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         onDismissExtra: (() -> Unit)? = null,
     ) {
         activeDialogCount++
+        suppressNextFocusRefresh = true
+        mainHandler.removeCallbacks(restoreScribbleAfterOverlayRunnable)
         pauseRawDrawing()
         dialog.setOnDismissListener {
             onDismissExtra?.invoke()
             activeDialogCount = (activeDialogCount - 1).coerceAtLeast(0)
             FullscreenHelper.applyFullscreen(this)
-            if (activeDialogCount == 0 && !lassoMode && !launchingExternalActivity) {
-                resumeRawDrawing(true, true, PenEvent.POPUP_RESUME_PEN_TIME_MS)
+            if (activeDialogCount == 0 && !launchingExternalActivity) {
+                suppressNextFocusRefresh = true
+                scheduleRestoreScribbleAfterOverlay(delayMs = 260L)
             }
         }
         dialog.show()
@@ -4311,8 +4381,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         binding.sidebarDrawerOverlay.visibility = View.GONE
         activeDialogCount = (activeDialogCount - 1).coerceAtLeast(0)
         runCatching { EpdController.invalidate(binding.editorFrameRoot, UpdateMode.DU) }
-        if (resumeDrawing && activeDialogCount == 0 && !lassoMode && !launchingExternalActivity) {
-            resumeRawDrawing(true, true, PenEvent.POPUP_RESUME_PEN_TIME_MS)
+        if (resumeDrawing && activeDialogCount == 0 && !launchingExternalActivity) {
+            scheduleRestoreScribbleAfterOverlay(delayMs = 200L)
         }
     }
 
@@ -5593,8 +5663,52 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             !floatButtonActivated &&
             !demoFloatMenuActivated &&
             !dialogOverlayShowing &&
+            !popupOverlayShowing &&
             !lassoMode &&
             !viewportGestureActive
+    }
+
+    private fun scheduleRestoreScribbleAfterOverlay(delayMs: Long) {
+        mainHandler.removeCallbacks(restoreScribbleAfterOverlayRunnable)
+        mainHandler.postDelayed(restoreScribbleAfterOverlayRunnable, delayMs)
+    }
+
+    /**
+     * Unconditionally restores Onyx's exact initial-startup scribble hardware state
+     * (`applyCurrentPenState()` -> `forceRawDrawingEnabled()` -> `PEN_DRAWING = 2`) and
+     * re-syncs the dedicated Side Rail SurfaceView after any popup, dialog, Study Tape/Lasso
+     * bar dismissal, or full GC refresh.
+     */
+    private fun restoreHardwareScribbleNow() {
+        if (isFinishing || isDestroyed) return
+        if (popupOverlayShowing ||
+            dialogOverlayShowing ||
+            launchingExternalActivity ||
+            !hasFocus ||
+            statusBarShowing ||
+            notificationPanelShowing ||
+            floatButtonActivated ||
+            demoFloatMenuActivated ||
+            viewportGestureActive
+        ) {
+            return
+        }
+        if (studyTapeMode) {
+            armStudyTapeDash()
+            binding.sideRailHost.requestSurfaceBlit()
+            return
+        }
+        if (lassoMode) {
+            if (binding.lassoOverlay.visibility != View.VISIBLE) {
+                armHardwareLassoDash()
+            }
+            binding.sideRailHost.requestSurfaceBlit()
+            return
+        }
+        runOnPenThread { pm ->
+            pm.applyCurrentPenState()
+        }
+        binding.sideRailHost.requestSurfaceBlit()
     }
 
     private fun resumeRawDrawing(resumeRender: Boolean, resumeInput: Boolean, delayResumePenTime: Int) {
@@ -5664,7 +5778,20 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     fun onActivityFocusChangedEvent(event: ActivityFocusChangedEvent) {
         hasFocus = event.hasFocus
         if (hasFocus && penManager.needsRawSessionRestart()) {
+            suppressNextFocusRefresh = false
             requestAttachNoteView()
+            return
+        }
+        if (popupOverlayShowing || dialogOverlayShowing) {
+            // Local popup/dialog already paused raw drawing; skip redundant full-screen RefreshScreenAction.
+            return
+        }
+        if (hasFocus && suppressNextFocusRefresh) {
+            // Returning from our own PenSettingPopup / EraseSettingPopup / editorial dialog:
+            // skip the redundant NormalRenderer.renderToScreen() + enablePost(1) storm and instead
+            // run ONE clean post-overlay applyCurrentPenState() (forceRawDrawingEnabled()).
+            suppressNextFocusRefresh = false
+            scheduleRestoreScribbleAfterOverlay(delayMs = 260L)
             return
         }
         if (!lassoMode) {
@@ -5711,12 +5838,14 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     @Subscribe(threadMode = ThreadMode.MAIN)
     fun onPopupWindowChangeEvent(event: PopupWindowChangeEvent) {
         if (event.show) {
+            popupOverlayShowing = true
+            suppressNextFocusRefresh = true
+            mainHandler.removeCallbacks(restoreScribbleAfterOverlayRunnable)
             pauseRawDrawing()
         } else {
-            FullscreenHelper.applyFullscreen(this)
-            if (!lassoMode) {
-                resumeRawDrawing(true, true, PenEvent.POPUP_RESUME_PEN_TIME_MS)
-            }
+            popupOverlayShowing = false
+            suppressNextFocusRefresh = true
+            scheduleRestoreScribbleAfterOverlay(delayMs = 260L)
         }
     }
 
