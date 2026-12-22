@@ -50,9 +50,10 @@ public class ResumeRawDrawingRequest extends RxRequest {
         penManager.setPenUpRefreshTimeMs(getPenBundle().getPenUpRefreshTimeMs());
         penManager.applyErasePenParams();
         if (resumeRawInputReader && resumeRawDrawingRender) {
-            // Unconditionally re-send PEN_DRAWING(2) + resumeRawInputReader (leaving enablePost = 1
-            // until a physical stylus stroke activates SurfaceFlinger's handwriting layer).
+            // Unconditionally re-send PEN_DRAWING(2) + resumeRawInputReader and prime
+            // SurfaceFlinger's handwriting session so Side Rail & partial updates stay flashless.
             penManager.forceRawDrawingEnabled();
+            penManager.primeHardwareHandwritingSession(true);
         } else {
             if (resumeRawInputReader) {
                 penManager.setRawInputReaderEnable(true);

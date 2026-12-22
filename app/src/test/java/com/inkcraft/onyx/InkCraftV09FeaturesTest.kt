@@ -308,17 +308,18 @@ class InkCraftV09FeaturesTest {
     }
 
     @Test
-    fun einkPartialRefreshModeUsesDuBeforePhysicalStrokeAndHandwritingRepaintAfter() {
+    fun einkPartialRefreshModePreservesHandwritingAcrossFullRefreshAndScrubsPopovers() {
         assertEquals(
-            com.onyx.android.sdk.api.device.epd.UpdateMode.DU,
+            com.onyx.android.sdk.api.device.epd.UpdateMode.HAND_WRITING_REPAINT_MODE,
             com.inkcraft.onyx.model.EinkPartialRefreshMode.resolveUpdateMode(hardwareHandwritingPrimed = false),
         )
         assertEquals(
             com.onyx.android.sdk.api.device.epd.UpdateMode.HAND_WRITING_REPAINT_MODE,
             com.inkcraft.onyx.model.EinkPartialRefreshMode.resolveUpdateMode(hardwareHandwritingPrimed = true),
         )
-        assertFalse(
-            com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldResetImmediatelyAfterPartialPost(),
-        )
+        assertFalse(com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldPauseRawDrawingForFullRefresh())
+        assertFalse(com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldResetImmediatelyAfterPartialPost())
+        assertTrue(com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldScrubOnPopoverTransition(isOpenOrClose = true))
+        assertFalse(com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldScrubOnPopoverTransition(isOpenOrClose = false))
     }
 }

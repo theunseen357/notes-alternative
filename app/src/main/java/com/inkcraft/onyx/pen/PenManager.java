@@ -2364,12 +2364,21 @@ public class PenManager {
     }
 
     /**
-     * Composites a compact floating action bar (e.g. Study Tape bar) onto the SurfaceView using
-     * ONLY a localized HAND_WRITING_REPAINT_MODE partial refresh over its screen rect — keeping
-     * Onyx hardware scribble mode (`enablePost = 0`, `PEN_DRAWING = 2`) locked with ZERO full-screen refresh!
+     * Composites a compact floating action bar (e.g. Study Tape bar) or in-canvas popover (Pen /
+     * Eraser Settings) onto the SurfaceView using ONLY a localized HAND_WRITING_REPAINT_MODE
+     * partial refresh over its screen rect — keeping Onyx PEN_DRAWING(2) active with ZERO
+     * full-screen refresh!
      */
     @WorkerThread
     public void showOrUpdateFloatingOverlayPartial(@NonNull Bitmap overlayBmp, @NonNull Rect screenRect) {
+        showOrUpdateFloatingOverlayPartial(overlayBmp, screenRect, false);
+    }
+
+    @WorkerThread
+    public void showOrUpdateFloatingOverlayPartial(
+            @NonNull Bitmap overlayBmp,
+            @NonNull Rect screenRect,
+            boolean scrubDeghostRegion) {
         Rect dirty = new Rect(screenRect);
         Bitmap oldBmp;
         synchronized (floatingOverlayLock) {
@@ -2387,9 +2396,12 @@ public class PenManager {
         if (bitmap == null || dirty.isEmpty()) {
             return;
         }
-        dirty.inset(-4, -4);
+        dirty.inset(-6, -6);
         if (!dirty.intersect(0, 0, bitmap.getWidth(), bitmap.getHeight()) || dirty.isEmpty()) {
             return;
+        }
+        if (scrubDeghostRegion) {
+            performLocalizedDeghostScrub(dirty);
         }
         redrawScreenRectToBitmap(dirty);
         try {
@@ -2405,6 +2417,11 @@ public class PenManager {
      */
     @WorkerThread
     public void clearFloatingOverlayPartial() {
+        clearFloatingOverlayPartial(false);
+    }
+
+    @WorkerThread
+    public void clearFloatingOverlayPartial(boolean scrubDeghostRegion) {
         Rect oldRect = new Rect();
         Bitmap oldBmp;
         synchronized (floatingOverlayLock) {
@@ -2420,13 +2437,82 @@ public class PenManager {
         if (bitmap == null || oldRect.isEmpty()) {
             return;
         }
-        oldRect.inset(-4, -4);
+        oldRect.inset(-6, -6);
         if (!oldRect.intersect(0, 0, bitmap.getWidth(), bitmap.getHeight()) || oldRect.isEmpty()) {
             return;
         }
         redrawScreenRectToBitmap(oldRect);
+        if (scrubDeghostRegion) {
+            performLocalizedDeghostScrub(oldRect);
+        }
         try {
             refreshPartialStrict(new RectF(oldRect));
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    /**
+     * Clears 100% of E-Ink ghosting strictly inside [dirtyRect] (leaving the rest of the notebook
+     * untouched and flashless) by driving ONLY those pixels BLACK -> WHITE in HAND_WRITING_REPAINT_MODE
+     * before the final crisp card or restored notebook pixels are posted.
+     */
+    @WorkerThread
+    private void performLocalizedDeghostScrub(@NonNull Rect dirtyRect) {
+        if (dirtyRect.isEmpty()) {
+            return;
+        }
+        blitSolidRectOnSurface(dirtyRect, Color.BLACK);
+        try {
+            Thread.sleep(EinkPartialRefreshMode.POPOVER_SCRUB_BLACK_HOLD_MS);
+        } catch (InterruptedException ignored) {
+        }
+        blitSolidRectOnSurface(dirtyRect, Color.WHITE);
+        try {
+            Thread.sleep(EinkPartialRefreshMode.POPOVER_SCRUB_WHITE_HOLD_MS);
+        } catch (InterruptedException ignored) {
+        }
+    }
+
+    @WorkerThread
+    private void blitSolidRectOnSurface(@NonNull Rect dirtyRect, int fillColor) {
+        SurfaceView sv = getSurfaceView();
+        Bitmap bitmap = getRenderContext().bitmap;
+        if (sv == null || bitmap == null || !isHostSurfaceValid(sv) || dirtyRect.isEmpty()) {
+            return;
+        }
+        applySurfaceUpdateMode(EinkPartialRefreshMode.resolveUpdateMode(hardwareHandwritingPrimed));
+        Canvas canvas = CanvasUtils.lockHardwareCanvas(sv.getHolder(), dirtyRect);
+        if (canvas == null) {
+            return;
+        }
+        try {
+            Rect full = new Rect(0, 0, bitmap.getWidth(), bitmap.getHeight());
+            canvas.drawBitmap(bitmap, full, full, null);
+            Paint fill = new Paint();
+            fill.setStyle(Paint.Style.FILL);
+            fill.setColor(fillColor);
+            canvas.drawRect(dirtyRect, fill);
+        } catch (Exception e) {
+            e.printStackTrace();
+        } finally {
+            sv.getHolder().unlockCanvasAndPost(canvas);
+        }
+    }
+
+    /**
+     * Blits the entire freshly redrawn offscreen bitmap onto SurfaceView WITHOUT calling
+     * `setRawDrawingRenderEnabled(false)` / `leaveScribbleMode()` / `NormalRenderer.enablePost(1)`
+     * so manual Full Refresh keeps Onyx's active handwriting session intact!
+     */
+    @WorkerThread
+    public void blitFullCanvasKeepingHandwritingState() {
+        Bitmap bitmap = getRenderContext().bitmap;
+        if (bitmap == null) {
+            return;
+        }
+        try {
+            refreshPartialStrict(new RectF(0f, 0f, bitmap.getWidth(), bitmap.getHeight()));
         } catch (Exception e) {
             e.printStackTrace();
         }
@@ -2913,22 +2999,88 @@ public class PenManager {
     }
 
     /**
-     * Restores full Onyx hardware raw drawing state (`PEN_DRAWING = 2`, matching official
-     * `SFTouchRender` without prematurely locking `enablePost = 0` so pre-stroke `UpdateMode.DU`
-     * partial updates on Side Rail & overlays stay instantaneous and flashless).
+     * Restores full Onyx hardware raw drawing state (`PEN_DRAWING = 2`) and primes SurfaceFlinger's
+     * hardware handwriting session via an invisible sub-pixel corner stroke cycle so Side Rail and
+     * partial updates stay flashless immediately without requiring a physical stylus stroke first.
      */
     @WorkerThread
     public void applyCurrentPenStateAndLockScribble() {
         applyCurrentPenState();
+        primeHardwareHandwritingSession(true);
     }
 
     /**
-     * Kept as a no-op compatibility hook: official `SFTouchRender` deliberately keeps
-     * `enablePost = 1` until a physical stylus stroke activates SurfaceFlinger's handwriting layer.
+     * Sends an invisible 0.5px background-colored hardware stroke cycle directly to Onyx
+     * SurfaceFlinger's handwriting compositor (`startStroke`/`finishStroke` + `moveTo`/`quadTo`/`penUp`),
+     * optionally restoring the active brush/eraser parameters right afterward.
      */
     @WorkerThread
+    public void primeHardwareHandwritingSession(boolean restoreActiveToolParams) {
+        SurfaceView sv = getSurfaceView();
+        TouchHelper th = getTouchHelper();
+        if (sv == null || th == null || !isHostSurfaceValid(sv) || !isRawDrawingRenderEnabled()) {
+            return;
+        }
+        int svW = sv.getWidth();
+        int svH = sv.getHeight();
+        if (svW <= 8 || svH <= 8) {
+            return;
+        }
+        float viewX = svW - 2f;
+        float viewY = svH - 2f;
+        int bgColor = Color.WHITE;
+        Bitmap bmp = getRenderContext().bitmap;
+        if (bmp != null && !bmp.isRecycled()) {
+            int px = Math.max(0, Math.min(bmp.getWidth() - 1, Math.round(viewX)));
+            int py = Math.max(0, Math.min(bmp.getHeight() - 1, Math.round(viewY)));
+            bgColor = bmp.getPixel(px, py) | 0xFF000000;
+        }
+        try {
+            EpdController.setStrokeStyle(TouchHelper.STROKE_STYLE_PENCIL);
+            EpdController.setStrokeColor(bgColor);
+            EpdController.setStrokeWidth(0.5f);
+
+            float[] epdPt = new float[]{viewX, viewY};
+            try {
+                EpdController.mapToEpd(sv, new float[]{viewX, viewY}, epdPt);
+            } catch (Throwable ignored) {
+            }
+            float nowMs = (float) (android.os.SystemClock.uptimeMillis() & 0xFFFFFL);
+            float tinyPressure = 1f;
+            try {
+                float maxP = EpdController.getMaxTouchPressure();
+                if (maxP > 0f) {
+                    tinyPressure = Math.max(1f, maxP * 0.01f);
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                EpdController.startStroke(0.5f, epdPt[0], epdPt[1], tinyPressure, 1f, nowMs);
+                EpdController.finishStroke(0.5f, epdPt[0], epdPt[1], 0f, 1f, nowMs + 1f);
+            } catch (Throwable ignored) {
+            }
+            try {
+                EpdController.moveTo(sv, viewX, viewY, 0.5f);
+                EpdController.quadTo(sv, viewX, viewY, UpdateMode.DU);
+                EpdController.penUp();
+            } catch (Throwable ignored) {
+            }
+            setHardwareHandwritingPrimed(true);
+        } catch (Throwable ignored) {
+        } finally {
+            if (restoreActiveToolParams) {
+                try {
+                    applyErasePenParams();
+                    setRawInputReaderEnable(true);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    @WorkerThread
     public void enterHardwareScribbleLock() {
-        // Intentionally left to SFTouchRender + physical stylus stroke activation.
+        primeHardwareHandwritingSession(true);
     }
 
     /**

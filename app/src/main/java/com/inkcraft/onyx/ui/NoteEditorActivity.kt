@@ -2046,7 +2046,11 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         runOnPenThread { pm ->
             pm.setExcludeRectViews(excludes)
             if (snap != null) {
-                pm.showOrUpdateFloatingOverlayPartial(snap.first, snap.second)
+                pm.showOrUpdateFloatingOverlayPartial(
+                    snap.first,
+                    snap.second,
+                    com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldScrubOnPopoverTransition(true),
+                )
             }
         }
     }
@@ -2056,8 +2060,10 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         active.setOverlayActive(false)
         binding.toolPopoverBackdrop.setActiveCard(null)
         val excludeViews = if (restoreExcludes) collectOverlayExcludeViews() else null
+        val scrubClean = restoreExcludes &&
+            com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldScrubOnPopoverTransition(true)
         runOnPenThread { pm ->
-            pm.clearFloatingOverlayPartial()
+            pm.clearFloatingOverlayPartial(scrubClean)
             if (excludeViews != null) {
                 pm.setExcludeRectViews(excludeViews)
                 if (!lassoMode && !studyTapeMode && isWindowClearForRawInput()) {
@@ -3752,26 +3758,40 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         runCatching { EpdController.clearTransientUpdate(true) }
         penManager.createObservable()
             .map { pm ->
-                pm.setRawDrawingRenderEnabled(false)
+                // Keep PEN_DRAWING(2) active throughout manual Full Refresh (ZERO PEN_PAUSE(3),
+                // ZERO leaveScribbleMode(), ZERO NormalRenderer enablePost(1) teardown!) so
+                // SurfaceFlinger's active handwriting session stays intact and subsequent Side Rail
+                // taps NEVER fall back to full-screen refreshes.
                 pm.redrawAllShapesToBitmap()
-                pm.renderToScreen()
+                pm.blitFullCanvasKeepingHandwritingState()
                 pm
             }
             .subscribe({
                 mainHandler.post {
-                    binding.sideRailHost.setHardwareHandwritingPrimed(false)
                     binding.sideRailHost.blitImmediatelyIfReady()
                     runCatching {
-                        // Flash the physical Carta 1200 panel cleanly with GC WITHOUT
-                        // calling EpdController.invalidate(window.decorView, GC), which would
-                        // schedule a trailing ViewRootImpl GC draw over the Side Rail.
+                        // Flash the entire 1860x2480 Carta 1200 panel in GC directly.
                         EpdController.repaintEveryThing(UpdateMode.GC)
                     }
-                    // Wait for the ~450ms Carta 1200 GC waveform to finish completely before
-                    // unconditionally forcing PEN_DRAWING(2) via applyCurrentPenState().
-                    // SideRailSurfaceHost stays in UpdateMode.DU until a physical stylus stroke
-                    // re-primes SurfaceFlinger's handwriting layer — ZERO full-screen refresh!
-                    scheduleRestoreScribbleAfterOverlay(delayMs = 550L)
+                    // After the ~450ms GC waveform settles, softly send an invisible sub-pixel
+                    // stroke prime so even if GC reset SurfaceFlinger's internal flag (or if no
+                    // stroke was written yet since startup), Side Rail stays 100% flashless!
+                    mainHandler.postDelayed({
+                        if (isFinishing || isDestroyed || dialogOverlayShowing || popupOverlayShowing || !hasFocus) {
+                            return@postDelayed
+                        }
+                        if (studyTapeMode) {
+                            armStudyTapeDash()
+                        } else if (lassoMode) {
+                            if (binding.lassoOverlay.visibility != View.VISIBLE) {
+                                armHardwareLassoDash()
+                            }
+                        } else {
+                            runOnPenThread { pm ->
+                                pm.primeHardwareHandwritingSession(true)
+                            }
+                        }
+                    }, 550L)
                 }
             }, { it.printStackTrace() })
     }
