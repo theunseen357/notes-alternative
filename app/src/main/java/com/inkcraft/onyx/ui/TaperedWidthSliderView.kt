@@ -111,7 +111,9 @@ class TaperedWidthSliderView @JvmOverloads constructor(
                 parent?.requestDisallowInterceptTouchEvent(true)
                 dragging = true
                 if (useDirectEinkRefresh) {
-                    runCatching { EpdController.setViewDefaultUpdateMode(this, UpdateMode.DU) }
+                    runCatching {
+                        EpdController.setViewDefaultUpdateMode(this, UpdateMode.HAND_WRITING_REPAINT_MODE)
+                    }
                 }
                 updateFromTouchX(event.x)
                 return true
@@ -128,8 +130,7 @@ class TaperedWidthSliderView @JvmOverloads constructor(
                     dragging = false
                     if (useDirectEinkRefresh) {
                         runCatching {
-                            EpdController.resetViewUpdateMode(this)
-                            EpdController.invalidate(this, UpdateMode.DU)
+                            EpdController.invalidate(this, UpdateMode.HAND_WRITING_REPAINT_MODE)
                         }
                     }
                 }

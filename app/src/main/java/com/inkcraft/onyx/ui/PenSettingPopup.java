@@ -240,7 +240,7 @@ public class PenSettingPopup extends BasePopup {
     private void refreshPopupOnEink() {
         if (binding != null) {
             try {
-                EpdController.invalidate(binding.getRoot(), UpdateMode.DU);
+                EpdController.invalidate(binding.getRoot(), UpdateMode.HAND_WRITING_REPAINT_MODE);
             } catch (Throwable ignored) {
             }
         }

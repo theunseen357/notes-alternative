@@ -3109,4 +3109,334 @@ object EditorialSheetHelper {
         root.invalidate()
         runCatching { EpdController.invalidate(root, UpdateMode.DU) }
     }
+
+    /**
+     * Paper Editorial Boox E-Ink Center ("App Optimization") setup guide.
+     * Shown once on first launch and accessible anytime from Library & Editor Settings.
+     */
+    fun buildBooxOptimizationGuideDialog(
+        activity: Activity,
+        isFirstLaunch: Boolean,
+        onDismissed: (() -> Unit)? = null,
+    ): AlertDialog {
+        val dp = activity.resources.displayMetrics.density
+        val black = ContextCompat.getColor(activity, R.color.black)
+        val white = ContextCompat.getColor(activity, R.color.white)
+        val muted = ContextCompat.getColor(activity, R.color.eink_muted)
+
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_editorial_sheet)
+        }
+
+        // Sticky Header
+        val header = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((18 * dp).toInt(), (14 * dp).toInt(), (18 * dp).toInt(), (10 * dp).toInt())
+        }
+        val titleCol = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = (10 * dp).toInt()
+            }
+        }
+        titleCol.addView(
+            TextView(activity).apply {
+                text = "Boox Optimization Guide"
+                setTextColor(black)
+                textSize = 17f
+                setTypeface(null, Typeface.BOLD)
+            },
+        )
+        titleCol.addView(
+            TextView(activity).apply {
+                text = if (isFirstLaunch) {
+                    "Recommended one-time Boox E-Ink Center settings"
+                } else {
+                    "Recommended Boox App Optimization settings"
+                }
+                setTextColor(muted)
+                textSize = 11.5f
+                setPadding(0, (2 * dp).toInt(), 0, 0)
+            },
+        )
+        header.addView(titleCol)
+
+        val closeBtn = TextView(activity).apply {
+            text = "Close"
+            setTextColor(black)
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+            setPadding((12 * dp).toInt(), (5 * dp).toInt(), (12 * dp).toInt(), (5 * dp).toInt())
+        }
+        header.addView(closeBtn)
+        root.addView(header)
+
+        root.addView(
+            View(activity).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    (1 * dp).toInt().coerceAtLeast(1),
+                )
+                setBackgroundColor(0xFFD8D8D8.toInt())
+            },
+        )
+
+        // Scrollable Body + High-Contrast E-Ink Scroll Rail
+        val scrollRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        val scrollView = ScrollView(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            isFillViewport = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+        val body = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((18 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt(), (14 * dp).toInt())
+        }
+
+        // How to open box
+        val howToBox = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_editorial_tile)
+            setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+        }
+        howToBox.addView(
+            TextView(activity).apply {
+                text = "HOW TO OPEN ON BOOX"
+                setTextColor(muted)
+                textSize = 9.5f
+                letterSpacing = 0.06f
+                setTypeface(null, Typeface.BOLD)
+            },
+        )
+        howToBox.addView(
+            TextView(activity).apply {
+                text = com.inkcraft.onyx.model.BooxOptimizationGuide.HOW_TO_OPEN_STEPS
+                setTextColor(black)
+                textSize = 12.5f
+                setTypeface(null, Typeface.BOLD)
+                setPadding(0, (3 * dp).toInt(), 0, 0)
+            },
+        )
+        howToBox.addView(
+            TextView(activity).apply {
+                text = com.inkcraft.onyx.model.BooxOptimizationGuide.REFRESH_MODE_TIP
+                setTextColor(muted)
+                textSize = 11.5f
+                setPadding(0, (4 * dp).toInt(), 0, 0)
+            },
+        )
+        body.addView(howToBox)
+
+        // Highlighted Background Unlimited callout (so it's immediately visible without scrolling)
+        val bgCallout = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 10f * dp
+                setColor(white)
+                setStroke((2 * dp).toInt().coerceAtLeast(2), black)
+            }
+            setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = (8 * dp).toInt()
+            }
+        }
+        bgCallout.addView(
+            TextView(activity).apply {
+                text = com.inkcraft.onyx.model.BooxOptimizationGuide.BACKGROUND_CALLOUT_TITLE
+                setTextColor(black)
+                textSize = 12.5f
+                setTypeface(null, Typeface.BOLD)
+            },
+        )
+        bgCallout.addView(
+            TextView(activity).apply {
+                text = com.inkcraft.onyx.model.BooxOptimizationGuide.BACKGROUND_CALLOUT_BODY
+                setTextColor(muted)
+                textSize = 11.5f
+                setPadding(0, (3 * dp).toInt(), 0, 0)
+            },
+        )
+        body.addView(bgCallout)
+
+        // All 4 Boox Customize Tabs
+        for (section in com.inkcraft.onyx.model.BooxOptimizationGuide.sections) {
+            body.addView(
+                TextView(activity).apply {
+                    text = "${section.tabName.uppercase()} TAB"
+                    setTextColor(black)
+                    textSize = 10.5f
+                    letterSpacing = 0.08f
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(0, (12 * dp).toInt(), 0, (5 * dp).toInt())
+                },
+            )
+            val card = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundResource(R.drawable.bg_editorial_tile)
+                setPadding((10 * dp).toInt(), (4 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt())
+            }
+            section.items.forEachIndexed { idx, item ->
+                if (idx > 0) {
+                    card.addView(
+                        View(activity).apply {
+                            layoutParams = LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                (1 * dp).toInt().coerceAtLeast(1),
+                            )
+                            setBackgroundColor(0xFFE4E4E4.toInt())
+                        },
+                    )
+                }
+                val row = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, (7 * dp).toInt(), 0, (7 * dp).toInt())
+                }
+                val textCol = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = (8 * dp).toInt()
+                    }
+                }
+                textCol.addView(
+                    TextView(activity).apply {
+                        text = item.label
+                        setTextColor(black)
+                        textSize = 12.5f
+                        setTypeface(null, if (item.critical) Typeface.BOLD else Typeface.NORMAL)
+                    },
+                )
+                if (!item.note.isNullOrBlank()) {
+                    textCol.addView(
+                        TextView(activity).apply {
+                            text = item.note
+                            setTextColor(muted)
+                            textSize = 10.5f
+                            setPadding(0, (2 * dp).toInt(), 0, 0)
+                        },
+                    )
+                }
+                row.addView(textCol)
+
+                val badge = TextView(activity).apply {
+                    text = item.recommendedValue
+                    textSize = 11.5f
+                    setTypeface(null, Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                    setPadding((10 * dp).toInt(), (4 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt())
+                    if (item.critical) {
+                        setBackgroundResource(R.drawable.bg_seg_selected)
+                        setTextColor(white)
+                    } else {
+                        setBackgroundResource(R.drawable.bg_seg_normal)
+                        setTextColor(black)
+                    }
+                }
+                row.addView(badge)
+                card.addView(row)
+            }
+            body.addView(card)
+        }
+
+        scrollView.addView(body)
+        scrollRow.addView(scrollView)
+
+        val scrollRail = EinkScrollRailView(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                (18 * dp).toInt(),
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ).apply {
+                marginEnd = (6 * dp).toInt()
+            }
+            visibility = View.GONE
+        }
+        scrollRow.addView(scrollRail)
+        root.addView(scrollRow)
+
+        // Sticky E-Ink scroll hint bar
+        val scrollHintContainer = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_editorial_scroll_footer)
+            visibility = View.GONE
+        }
+        scrollHintContainer.addView(
+            View(activity).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    (1 * dp).toInt().coerceAtLeast(1),
+                )
+                setBackgroundColor(0xFFD4D4D4.toInt())
+            },
+        )
+        val scrollHintLabel = TextView(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (30 * dp).toInt(),
+            )
+            gravity = Gravity.CENTER
+            text = "\u2193  Scroll down for more"
+            setTextColor(black)
+            textSize = 11.5f
+            setTypeface(null, Typeface.BOLD)
+        }
+        scrollHintContainer.addView(scrollHintLabel)
+        root.addView(scrollHintContainer)
+
+        // Sticky Footer CTA
+        val footer = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((18 * dp).toInt(), (10 * dp).toInt(), (18 * dp).toInt(), (14 * dp).toInt())
+        }
+        val gotItBtn = TextView(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (38 * dp).toInt(),
+            )
+            gravity = Gravity.CENTER
+            text = if (isFirstLaunch) "Got It \u2014 Don't Show Again" else "Done"
+            setBackgroundResource(R.drawable.bg_island_active)
+            setTextColor(white)
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+        }
+        footer.addView(gotItBtn)
+        root.addView(footer)
+
+        val dialog = createSheetDialog(activity, root, maxWidthDp = 620)
+        attachEinkScrollIndicator(
+            scrollView = scrollView,
+            scrollRail = scrollRail,
+            indicatorContainer = scrollHintContainer,
+            indicatorLabel = scrollHintLabel,
+            rootToInvalidate = root,
+        )
+        var callbackFired = false
+        fun finishDismiss() {
+            if (!callbackFired) {
+                callbackFired = true
+                onDismissed?.invoke()
+            }
+        }
+        dialog.setOnDismissListener { finishDismiss() }
+        closeBtn.setOnClickListener {
+            finishDismiss()
+            dialog.dismiss()
+        }
+        gotItBtn.setOnClickListener {
+            finishDismiss()
+            dialog.dismiss()
+        }
+        return dialog
+    }
 }

@@ -6,14 +6,16 @@ import android.view.View;
 import android.widget.PopupWindow;
 
 import com.inkcraft.onyx.pen.action.PopupChangeAction;
+import com.onyx.android.sdk.api.device.epd.EpdController;
+import com.onyx.android.sdk.api.device.epd.UpdateMode;
 
 /**
  * Base native PopupWindow for Pen & Eraser settings on Boox E-Ink.
  *
- * Uses `setFocusable(false)` + `setTouchable(true)` + `setOutsideTouchable(true)` so the popup
- * NEVER steals window focus from the immersive Activity — preventing Android SystemUI from
- * sliding up the bottom navigation bar and preventing redundant full-screen window refreshes
- * on open and dismiss.
+ * Keeps the immersive Activity focused (`setFocusable(false)`) so Android SystemUI never slides up
+ * the bottom navigation bar, disables Onyx's `useGCForNewSurface(false)` new-surface full-screen
+ * GC flush, and binds `HAND_WRITING_REPAINT_MODE` on the popup root so the popup renders cleanly
+ * while `PEN_DRAWING(2)` stays continuously armed (ZERO full-screen flash on open or close!).
  */
 public class BasePopup extends PopupWindow {
     protected final Context context;
@@ -39,22 +41,33 @@ public class BasePopup extends PopupWindow {
         return lastOutsideTouchDownTime;
     }
 
-    private void ensureNonFocusableImmersive() {
+    private void prepareFlashlessPopupWindow() {
         setFocusable(false);
         setTouchable(true);
         setOutsideTouchable(true);
+        try {
+            EpdController.useGCForNewSurface(false);
+        } catch (Throwable ignored) {
+        }
+        View content = getContentView();
+        if (content != null) {
+            try {
+                EpdController.setViewDefaultUpdateMode(content, UpdateMode.HAND_WRITING_REPAINT_MODE);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     @Override
     public void showAsDropDown(View anchor, int xoff, int yoff, int gravity) {
-        ensureNonFocusableImmersive();
+        prepareFlashlessPopupWindow();
         onPopupWindowChange(true);
         super.showAsDropDown(anchor, xoff, yoff, gravity);
     }
 
     @Override
     public void showAtLocation(View parent, int gravity, int x, int y) {
-        ensureNonFocusableImmersive();
+        prepareFlashlessPopupWindow();
         onPopupWindowChange(true);
         super.showAtLocation(parent, gravity, x, y);
     }

@@ -308,7 +308,7 @@ class InkCraftV09FeaturesTest {
     }
 
     @Test
-    fun einkPartialRefreshModeUsesSingleGcFullRefreshAndNonFocusablePopups() {
+    fun einkPartialRefreshModeUsesSingleGcFullRefreshPrimedAndFlashlessPopups() {
         assertEquals(
             com.onyx.android.sdk.api.device.epd.UpdateMode.HAND_WRITING_REPAINT_MODE,
             com.inkcraft.onyx.model.EinkPartialRefreshMode.resolveUpdateMode(hardwareHandwritingPrimed = false),
@@ -318,8 +318,24 @@ class InkCraftV09FeaturesTest {
             com.inkcraft.onyx.model.EinkPartialRefreshMode.resolveUpdateMode(hardwareHandwritingPrimed = true),
         )
         assertFalse(com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldPauseRawDrawingForFullRefresh())
+        assertFalse(com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldPauseRawDrawingRenderForToolPopup())
+        assertTrue(com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldPrimeHandwritingAfterFullRefresh())
         assertTrue(com.inkcraft.onyx.model.EinkPartialRefreshMode.useSingleHardwareGcForFullRefresh())
         assertTrue(com.inkcraft.onyx.model.EinkPartialRefreshMode.useNativeNonFocusableToolPopups())
         assertFalse(com.inkcraft.onyx.model.EinkPartialRefreshMode.shouldResetImmediatelyAfterPartialPost())
+    }
+
+    @Test
+    fun booxOptimizationGuideCoversAllFourTabsAndBackgroundUnlimited() {
+        val sections = com.inkcraft.onyx.model.BooxOptimizationGuide.sections
+        assertEquals(listOf("Refresh", "Color", "Display", "Others"), sections.map { it.tabName })
+        val allItems = sections.flatMap { it.items }
+        assertTrue(allItems.any { it.label == "Stay active in the background" && it.recommendedValue == "Unlimited" && it.critical })
+        assertTrue(allItems.any { it.label == "Switch to Speed Mode when dragging" && it.recommendedValue == "OFF" })
+        assertTrue(allItems.any { it.label == "Full Refresh after Drag Page" && it.recommendedValue == "OFF" })
+        assertTrue(allItems.any { it.label == "Full Refresh by Tap" && it.recommendedValue == "0 / Off" })
+        assertTrue(allItems.any { it.label == "Animation Filter Time" && it.recommendedValue == "0 ms" })
+        assertTrue(allItems.any { it.label == "Cover Color" && it.recommendedValue == "0" })
+        assertTrue(allItems.any { it.label == "Background Color" && it.recommendedValue == "0" })
     }
 }

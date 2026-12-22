@@ -267,7 +267,29 @@ class LibraryActivity : AppCompatActivity() {
         syncFilterTabsUi()
         syncOrderAndViewControlsUi()
         autoCheckGitHubUpdates()
+        val hadIncomingExternalIntent =
+            intent?.action == Intent.ACTION_VIEW || intent?.action == Intent.ACTION_SEND
         handleIncomingExternalIntent(intent)
+        if (!hadIncomingExternalIntent && !AppUiPrefs.hasSeenBooxOptimizationGuide(this)) {
+            binding.root.post {
+                if (!isFinishing && !isDestroyed && !AppUiPrefs.hasSeenBooxOptimizationGuide(this)) {
+                    showBooxOptimizationGuideDialog(isFirstLaunch = true)
+                }
+            }
+        }
+    }
+
+    private fun showBooxOptimizationGuideDialog(isFirstLaunch: Boolean) {
+        val guideDialog = EditorialSheetHelper.buildBooxOptimizationGuideDialog(
+            activity = this,
+            isFirstLaunch = isFirstLaunch,
+            onDismissed = {
+                if (isFirstLaunch) {
+                    AppUiPrefs.setSeenBooxOptimizationGuide(this, true)
+                }
+            },
+        )
+        FullscreenHelper.showDialogImmersive(guideDialog)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -1831,6 +1853,12 @@ class LibraryActivity : AppCompatActivity() {
                 syncSheetState()
             }
         }
+        val openBooxGuide = View.OnClickListener {
+            dialog.dismiss()
+            showBooxOptimizationGuideDialog(isFirstLaunch = false)
+        }
+        sheetBinding.btnOpenBooxGuide.setOnClickListener(openBooxGuide)
+        sheetBinding.rowBooxOptimizationGuide.setOnClickListener(openBooxGuide)
         sheetBinding.btnCheckUpdates.setOnClickListener {
             dialog.dismiss()
             manualCheckGitHubUpdates()
@@ -1854,7 +1882,7 @@ class LibraryActivity : AppCompatActivity() {
         )
 
         syncSheetState()
-        dialog.show()
+        FullscreenHelper.showDialogImmersive(dialog)
     }
 
     private fun showStorageManagerDialog() {

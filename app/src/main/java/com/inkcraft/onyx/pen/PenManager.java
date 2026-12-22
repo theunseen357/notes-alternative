@@ -2913,11 +2913,83 @@ public class PenManager {
     }
 
     /**
-     * Restores full Onyx hardware raw drawing state (`PEN_DRAWING = 2`).
+     * Restores full Onyx hardware raw drawing state (`PEN_DRAWING = 2`) and primes SurfaceFlinger's
+     * hardware handwriting session via an invisible sub-pixel corner stroke cycle so Side Rail and
+     * partial updates stay flashless immediately without requiring a physical stylus stroke first.
      */
     @WorkerThread
     public void applyCurrentPenStateAndLockScribble() {
         applyCurrentPenState();
+        primeHardwareHandwritingSession(true);
+    }
+
+    /**
+     * Sends an invisible 0.5px background-colored hardware stroke cycle directly to Onyx
+     * SurfaceFlinger's handwriting compositor (`startStroke`/`finishStroke` + `moveTo`/`quadTo`/`penUp`),
+     * optionally restoring the active brush/eraser parameters right afterward.
+     */
+    @WorkerThread
+    public void primeHardwareHandwritingSession(boolean restoreActiveToolParams) {
+        SurfaceView sv = getSurfaceView();
+        TouchHelper th = getTouchHelper();
+        if (sv == null || th == null || !isHostSurfaceValid(sv) || !isRawDrawingRenderEnabled()) {
+            return;
+        }
+        int svW = sv.getWidth();
+        int svH = sv.getHeight();
+        if (svW <= 8 || svH <= 8) {
+            return;
+        }
+        float viewX = svW - 2f;
+        float viewY = svH - 2f;
+        int bgColor = Color.WHITE;
+        Bitmap bmp = getRenderContext().bitmap;
+        if (bmp != null && !bmp.isRecycled()) {
+            int px = Math.max(0, Math.min(bmp.getWidth() - 1, Math.round(viewX)));
+            int py = Math.max(0, Math.min(bmp.getHeight() - 1, Math.round(viewY)));
+            bgColor = bmp.getPixel(px, py) | 0xFF000000;
+        }
+        try {
+            EpdController.setStrokeStyle(TouchHelper.STROKE_STYLE_PENCIL);
+            EpdController.setStrokeColor(bgColor);
+            EpdController.setStrokeWidth(0.5f);
+
+            float[] epdPt = new float[]{viewX, viewY};
+            try {
+                EpdController.mapToEpd(sv, new float[]{viewX, viewY}, epdPt);
+            } catch (Throwable ignored) {
+            }
+            float nowMs = (float) (android.os.SystemClock.uptimeMillis() & 0xFFFFFL);
+            float tinyPressure = 1f;
+            try {
+                float maxP = EpdController.getMaxTouchPressure();
+                if (maxP > 0f) {
+                    tinyPressure = Math.max(1f, maxP * 0.01f);
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                EpdController.startStroke(0.5f, epdPt[0], epdPt[1], tinyPressure, 1f, nowMs);
+                EpdController.finishStroke(0.5f, epdPt[0], epdPt[1], 0f, 1f, nowMs + 1f);
+            } catch (Throwable ignored) {
+            }
+            try {
+                EpdController.moveTo(sv, viewX, viewY, 0.5f);
+                EpdController.quadTo(sv, viewX, viewY, UpdateMode.DU);
+                EpdController.penUp();
+            } catch (Throwable ignored) {
+            }
+            setHardwareHandwritingPrimed(true);
+        } catch (Throwable ignored) {
+        } finally {
+            if (restoreActiveToolParams) {
+                try {
+                    applyErasePenParams();
+                    setRawInputReaderEnable(true);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
     }
 
     /**

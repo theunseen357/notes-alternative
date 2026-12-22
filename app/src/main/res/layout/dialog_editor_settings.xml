@@ -998,6 +998,18 @@
                         android:textStyle="bold" />
                 </LinearLayout>
 
+                <TextView
+                    android:id="@+id/tile_boox_guide"
+                    android:layout_width="match_parent"
+                    android:layout_height="32dp"
+                    android:layout_marginTop="5dp"
+                    android:background="@drawable/bg_editorial_pill_btn"
+                    android:gravity="center"
+                    android:text="Boox E-Ink Optimization Guide"
+                    android:textColor="@color/black"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+
             </LinearLayout>
         </ScrollView>
 

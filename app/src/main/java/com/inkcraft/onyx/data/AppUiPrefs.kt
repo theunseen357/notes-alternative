@@ -28,6 +28,7 @@ object AppUiPrefs {
     private const val KEY_HIGHLIGHTER_DARKNESS = "highlighter_eink_darkness"
     private const val KEY_MEASURED_CANVAS_W = "measured_canvas_width_px"
     private const val KEY_MEASURED_CANVAS_H = "measured_canvas_height_px"
+    private const val KEY_BOOX_GUIDE_SEEN = "boox_optimization_guide_seen"
 
     enum class HighlighterDarkness(val id: String, val label: String, val level: Int) {
         LIGHT("light", "Light", StrokeColor.DARKNESS_LIGHT),
@@ -157,6 +158,18 @@ object AppUiPrefs {
         prefs.edit()
             .putInt(KEY_MEASURED_CANVAS_W, widthPx)
             .putInt(KEY_MEASURED_CANVAS_H, heightPx)
+            .apply()
+    }
+
+    fun hasSeenBooxOptimizationGuide(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_BOOX_GUIDE_SEEN, false)
+    }
+
+    fun setSeenBooxOptimizationGuide(context: Context, seen: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_BOOX_GUIDE_SEEN, seen)
             .apply()
     }
 

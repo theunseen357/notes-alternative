@@ -51,6 +51,7 @@ public class ResumeRawDrawingRequest extends RxRequest {
         penManager.applyErasePenParams();
         if (resumeRawInputReader && resumeRawDrawingRender) {
             penManager.forceRawDrawingEnabled();
+            penManager.primeHardwareHandwritingSession(true);
         } else {
             if (resumeRawInputReader) {
                 penManager.setRawInputReaderEnable(true);

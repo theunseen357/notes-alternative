@@ -145,6 +145,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         get() = activeDialogCount > 0
     private var popupOverlayShowing = false
     private var activeToolPopup: BasePopup? = null
+    private var activeToolPopupCanvasRect: Rect? = null
     private var swallowingOutsidePopupTouch = false
     private var lastPopupOutsideDownTime = -1L
     private var launchingExternalActivity = false
@@ -234,6 +235,25 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     }
     private val restoreScribbleAfterOverlayRunnable = Runnable {
         restoreHardwareScribbleNow()
+    }
+    private val primeAfterFullRefreshRunnable = Runnable {
+        if (isFinishing || isDestroyed || dialogOverlayShowing || popupOverlayShowing || !hasFocus) {
+            return@Runnable
+        }
+        if (studyTapeMode) {
+            armStudyTapeDash()
+        } else if (lassoMode) {
+            if (binding.lassoOverlay.visibility != View.VISIBLE) {
+                armHardwareLassoDash()
+            }
+        } else {
+            runOnPenThread { pm ->
+                if (!pm.isRawDrawingRenderEnabled()) {
+                    pm.forceRawDrawingEnabled()
+                }
+                pm.primeHardwareHandwritingSession(true)
+            }
+        }
     }
 
     // Activity Result Launchers
@@ -561,6 +581,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         mainHandler.removeCallbacks(hideShapeBadgeRunnable)
         mainHandler.removeCallbacks(penAwayFallbackRunnable)
         mainHandler.removeCallbacks(restoreScribbleAfterOverlayRunnable)
+        mainHandler.removeCallbacks(primeAfterFullRefreshRunnable)
         viewportGestureActive = false
         panPreviewGeneration++
         hideAndRecyclePanPreview()
@@ -613,6 +634,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         mainHandler.removeCallbacks(hideShapeBadgeRunnable)
         mainHandler.removeCallbacks(penAwayFallbackRunnable)
         mainHandler.removeCallbacks(restoreScribbleAfterOverlayRunnable)
+        mainHandler.removeCallbacks(primeAfterFullRefreshRunnable)
         viewportGestureActive = false
         panPreviewGeneration++
         hideAndRecyclePanPreview()
@@ -1982,6 +2004,14 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         val x = rawX.coerceIn(edgePadPx, (screenW - popW - edgePadPx).coerceAtLeast(edgePadPx))
         val anchorCenterY = anchorLoc[1] + anchor.height / 2
         val y = (anchorCenterY - popH / 2).coerceIn(edgePadPx, (screenH - popH - edgePadPx).coerceAtLeast(edgePadPx))
+        val svLoc = IntArray(2)
+        binding.surfaceView.getLocationInWindow(svLoc)
+        activeToolPopupCanvasRect = Rect(
+            x - svLoc[0],
+            y - svLoc[1],
+            x + popW - svLoc[0],
+            y + popH - svLoc[1],
+        )
         popup.showAtLocation(binding.editorFrameRoot, Gravity.TOP or Gravity.START, x, y)
     }
 
@@ -3683,17 +3713,24 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
     private fun performFullRefresh() {
         activeToolPopup?.takeIf { it.isShowing }?.dismiss()
+        mainHandler.removeCallbacks(primeAfterFullRefreshRunnable)
         if (!penBundle.isEnablePenUpRefresh) {
             runOnPenThread { pm ->
                 pm.redrawAllShapesToBitmap()
                 pm.renderToScreenWithMode(UpdateMode.GC)
             }
-            return
+        } else {
+            // Exact native Boox bottom-bar Full Refresh: ONE single hardware GC pass via
+            // EpdController.repaintEveryThing(UpdateMode.GC) — fast, sharp, zero extra flash!
+            runCatching { EpdController.repaintEveryThing(UpdateMode.GC) }
         }
-        // Exact native Boox bottom-bar Full Refresh: ONE single hardware GC pass via
-        // EpdController.repaintEveryThing(UpdateMode.GC) — fast, sharp, zero extra flash,
-        // and keeps PEN_DRAWING active so Side Rail taps stay flashless afterward too.
-        runCatching { EpdController.repaintEveryThing(UpdateMode.GC) }
+        // After the Carta 1200 GC waveform settles, silently re-prime SurfaceFlinger's hardware
+        // handwriting session so subsequent Side Rail tool taps stay 100% flashless without
+        // needing a manual stylus stroke first.
+        mainHandler.postDelayed(
+            primeAfterFullRefreshRunnable,
+            com.inkcraft.onyx.model.EinkPartialRefreshMode.POST_FULL_REFRESH_PRIME_DELAY_MS,
+        )
     }
 
     private fun showCustomDialogPausingRawDrawing(
@@ -4097,6 +4134,10 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             showClearPageDialog()
             dialog.dismiss()
         }
+        sheetBinding.tileBooxGuide.setOnClickListener {
+            dialog.dismiss()
+            showBooxOptimizationGuideDialog()
+        }
 
         EditorialSheetHelper.attachEinkScrollIndicator(
             scrollView = sheetBinding.editorSettingsScroll,
@@ -4107,6 +4148,14 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         )
 
         showCustomDialogPausingRawDrawing(dialog)
+    }
+
+    private fun showBooxOptimizationGuideDialog() {
+        val guideDialog = EditorialSheetHelper.buildBooxOptimizationGuideDialog(
+            activity = this,
+            isFirstLaunch = false,
+        )
+        showCustomDialogPausingRawDrawing(guideDialog)
     }
 
     // ---- Paper Editorial Storage & Export Locations Sheet ----
@@ -4135,6 +4184,12 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         }
 
         sheetBinding.btnStorageDone.setOnClickListener { dialog.dismiss() }
+        val openBooxGuide = View.OnClickListener {
+            dialog.dismiss()
+            showBooxOptimizationGuideDialog()
+        }
+        sheetBinding.btnOpenBooxGuide.setOnClickListener(openBooxGuide)
+        sheetBinding.rowBooxOptimizationGuide.setOnClickListener(openBooxGuide)
         sheetBinding.btnChangeNotebookFolder.setOnClickListener {
             dialog.dismiss()
             pickNotebookFolderLauncher.launch(StorageSettings.getNotebookFolderUri(this))
@@ -5703,6 +5758,10 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         CommonPenAction(PauseRawDrawingRenderRequest(penManager)).execute()
     }
 
+    private fun pauseRawInputOnly() {
+        CommonPenAction(PauseRawInputRenderRequest(penManager)).execute()
+    }
+
     private fun isWindowClearForRawInput(): Boolean {
         return hasFocus &&
             !statusBarShowing &&
@@ -5871,14 +5930,49 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         if (event.show) {
             popupOverlayShowing = true
             mainHandler.removeCallbacks(restoreScribbleAfterOverlayRunnable)
-            pauseRawDrawing()
+            mainHandler.removeCallbacks(primeAfterFullRefreshRunnable)
+            // Pause ONLY raw input reader (NOT setRawDrawingRenderEnabled(false) / leaveScribbleMode
+            // / PEN_PAUSE(3)) so opening Pen/Eraser settings triggers ZERO full-screen refresh!
+            pauseRawInputOnly()
         } else {
             popupOverlayShowing = false
-            if (studyTapeMode) {
-                scheduleRestoreScribbleAfterOverlay(delayMs = PenEvent.POPUP_RESUME_PEN_TIME_MS.toLong())
-            } else if (!lassoMode) {
-                resumeRawDrawing(true, true, PenEvent.POPUP_RESUME_PEN_TIME_MS)
-            }
+            val closedRect = activeToolPopupCanvasRect
+            activeToolPopupCanvasRect = null
+            mainHandler.postDelayed({
+                if (isFinishing || isDestroyed || popupOverlayShowing || dialogOverlayShowing) {
+                    return@postDelayed
+                }
+                if (studyTapeMode) {
+                    if (closedRect != null) {
+                        runOnPenThread { pm ->
+                            runCatching { pm.refreshPartialStrict(RectF(closedRect)) }
+                        }
+                    }
+                    armStudyTapeDash()
+                    return@postDelayed
+                }
+                if (lassoMode) {
+                    if (closedRect != null) {
+                        runOnPenThread { pm ->
+                            runCatching { pm.refreshPartialStrict(RectF(closedRect)) }
+                        }
+                    }
+                    return@postDelayed
+                }
+                runOnPenThread { pm ->
+                    if (closedRect != null) {
+                        runCatching { pm.refreshPartialStrict(RectF(closedRect)) }
+                    }
+                    pm.syncCurrentLimitAndExcludeRects()
+                    pm.applyErasePenParams()
+                    if (!pm.isRawDrawingRenderEnabled()) {
+                        pm.forceRawDrawingEnabled()
+                        pm.primeHardwareHandwritingSession(true)
+                    } else {
+                        pm.setRawInputReaderEnable(true)
+                    }
+                }
+            }, 40L)
         }
     }
 
