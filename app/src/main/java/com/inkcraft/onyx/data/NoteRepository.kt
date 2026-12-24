@@ -2872,6 +2872,13 @@ class NoteRepository private constructor(private val appContext: Context) {
                 pageRows += Triple(c.getString(0), c.getInt(1) >= 0, c.getInt(2))
             }
         }
+        val nb = getNotebook(notebookId)
+        val sourcePdfBytes = nb?.pdfPath?.let { p ->
+            val f = File(p)
+            if (f.exists()) f.length() else 0L
+        } ?: 0L
+        val pdfBackedPageCount = pageRows.count { it.second }.coerceAtLeast(1)
+        val perPdfPageShare = if (sourcePdfBytes > 0L) sourcePdfBytes / pdfBackedPageCount else 0L
         for ((pageId, isPdf, blobLen) in pageRows) {
             var imgCount = 0
             var imgBytes = 0L
@@ -2890,6 +2897,7 @@ class NoteRepository private constructor(private val appContext: Context) {
                 shapesBlobBytes = blobLen,
                 imageCount = imgCount,
                 totalImageBytes = imgBytes,
+                sourcePdfShareBytes = if (isPdf) perPdfPageShare else 0L,
             )
         }
         return out

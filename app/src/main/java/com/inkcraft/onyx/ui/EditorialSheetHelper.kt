@@ -2677,8 +2677,7 @@ object EditorialSheetHelper {
             val estText = PdfExportQuality.formatFileSize(estBytes)
             sizeBadge.text = "Est. ~$estText"
 
-            val (rw, rh) = PdfExportQuality.computeRenderDimensions(1754, 2480, selectedQuality)
-            detailLabel.text = "${selectedQuality.description}  •  ${rw}×${rh} px"
+            detailLabel.text = selectedQuality.description
 
             for ((preset, container, labels) in presetViews) {
                 val active = preset == selectedQuality

@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Point
 import android.graphics.RectF
@@ -12,9 +13,13 @@ import com.inkcraft.onyx.model.PageImage
 import com.inkcraft.onyx.model.PageRecord
 import com.inkcraft.onyx.model.PageTemplate
 import com.inkcraft.onyx.model.PdfExportQuality
+import com.inkcraft.onyx.model.PdfVectorPathBuilder
+import com.inkcraft.onyx.model.ShapeLayerOrder
+import com.inkcraft.onyx.model.StudyTape
 import com.inkcraft.onyx.model.TemplateRenderer
 import com.inkcraft.onyx.pen.helper.RendererHelper
 import com.inkcraft.onyx.pen.shape.Shape
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -44,6 +49,18 @@ object NoteExporter {
     private const val DEFAULT_EXPORT_W = 1754
     private const val DEFAULT_EXPORT_H = 2480
     private const val ISO_A4_PDF_WIDTH_PT = 595
+
+    @Volatile
+    private var pdfBoxInitialized = false
+
+    private fun ensurePdfBoxInitialized(context: Context) {
+        if (!pdfBoxInitialized) {
+            runCatching {
+                PDFBoxResourceLoader.init(context.applicationContext)
+                pdfBoxInitialized = true
+            }
+        }
+    }
 
     fun exportPagePng(
         context: Context,
@@ -98,6 +115,7 @@ object NoteExporter {
                 mimeType = "application/pdf",
             ) { out ->
                 writeNotebookPdfStreaming(
+                    context = context,
                     repository = repository,
                     notebookId = notebookId,
                     fallbackWidthPx = fallbackWidthPx,
@@ -161,6 +179,7 @@ object NoteExporter {
                 mimeType = "application/pdf",
             ) { out ->
                 writeNotebookPdfStreaming(
+                    context = context,
                     repository = repository,
                     notebookId = notebookId,
                     fallbackWidthPx = fallbackWidthPx,
@@ -205,6 +224,7 @@ object NoteExporter {
         try {
             FileOutputStream(tempServeFile).use { out ->
                 writeNotebookPdfStreaming(
+                    context = context,
                     repository = repository,
                     notebookId = notebookId,
                     fallbackWidthPx = fallbackWidthPx,
@@ -289,6 +309,7 @@ object NoteExporter {
         if (destinationUri != null) {
             context.contentResolver.openOutputStream(destinationUri)?.use { out ->
                 writeNotebookPdfStreaming(
+                    context = context,
                     repository = repository,
                     notebookId = notebookId,
                     fallbackWidthPx = fallbackWidthPx,
@@ -309,6 +330,7 @@ object NoteExporter {
         try {
             FileOutputStream(tmpFile).use { out ->
                 writeNotebookPdfStreaming(
+                    context = context,
                     repository = repository,
                     notebookId = notebookId,
                     fallbackWidthPx = fallbackWidthPx,
@@ -341,6 +363,7 @@ object NoteExporter {
     }
 
     private fun writeNotebookPdfStreaming(
+        context: Context,
         repository: NoteRepository,
         notebookId: String,
         fallbackWidthPx: Int,
@@ -353,6 +376,174 @@ object NoteExporter {
         val nb = repository.getNotebook(notebookId)
         val pdfPath = nb?.pdfPath
         val pages: List<PageRecord> = repository.listPages(notebookId)
+        val srcPdfFile = if (!pdfPath.isNullOrBlank()) File(pdfPath) else null
+        val hasVectorPdfBackground =
+            srcPdfFile != null && srcPdfFile.exists() && pages.any { it.pdfPageIndex >= 0 }
+
+        if (srcPdfFile != null && hasVectorPdfBackground) {
+            ensurePdfBoxInitialized(context)
+            var bytesWrittenToOutput = 0L
+            val trackingOut = object : OutputStream() {
+                override fun write(b: Int) {
+                    outputStream.write(b)
+                    bytesWrittenToOutput++
+                }
+
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    outputStream.write(b, off, len)
+                    bytesWrittenToOutput += len
+                }
+
+                override fun flush() = outputStream.flush()
+            }
+            try {
+                PdfBoxVectorExporter.exportPdfBackedNotebook(
+                    sourcePdfFile = srcPdfFile,
+                    totalPages = pages.size,
+                    outputStream = trackingOut,
+                    simplificationPt = quality.vectorSimplificationPt,
+                    isCancelled = isCancelled,
+                    onProgress = onProgress,
+                ) { pos ->
+                    val page = pages[pos]
+                    val (w, h) = resolvePagePixelDimensions(page, fallbackWidthPx, fallbackHeightPx)
+                    val pdfW = ISO_A4_PDF_WIDTH_PT.toFloat()
+                    val pdfH = (pdfW * (h.toFloat() / w.toFloat())).coerceAtLeast(400f)
+                    val shapes = repository.loadPageShapes(page.id)
+                    val images = repository.listPageImages(page.id)
+                    val tapes = repository.listPageTapes(page.id)
+                    PdfBoxVectorExporter.PageExportSpec(
+                        pageWidthPx = w,
+                        pageHeightPx = h,
+                        pageWidthPt = pdfW,
+                        pageHeightPt = pdfH,
+                        template = page.template,
+                        pdfPageIndex = page.pdfPageIndex,
+                        strokes = convertShapesToVectorStrokes(shapes),
+                        images = encodePlacedImagesForPdfBox(images, quality),
+                        tapes = convertTapesToVector(tapes),
+                    )
+                }
+                return
+            } catch (cancelled: ExportCancelledException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                t.printStackTrace()
+                if (bytesWrittenToOutput > 0L) {
+                    throw t
+                }
+                // Corrupt/unsupported source PDF failed before emitting bytes: safely fall back to raster
+                writeNotebookPdfRasterFallback(
+                    repository = repository,
+                    pdfPath = pdfPath,
+                    pages = pages,
+                    fallbackWidthPx = fallbackWidthPx,
+                    fallbackHeightPx = fallbackHeightPx,
+                    quality = quality,
+                    outputStream = outputStream,
+                    isCancelled = isCancelled,
+                    onProgress = onProgress,
+                )
+                return
+            }
+        }
+
+        // Pure notebook (Blank / Grid / Lined / Dotted / Cornell / Boox .note imports):
+        // stream razor-sharp FlateDecode vector pages directly to disk with constant ~2 MB RAM!
+        writeNotebookPdfPureVectorStreaming(
+            repository = repository,
+            pages = pages,
+            fallbackWidthPx = fallbackWidthPx,
+            fallbackHeightPx = fallbackHeightPx,
+            quality = quality,
+            outputStream = outputStream,
+            isCancelled = isCancelled,
+            onProgress = onProgress,
+        )
+    }
+
+    private fun writeNotebookPdfPureVectorStreaming(
+        repository: NoteRepository,
+        pages: List<PageRecord>,
+        fallbackWidthPx: Int,
+        fallbackHeightPx: Int,
+        quality: PdfExportQuality,
+        outputStream: OutputStream,
+        isCancelled: (() -> Boolean)?,
+        onProgress: ((donePages: Int, totalPages: Int) -> Unit)?,
+    ) {
+        val totalPages = pages.size.coerceAtLeast(1)
+        val writer = StreamingPdfWriter(outputStream)
+
+        pages.forEachIndexed { idx, page ->
+            if (isCancelled?.invoke() == true) {
+                throw ExportCancelledException()
+            }
+            val (w, h) = resolvePagePixelDimensions(page, fallbackWidthPx, fallbackHeightPx)
+            val pdfW = ISO_A4_PDF_WIDTH_PT.toFloat()
+            val pdfH = (pdfW * (h.toFloat() / w.toFloat())).coerceAtLeast(400f)
+
+            val shapes = repository.loadPageShapes(page.id)
+            val images = repository.listPageImages(page.id)
+            val tapes = repository.listPageTapes(page.id)
+
+            val embeddedImages = ArrayList<StreamingPdfWriter.EmbeddedJpegImage>(images.size)
+            val placements = ArrayList<PdfVectorPathBuilder.VectorImagePlacement>(images.size)
+            images.forEachIndexed { imgIdx, img ->
+                val encoded = encodePageImageToJpeg(img, quality) ?: return@forEachIndexed
+                val resName = "Im$imgIdx"
+                embeddedImages += StreamingPdfWriter.EmbeddedJpegImage(
+                    resourceName = resName,
+                    widthPx = encoded.imageWidthPx,
+                    heightPx = encoded.imageHeightPx,
+                    jpegBytes = encoded.jpegBytes,
+                )
+                placements += PdfVectorPathBuilder.VectorImagePlacement(
+                    resourceName = resName,
+                    xPx = img.x,
+                    yPx = img.y,
+                    widthPx = img.width,
+                    heightPx = img.height,
+                )
+            }
+
+            val built = PdfVectorPathBuilder.buildPageContentStream(
+                pageWidthPx = w,
+                pageHeightPx = h,
+                pageWidthPt = pdfW,
+                pageHeightPt = pdfH,
+                template = page.template,
+                backgroundFormName = null,
+                backgroundTransform = null,
+                images = placements,
+                strokes = convertShapesToVectorStrokes(shapes),
+                tapes = convertTapesToVector(tapes),
+                simplificationPt = quality.vectorSimplificationPt,
+            )
+
+            writer.addVectorPage(
+                pageWidthPt = pdfW,
+                pageHeightPt = pdfH,
+                contentStreamBytes = built.bytes,
+                usedExtGStates = built.usedExtGStates,
+                embeddedImages = embeddedImages,
+            )
+            onProgress?.invoke(idx + 1, totalPages)
+        }
+        writer.finish()
+    }
+
+    private fun writeNotebookPdfRasterFallback(
+        repository: NoteRepository,
+        pdfPath: String?,
+        pages: List<PageRecord>,
+        fallbackWidthPx: Int,
+        fallbackHeightPx: Int,
+        quality: PdfExportQuality,
+        outputStream: OutputStream,
+        isCancelled: (() -> Boolean)?,
+        onProgress: ((donePages: Int, totalPages: Int) -> Unit)?,
+    ) {
         val totalPages = pages.size.coerceAtLeast(1)
         val jpegQuality = jpegQualityForPreset(quality)
         val writer = StreamingPdfWriter(outputStream)
@@ -362,17 +553,7 @@ object NoteExporter {
             if (isCancelled?.invoke() == true) {
                 throw ExportCancelledException()
             }
-            val w = when {
-                page.widthPx > 0 -> page.widthPx
-                fallbackWidthPx > 0 -> fallbackWidthPx
-                else -> DEFAULT_EXPORT_W
-            }
-            val h = when {
-                page.heightPx > 0 -> page.heightPx
-                fallbackHeightPx > 0 -> fallbackHeightPx
-                else -> DEFAULT_EXPORT_H
-            }
-            // Standard ISO 216 A4 physical page size (595 x 842 pt) preserving exact aspect ratio
+            val (w, h) = resolvePagePixelDimensions(page, fallbackWidthPx, fallbackHeightPx)
             val pdfW = ISO_A4_PDF_WIDTH_PT
             val pdfH = (pdfW * (h.toFloat() / w.toFloat())).roundToInt().coerceAtLeast(400)
             val (renderW, renderH) = PdfExportQuality.computeRenderDimensions(w, h, quality)
@@ -421,6 +602,145 @@ object NoteExporter {
             onProgress?.invoke(idx + 1, totalPages)
         }
         writer.finish()
+    }
+
+    private fun resolvePagePixelDimensions(
+        page: PageRecord,
+        fallbackWidthPx: Int,
+        fallbackHeightPx: Int,
+    ): Pair<Int, Int> {
+        val w = when {
+            page.widthPx > 0 -> page.widthPx
+            fallbackWidthPx > 0 -> fallbackWidthPx
+            else -> DEFAULT_EXPORT_W
+        }
+        val h = when {
+            page.heightPx > 0 -> page.heightPx
+            fallbackHeightPx > 0 -> fallbackHeightPx
+            else -> DEFAULT_EXPORT_H
+        }
+        return w to h
+    }
+
+    private fun convertShapesToVectorStrokes(shapes: List<Shape>): List<PdfVectorPathBuilder.VectorStroke> {
+        if (shapes.isEmpty()) return emptyList()
+        val ordered = ShapeLayerOrder.orderedForRender(shapes)
+        val out = ArrayList<PdfVectorPathBuilder.VectorStroke>(ordered.size)
+        for (shape in ordered) {
+            val rawPoints = shape.touchPointList?.points ?: continue
+            if (rawPoints.isEmpty()) continue
+            val vPts = ArrayList<PdfVectorPathBuilder.VectorPoint>(rawPoints.size)
+            for (tp in rawPoints) {
+                if (tp == null) continue
+                vPts += PdfVectorPathBuilder.VectorPoint(
+                    x = tp.x,
+                    y = tp.y,
+                    pressure = tp.pressure,
+                )
+            }
+            if (vPts.isEmpty()) continue
+            val widthPx = runCatching { shape.renderStrokeWidth }
+                .getOrElse { shape.strokeWidth * 300f / 25.4f }
+                .coerceAtLeast(1.0f)
+            out += PdfVectorPathBuilder.VectorStroke(
+                shapeType = shape.shapeType,
+                argbColor = shape.strokeColor,
+                strokeWidthPx = widthPx,
+                isDashed = shape.isDashed,
+                points = vPts,
+            )
+        }
+        return out
+    }
+
+    private fun convertTapesToVector(tapes: List<StudyTape>): List<PdfVectorPathBuilder.VectorTape> {
+        if (tapes.isEmpty()) return emptyList()
+        return tapes.map {
+            PdfVectorPathBuilder.VectorTape(
+                xPx = it.x,
+                yPx = it.y,
+                widthPx = it.width,
+                heightPx = it.height,
+                revealed = it.revealed,
+            )
+        }
+    }
+
+    private fun encodePlacedImagesForPdfBox(
+        images: List<PageImage>,
+        quality: PdfExportQuality,
+    ): List<PdfBoxVectorExporter.PlacedJpegImage> {
+        if (images.isEmpty()) return emptyList()
+        val out = ArrayList<PdfBoxVectorExporter.PlacedJpegImage>(images.size)
+        for (img in images) {
+            encodePageImageToJpeg(img, quality)?.let { out += it }
+        }
+        return out
+    }
+
+    private fun encodePageImageToJpeg(
+        img: PageImage,
+        quality: PdfExportQuality,
+    ): PdfBoxVectorExporter.PlacedJpegImage? {
+        val file = File(img.filePath)
+        if (!file.exists() || img.width <= 0f || img.height <= 0f) return null
+
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+        val rawW = boundsOpts.outWidth
+        val rawH = boundsOpts.outHeight
+        if (rawW <= 0 || rawH <= 0) return null
+
+        val maxEdge = quality.embeddedImageMaxEdgePx.coerceAtLeast(512)
+        var sampleSize = 1
+        while (maxOf(rawW, rawH) / (sampleSize * 2) >= maxEdge) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return null
+        var flattened: Bitmap? = null
+        try {
+            val curLong = maxOf(decoded.width, decoded.height)
+            val targetW: Int
+            val targetH: Int
+            if (curLong > maxEdge) {
+                val ratio = maxEdge.toFloat() / curLong.toFloat()
+                targetW = (decoded.width * ratio).roundToInt().coerceAtLeast(1)
+                targetH = (decoded.height * ratio).roundToInt().coerceAtLeast(1)
+            } else {
+                targetW = decoded.width
+                targetH = decoded.height
+            }
+
+            // Composite onto opaque white so PNG alpha transparency never turns black in JPEG
+            flattened = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(flattened)
+            canvas.drawColor(Color.WHITE)
+            canvas.drawBitmap(
+                decoded,
+                null,
+                RectF(0f, 0f, targetW.toFloat(), targetH.toFloat()),
+                Paint(Paint.FILTER_BITMAP_FLAG),
+            )
+
+            val baos = ByteArrayOutputStream(32 * 1024)
+            flattened.compress(Bitmap.CompressFormat.JPEG, quality.embeddedImageJpegQuality, baos)
+            return PdfBoxVectorExporter.PlacedJpegImage(
+                xPx = img.x,
+                yPx = img.y,
+                widthPx = img.width,
+                heightPx = img.height,
+                imageWidthPx = targetW,
+                imageHeightPx = targetH,
+                jpegBytes = baos.toByteArray(),
+            )
+        } finally {
+            decoded.recycle()
+            flattened?.recycle()
+        }
     }
 
     internal fun renderPageBitmap(

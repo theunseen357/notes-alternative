@@ -932,25 +932,33 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 viewportGestureActive = false
                 panPreviewGeneration++
                 val topPane = gestureTargetsTopPane
+                val didZoomOrIsZoomed =
+                    kotlin.math.abs(finalViewport.scale - gestureBaseViewport.scale) > 0.005f ||
+                        finalViewport.isScaled ||
+                        gestureBaseViewport.isScaled
+                val useFullGc = didZoomOrIsZoomed || fullRefreshAfterMotion
                 if (panPreviewMounted) {
                     applyPanPreviewTransform(finalViewport)
                 }
                 penManager.createObservable()
                     .map { pm ->
-                        pm.commitViewportAndRender(topPane, finalViewport)
+                        pm.commitViewportAndRender(topPane, finalViewport, useFullGc)
                         pm
                     }
                     .subscribe({
                         mainHandler.post {
-                            // Drop floating GPU preview AFTER razor-sharp 300 PPI SurfaceView is ready,
-                            // then run flashless Regal (or user-selected GC) de-ghosting across both HWC layers!
+                            // Drop floating GPU preview AFTER razor-sharp zoomed vector SurfaceView is ready,
+                            // then run ONE crisp GC16 full refresh after zoom (or Regal for 1x scroll).
                             hideAndRecyclePanPreview()
                             val committedVp = penManager.getViewportState(topPane)
                             syncZoomPill(committedVp)
                             if (!topPane && isContinuousNotebook) {
                                 updateContinuousScrollProgressAfterViewport(committedVp)
                             }
-                            runPostMotionDeghostCleanup {
+                            runPostMotionDeghostCleanup(
+                                forceFullGc = didZoomOrIsZoomed,
+                                surfaceAlreadyUpdated = useFullGc,
+                            ) {
                                 if (studyTapeMode) {
                                     armStudyTapeDash()
                                 } else {
@@ -1030,27 +1038,59 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
      *  3. Drives Carta 1200's flashless UpdateMode.REGAL (or UpdateMode.GC if user selected Full Refresh)
      *     on both SurfaceView and View layers so zero ghosting trails remain on white grid paper.
      */
-    private fun runPostMotionDeghostCleanup(onFinished: (() -> Unit)? = null) {
+    private fun runPostMotionDeghostCleanup(
+        forceFullGc: Boolean = false,
+        surfaceAlreadyUpdated: Boolean = false,
+        onFinished: (() -> Unit)? = null,
+    ) {
         binding.surfaceViewRoot.post {
-            val cleanupMode = if (fullRefreshAfterMotion) UpdateMode.GC else UpdateMode.REGAL
-            runCatching { EpdController.clearTransientUpdate(true) }
-            penManager.createObservable()
-                .map { pm ->
-                    pm.renderToScreenWithMode(cleanupMode)
-                    pm
+            val useFullGc = forceFullGc || fullRefreshAfterMotion
+            if (useFullGc) {
+                // Exit transient A2 mode without firing a redundant Regal pass, silently ensure the
+                // SurfaceView buffer is current, then trigger ONE single crisp GC16 full refresh.
+                runCatching { EpdController.clearTransientUpdate(false) }
+                if (surfaceAlreadyUpdated) {
+                    runCatching { EpdController.repaintEveryThing(UpdateMode.GC) }
+                    mainHandler.postDelayed({ onFinished?.invoke() }, 180L)
+                } else {
+                    penManager.createObservable()
+                        .map { pm ->
+                            pm.renderToScreenSuppressingIntermediatePost()
+                            pm
+                        }
+                        .subscribe({
+                            mainHandler.post {
+                                runCatching { EpdController.repaintEveryThing(UpdateMode.GC) }
+                                mainHandler.postDelayed({ onFinished?.invoke() }, 180L)
+                            }
+                        }, {
+                            it.printStackTrace()
+                            mainHandler.post {
+                                runCatching { EpdController.repaintEveryThing(UpdateMode.GC) }
+                                mainHandler.postDelayed({ onFinished?.invoke() }, 180L)
+                            }
+                        })
                 }
-                .subscribe({
-                    mainHandler.post {
-                        runCatching { EpdController.repaintEveryThing(cleanupMode) }
-                        onFinished?.invoke()
+            } else {
+                runCatching { EpdController.clearTransientUpdate(true) }
+                penManager.createObservable()
+                    .map { pm ->
+                        pm.renderToScreenWithMode(UpdateMode.REGAL)
+                        pm
                     }
-                }, {
-                    it.printStackTrace()
-                    mainHandler.post {
-                        runCatching { EpdController.repaintEveryThing(cleanupMode) }
-                        onFinished?.invoke()
-                    }
-                })
+                    .subscribe({
+                        mainHandler.post {
+                            runCatching { EpdController.repaintEveryThing(UpdateMode.REGAL) }
+                            onFinished?.invoke()
+                        }
+                    }, {
+                        it.printStackTrace()
+                        mainHandler.post {
+                            runCatching { EpdController.repaintEveryThing(UpdateMode.REGAL) }
+                            onFinished?.invoke()
+                        }
+                    })
+            }
         }
     }
 
@@ -1845,18 +1885,25 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         penManager.createObservable()
             .map { pm ->
                 if (pm.isSplitModeEnabled) {
-                    pm.commitViewportAndRender(true, ViewportState.IDENTITY)
-                    pm.commitViewportAndRender(false, ViewportState.IDENTITY)
+                    pm.commitViewportAndRender(true, ViewportState.IDENTITY, true)
+                    pm.commitViewportAndRender(false, ViewportState.IDENTITY, true)
                 } else {
-                    pm.commitViewportAndRender(false, ViewportState.IDENTITY)
+                    pm.commitViewportAndRender(false, ViewportState.IDENTITY, true)
                 }
                 pm
             }
             .subscribe({
                 mainHandler.post {
                     syncZoomPill(ViewportState.IDENTITY)
-                    if (!lassoMode) {
-                        resumeAfterToolSwitch()
+                    runPostMotionDeghostCleanup(
+                        forceFullGc = true,
+                        surfaceAlreadyUpdated = true,
+                    ) {
+                        if (studyTapeMode) {
+                            armStudyTapeDash()
+                        } else if (!lassoMode) {
+                            resumeAfterToolSwitch()
+                        }
                     }
                 }
             }, { it.printStackTrace() })

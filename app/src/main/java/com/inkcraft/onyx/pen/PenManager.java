@@ -1367,6 +1367,13 @@ public class PenManager {
 
     @WorkerThread
     public void commitViewportAndRender(boolean topPane, @NonNull ViewportState nextViewport) {
+        commitViewportAndRender(topPane, nextViewport, false);
+    }
+
+    @WorkerThread
+    public void commitViewportAndRender(boolean topPane,
+                                        @NonNull ViewportState nextViewport,
+                                        boolean suppressIntermediatePost) {
         int fullW = getCanvasWidth();
         int fullH = getCanvasHeight();
         Rect paneRect = getPaneRect(topPane);
@@ -1381,7 +1388,11 @@ public class PenManager {
         setRawDrawingRenderEnabled(false);
         getRenderContext().eraseArgs = null;
         redrawAllShapesToBitmap();
-        renderToScreen();
+        if (suppressIntermediatePost) {
+            renderToScreenSuppressingIntermediatePost();
+        } else {
+            renderToScreen();
+        }
         applyErasePenParams();
     }
 

@@ -14,38 +14,53 @@ enum class PdfExportQuality(
     val description: String,
     val targetWidthPx: Int,
     val sizeFactor: Float,
+    val vectorSimplificationPt: Float,
+    val embeddedImageJpegQuality: Int,
+    val embeddedImageMaxEdgePx: Int,
 ) {
     COMPACT(
         id = "compact",
         label = "Compact",
-        dpiLabel = "100 DPI",
-        description = "Smallest file — great for Moodle & messaging limits",
+        dpiLabel = "Vector • S",
+        description = "Vector ink & PDF text, compact embedded photos",
         targetWidthPx = 826,
-        sizeFactor = 0.28f,
+        sizeFactor = 0.42f,
+        vectorSimplificationPt = 0.28f,
+        embeddedImageJpegQuality = 78,
+        embeddedImageMaxEdgePx = 1024,
     ),
     STANDARD(
         id = "standard",
         label = "Standard",
-        dpiLabel = "150 DPI",
-        description = "Balanced sharpness and file size",
+        dpiLabel = "Vector • M",
+        description = "Crisp vector ink & PDF text, balanced photos",
         targetWidthPx = 1240,
-        sizeFactor = 0.54f,
+        sizeFactor = 0.65f,
+        vectorSimplificationPt = 0.16f,
+        embeddedImageJpegQuality = 86,
+        embeddedImageMaxEdgePx = 1600,
     ),
     SHARP(
         id = "sharp",
         label = "Sharp",
-        dpiLabel = "220 DPI",
-        description = "Crisp equations, diagrams & fine handwriting",
+        dpiLabel = "Vector • L",
+        description = "Fine vector curves & high-res embedded images",
         targetWidthPx = 1550,
-        sizeFactor = 0.80f,
+        sizeFactor = 0.85f,
+        vectorSimplificationPt = 0.10f,
+        embeddedImageJpegQuality = 92,
+        embeddedImageMaxEdgePx = 2200,
     ),
     ULTRA(
         id = "ultra",
         label = "Ultra",
-        dpiLabel = "300 PPI",
-        description = "Native Go 10.3 maximum clarity (largest file)",
+        dpiLabel = "Vector • Max",
+        description = "Ultra-fine vector paths & max-detail images",
         targetWidthPx = 1754,
         sizeFactor = 1.00f,
+        vectorSimplificationPt = 0.05f,
+        embeddedImageJpegQuality = 96,
+        embeddedImageMaxEdgePx = 3200,
     ),
     ;
 
@@ -54,6 +69,7 @@ enum class PdfExportQuality(
         val shapesBlobBytes: Int,
         val imageCount: Int,
         val totalImageBytes: Long,
+        val sourcePdfShareBytes: Long = 0L,
     )
 
     fun stepSharper(): PdfExportQuality {
@@ -93,8 +109,8 @@ enum class PdfExportQuality(
         }
 
         /**
-         * Estimates the exported PDF file size in bytes from lightweight per-page complexity metadata
-         * (PDF background flag, raw stroke blob size, and embedded image count/bytes).
+         * Estimates the exported vector PDF file size in bytes from lightweight per-page metadata
+         * (original PDF size share, vector stroke complexity, and embedded image bytes).
          */
         fun estimatePdfBytes(
             pages: List<PageComplexityStats>,
@@ -103,18 +119,23 @@ enum class PdfExportQuality(
             if (pages.isEmpty()) return MIN_ESTIMATED_BYTES
             var total = PDF_OVERHEAD_BYTES.toDouble()
             for (p in pages) {
-                val baseUltra = if (p.isPdfPage) {
-                    480_000L + (p.shapesBlobBytes.toLong() * 3L).coerceAtMost(260_000L)
-                } else {
-                    115_000L + (p.shapesBlobBytes.toLong() * 6L).coerceAtMost(360_000L)
-                }
-                val imgUltra = if (p.imageCount > 0) {
-                    (p.imageCount * 160_000L + p.totalImageBytes / 2L)
-                        .coerceAtMost(p.imageCount * 550_000L)
+                // Vector handwriting compresses tightly (~0.25x..0.55x of raw TouchPoint blob)
+                val vectorInkMax = 2_048L + (p.shapesBlobBytes.toLong() * 55L / 100L)
+                val strokeFactor = 0.45 + 0.55 * quality.sizeFactor.toDouble()
+                val pdfBase = if (p.isPdfPage) {
+                    if (p.sourcePdfShareBytes > 0L) p.sourcePdfShareBytes else 240_000L
                 } else {
                     0L
                 }
-                total += (baseUltra + imgUltra).toDouble() * quality.sizeFactor.toDouble()
+                val imgMax = if (p.imageCount > 0) {
+                    (p.imageCount * 48_000L + (p.totalImageBytes * 75L / 100L))
+                        .coerceAtMost(p.imageCount * 520_000L)
+                } else {
+                    0L
+                }
+                total += pdfBase.toDouble() +
+                    vectorInkMax.toDouble() * strokeFactor +
+                    imgMax.toDouble() * quality.sizeFactor.toDouble()
             }
             return total.toLong().coerceAtLeast(MIN_ESTIMATED_BYTES)
         }

@@ -1,20 +1,33 @@
 package com.inkcraft.onyx.data
 
+import com.inkcraft.onyx.model.PdfVectorPathBuilder
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.util.Locale
+import java.util.zip.Deflater
 
 /**
- * Constant-RAM, zero-dependency ISO PDF 1.4 streaming writer.
+ * Constant-RAM, zero-dependency ISO PDF 1.4 streaming writer supporting BOTH:
+ *  - **True Vector Pages** (`addVectorPage`): FlateDecode-compressed vector paths, templates,
+ *    shared `/ExtGState` blend modes (`/BM /Multiply` for vibrant highlighters), and embedded
+ *    JPEG/PNG image XObjects — razor-sharp at arbitrary zoom (1000%+) and tiny file size!
+ *  - **Raster JPEG Pages** (`addJpegPage`): fallback for unparseable PDFs or multi-PDF merge.
  *
- * Unlike Android's `PdfDocument` (which buffers every finished page's full bitmap in RAM until
- * `writeTo()` and easily OOMs on 100–300 page notebooks), this writer streams each JPEG page
- * object straight to the underlying [OutputStream] as soon as it is rendered, keeping only
- * 24 bytes of `xref` offset metadata per page (~3 KB for 128 pages).
+ * Unlike Android's `PdfDocument`, every page is streamed straight to the underlying [OutputStream]
+ * as soon as it is encoded, keeping only ~24 bytes of `xref` metadata per page in RAM (~4 KB
+ * even for 150-page engineering notebooks).
  */
 class StreamingPdfWriter(outputStream: OutputStream) : Closeable {
+
+    data class EmbeddedJpegImage(
+        val resourceName: String,
+        val widthPx: Int,
+        val heightPx: Int,
+        val jpegBytes: ByteArray,
+    )
 
     private class CountingOutputStream(private val delegate: OutputStream) : OutputStream() {
         var bytesWritten: Long = 0L
@@ -47,6 +60,7 @@ class StreamingPdfWriter(outputStream: OutputStream) : Closeable {
     private val out = CountingOutputStream(BufferedOutputStream(outputStream, 64 * 1024))
     private val xrefOffsets = HashMap<Int, Long>()
     private val pageObjectIds = ArrayList<Int>()
+    private val sharedExtGStateObjIds = LinkedHashMap<String, Int>()
     private var nextObjectId: Int = 3 // 1 = Catalog, 2 = Pages
     private var finished: Boolean = false
 
@@ -58,6 +72,78 @@ class StreamingPdfWriter(outputStream: OutputStream) : Closeable {
 
     val pageCount: Int
         get() = pageObjectIds.size
+
+    /**
+     * Streams a razor-sharp FlateDecode-compressed vector page (templates, strokes, highlighters,
+     * study tapes, and any embedded placed images) straight to disk and immediately releases memory.
+     */
+    fun addVectorPage(
+        pageWidthPt: Float,
+        pageHeightPt: Float,
+        contentStreamBytes: ByteArray,
+        usedExtGStates: Set<String> = emptySet(),
+        embeddedImages: List<EmbeddedJpegImage> = emptyList(),
+    ) {
+        check(!finished) { "StreamingPdfWriter already finished" }
+        val safeW = pageWidthPt.coerceAtLeast(1f)
+        val safeH = pageHeightPt.coerceAtLeast(1f)
+
+        // 1. Lazily emit any shared /ExtGState objects once across the entire PDF
+        val gsEntries = StringBuilder()
+        for (gsName in usedExtGStates) {
+            val gsObjId = getOrEmitExtGState(gsName)
+            gsEntries.append('/').append(gsName).append(' ').append(gsObjId).append(" 0 R ")
+        }
+
+        // 2. Emit any embedded placed JPEG images for this page
+        val imgEntries = StringBuilder()
+        for (img in embeddedImages) {
+            val imgObjId = nextObjectId++
+            xrefOffsets[imgObjId] = out.bytesWritten
+            writeAscii(
+                "$imgObjId 0 obj\n" +
+                    "<< /Type /XObject /Subtype /Image /Width ${img.widthPx.coerceAtLeast(1)} " +
+                    "/Height ${img.heightPx.coerceAtLeast(1)} /ColorSpace /DeviceRGB " +
+                    "/BitsPerComponent 8 /Filter /DCTDecode /Length ${img.jpegBytes.size} >>\n" +
+                    "stream\n",
+            )
+            out.write(img.jpegBytes)
+            writeAscii("\nendstream\nendobj\n")
+            imgEntries.append('/').append(img.resourceName).append(' ').append(imgObjId).append(" 0 R ")
+        }
+
+        // 3. Compress & emit the vector content stream (/Filter /FlateDecode)
+        val compressed = deflate(contentStreamBytes)
+        val contentObjId = nextObjectId++
+        xrefOffsets[contentObjId] = out.bytesWritten
+        writeAscii(
+            "$contentObjId 0 obj\n" +
+                "<< /Filter /FlateDecode /Length ${compressed.size} >>\n" +
+                "stream\n",
+        )
+        out.write(compressed)
+        writeAscii("\nendstream\nendobj\n")
+
+        // 4. Emit the /Page dictionary
+        val pageObjId = nextObjectId++
+        xrefOffsets[pageObjId] = out.bytesWritten
+        val resParts = StringBuilder("/ProcSet [/PDF /ImageC] ")
+        if (gsEntries.isNotEmpty()) {
+            resParts.append("/ExtGState << ").append(gsEntries).append(">> ")
+        }
+        if (imgEntries.isNotEmpty()) {
+            resParts.append("/XObject << ").append(imgEntries).append(">> ")
+        }
+        val wStr = formatBoxCoord(safeW)
+        val hStr = formatBoxCoord(safeH)
+        writeAscii(
+            "$pageObjId 0 obj\n" +
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $wStr $hStr] " +
+                "/Resources << $resParts>> /Contents $contentObjId 0 R >>\n" +
+                "endobj\n",
+        )
+        pageObjectIds += pageObjId
+    }
 
     /**
      * Streams a single full-bleed JPEG page straight to the output stream and immediately
@@ -181,6 +267,44 @@ class StreamingPdfWriter(outputStream: OutputStream) : Closeable {
 
     override fun close() {
         out.flush()
+    }
+
+    private fun getOrEmitExtGState(gsName: String): Int {
+        sharedExtGStateObjIds[gsName]?.let { return it }
+        val dictBody = when (gsName) {
+            PdfVectorPathBuilder.GS_HIGHLIGHTER_LIGHT -> "/Type /ExtGState /BM /Multiply /CA 0.88 /ca 0.88"
+            PdfVectorPathBuilder.GS_HIGHLIGHTER_DARK -> "/Type /ExtGState /BM /Multiply /CA 0.44 /ca 0.44"
+            PdfVectorPathBuilder.GS_CHARCOAL -> "/Type /ExtGState /BM /Normal /CA 0.90 /ca 0.90"
+            else -> "/Type /ExtGState /BM /Normal /CA 1 /ca 1"
+        }
+        val objId = nextObjectId++
+        xrefOffsets[objId] = out.bytesWritten
+        writeAscii("$objId 0 obj\n<< $dictBody >>\nendobj\n")
+        sharedExtGStateObjIds[gsName] = objId
+        return objId
+    }
+
+    private fun deflate(input: ByteArray): ByteArray {
+        val deflater = Deflater(Deflater.DEFAULT_COMPRESSION)
+        val baos = ByteArrayOutputStream((input.size / 3).coerceAtLeast(256))
+        try {
+            deflater.setInput(input)
+            deflater.finish()
+            val buf = ByteArray(8192)
+            while (!deflater.finished()) {
+                val n = deflater.deflate(buf)
+                if (n > 0) baos.write(buf, 0, n) else break
+            }
+            return baos.toByteArray()
+        } finally {
+            deflater.end()
+        }
+    }
+
+    private fun formatBoxCoord(value: Float): String {
+        val sb = StringBuilder(10)
+        PdfVectorPathBuilder.appendNum(sb, value)
+        return sb.toString()
     }
 
     private fun writeAscii(text: String) {
