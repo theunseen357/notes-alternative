@@ -941,16 +941,31 @@ public class PenManager {
         canvas.drawRect(0f, 0f, width, height, white);
 
         ViewportState vp = viewportState;
+        int pageH = getLogicalPageHeight(height);
+        boolean drewPdf = false;
+        String pdfPath = currentPdfPath;
+        int pdfIdx = currentPdfPageIndex;
+        if (vp.isScaled() && pdfPath != null && !pdfPath.isEmpty() && pdfIdx >= 0) {
+            drewPdf = PdfPageRenderer.INSTANCE.drawPdfPageZoomedViewport(
+                    canvas,
+                    pdfPath,
+                    pdfIdx,
+                    width,
+                    pageH,
+                    vp.getScale(),
+                    vp.getOffsetX(),
+                    vp.getOffsetY(),
+                    new Rect(0, 0, width, height),
+                    0f,
+                    null);
+        }
+
         if (vp.isZoomed()) {
             canvas.translate(vp.getOffsetX(), vp.getOffsetY());
             canvas.scale(vp.getScale(), vp.getScale());
         }
 
-        int pageH = getLogicalPageHeight(height);
-        boolean drewPdf = false;
-        String pdfPath = currentPdfPath;
-        int pdfIdx = currentPdfPageIndex;
-        if (pdfPath != null && !pdfPath.isEmpty() && pdfIdx >= 0) {
+        if (!drewPdf && pdfPath != null && !pdfPath.isEmpty() && pdfIdx >= 0) {
             drewPdf = PdfPageRenderer.INSTANCE.drawPdfPageOnCanvas(canvas, pdfPath, pdfIdx, width, pageH);
         }
         if (!drewPdf) {
@@ -1835,13 +1850,6 @@ public class PenManager {
         }
 
         ViewportState vp = getViewportState(topPane);
-        if (paneRect.top != 0) {
-            canvas.translate(0f, paneRect.top);
-        }
-        if (vp.isZoomed()) {
-            canvas.translate(vp.getOffsetX(), vp.getOffsetY());
-            canvas.scale(vp.getScale(), vp.getScale());
-        }
 
         if (!topPane && continuousModeEnabled) {
             List<ContinuousPageMeta> metas;
@@ -1855,7 +1863,41 @@ public class PenManager {
                 int startIdx = Math.max(0, ContinuousPageMapper.pageIndexForVirtualY(visTop, a4H, metas.size()));
                 int endIdx = Math.min(metas.size() - 1, ContinuousPageMapper.pageIndexForVirtualY(visBottom, a4H, metas.size()));
                 for (int p = startIdx; p <= endIdx; p++) {
-                    drawSingleContinuousA4PageOnly(canvas, metas.get(p), p, fullW, a4H, fastModeHighContrast);
+                    ContinuousPageMeta meta = metas.get(p);
+                    boolean drewZoomedPdf = false;
+                    if (vp.isScaled() && meta.pdfPath != null && !meta.pdfPath.isEmpty() && meta.pdfPageIndex >= 0) {
+                        drewZoomedPdf = PdfPageRenderer.INSTANCE.drawPdfPageZoomedViewport(
+                                canvas,
+                                meta.pdfPath,
+                                meta.pdfPageIndex,
+                                fullW,
+                                a4H,
+                                vp.getScale(),
+                                vp.getOffsetX(),
+                                vp.getOffsetY(),
+                                paneRect,
+                                p * (float) a4H,
+                                screenClipRect);
+                    }
+                    if (!drewZoomedPdf) {
+                        int vpSave = canvas.save();
+                        if (paneRect.top != 0) {
+                            canvas.translate(0f, paneRect.top);
+                        }
+                        if (vp.isZoomed()) {
+                            canvas.translate(vp.getOffsetX(), vp.getOffsetY());
+                            canvas.scale(vp.getScale(), vp.getScale());
+                        }
+                        drawSingleContinuousA4PageOnly(canvas, meta, p, fullW, a4H, fastModeHighContrast);
+                        canvas.restoreToCount(vpSave);
+                    }
+                }
+                if (paneRect.top != 0) {
+                    canvas.translate(0f, paneRect.top);
+                }
+                if (vp.isZoomed()) {
+                    canvas.translate(vp.getOffsetX(), vp.getOffsetY());
+                    canvas.scale(vp.getScale(), vp.getScale());
                 }
                 for (int p = Math.max(0, startIdx - 1); p <= endIdx; p++) {
                     drawContinuousPageBreakDivider(canvas, p, metas.size(), fullW, a4H);
@@ -1881,7 +1923,28 @@ public class PenManager {
         String pdfPath = (splitModeEnabled && topPane) ? splitPdfPath : currentPdfPath;
         int pdfIdx = (splitModeEnabled && topPane) ? splitPdfPageIndex : currentPdfPageIndex;
         PageTemplate tpl = (splitModeEnabled && topPane) ? splitPageTemplate : pageTemplate;
-        if (pdfPath != null && !pdfPath.isEmpty() && pdfIdx >= 0) {
+        if (vp.isScaled() && pdfPath != null && !pdfPath.isEmpty() && pdfIdx >= 0) {
+            drewPdf = PdfPageRenderer.INSTANCE.drawPdfPageZoomedViewport(
+                    canvas,
+                    pdfPath,
+                    pdfIdx,
+                    fullW,
+                    pageH,
+                    vp.getScale(),
+                    vp.getOffsetX(),
+                    vp.getOffsetY(),
+                    paneRect,
+                    0f,
+                    screenClipRect);
+        }
+        if (paneRect.top != 0) {
+            canvas.translate(0f, paneRect.top);
+        }
+        if (vp.isZoomed()) {
+            canvas.translate(vp.getOffsetX(), vp.getOffsetY());
+            canvas.scale(vp.getScale(), vp.getScale());
+        }
+        if (!drewPdf && pdfPath != null && !pdfPath.isEmpty() && pdfIdx >= 0) {
             drewPdf = PdfPageRenderer.INSTANCE.drawPdfPageOnCanvas(canvas, pdfPath, pdfIdx, fullW, pageH);
         }
         if (!drewPdf) {
