@@ -22,7 +22,7 @@ object BooxOptimizationGuide {
         "Swipe down from top-right \u2192 E-Ink Center \u2192 App Optimization \u2192 Customize"
 
     const val REFRESH_MODE_TIP =
-        "Main Refresh Mode (one screen back): set to HD / Normal / Regal — avoid Speed or A2."
+        "Main Refresh Mode (one screen back): set to HD (Normal) — do NOT use Regal, Speed, or A2. E-Ink Center Regal forces a full-screen refresh on every Side Rail tap, whereas HD matches Boox Notes with instant partial UI updates."
 
     const val BACKGROUND_CALLOUT_TITLE =
         "Important: Stay Active in Background \u2192 Unlimited"
@@ -34,6 +34,12 @@ object BooxOptimizationGuide {
         TabSection(
             tabName = "Refresh",
             items = listOf(
+                SettingItem(
+                    label = "Main Refresh Mode (E-Ink Center)",
+                    recommendedValue = "HD (Normal)",
+                    note = "Matches Boox Notes: crisp 16-gray canvas with zero full-screen flash on Side Rail taps (avoid Regal, which overrides partial UI updates to full-screen).",
+                    critical = true,
+                ),
                 SettingItem(
                     label = "Switch to Speed Mode when dragging",
                     recommendedValue = "OFF",

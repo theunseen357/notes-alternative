@@ -117,6 +117,24 @@ object FullscreenHelper {
         }
     }
 
+    /**
+     * Applies sticky immersive fullscreen flags to a PopupWindow's root view so showing
+     * a non-focusable popup never triggers SystemUI to reveal the bottom navigation bar.
+     */
+    @JvmStatic
+    fun applyImmersiveToPopupRoot(rootView: View?) {
+        rootView ?: return
+        @Suppress("DEPRECATION")
+        rootView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            )
+    }
+
     private fun applyImmersiveToWindow(window: Window) {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val decorView = window.decorView

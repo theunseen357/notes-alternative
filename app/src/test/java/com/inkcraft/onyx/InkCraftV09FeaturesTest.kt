@@ -289,6 +289,7 @@ class InkCraftV09FeaturesTest {
         val sections = com.inkcraft.onyx.model.BooxOptimizationGuide.sections
         assertEquals(listOf("Refresh", "Color", "Display", "Others"), sections.map { it.tabName })
         val allItems = sections.flatMap { it.items }
+        assertTrue(allItems.any { it.label == "Main Refresh Mode (E-Ink Center)" && it.recommendedValue == "HD (Normal)" && it.critical })
         assertTrue(allItems.any { it.label == "Stay active in the background" && it.recommendedValue == "Unlimited" && it.critical })
         assertTrue(allItems.any { it.label == "Switch to Speed Mode when dragging" && it.recommendedValue == "OFF" })
         assertTrue(allItems.any { it.label == "Full Refresh after Drag Page" && it.recommendedValue == "OFF" })

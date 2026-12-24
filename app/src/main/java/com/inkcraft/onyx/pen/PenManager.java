@@ -405,6 +405,14 @@ public class PenManager {
 
     @WorkerThread
     public void updatePageTapesAndRender(boolean topPane, @Nullable List<StudyTape> tapes) {
+        updatePageTapesAndRefreshPartial(topPane, tapes, null);
+    }
+
+    @WorkerThread
+    public void updatePageTapesAndRefreshPartial(
+            boolean topPane,
+            @Nullable List<StudyTape> tapes,
+            @Nullable RectF dirtyPageRect) {
         boolean targetTop = splitModeEnabled && topPane;
         List<StudyTape> dst = targetTop ? splitPageTapes : pageTapes;
         synchronized (dst) {
@@ -415,6 +423,19 @@ public class PenManager {
         }
         setRawDrawingRenderEnabled(false);
         getRenderContext().eraseArgs = null;
+        if (dirtyPageRect != null && !dirtyPageRect.isEmpty() && getRenderContext().bitmap != null) {
+            RectF padded = new RectF(dirtyPageRect);
+            padded.inset(-16f, -16f);
+            RectF screenRefresh = redrawDirtyRegionToBitmap(targetTop, padded);
+            if (screenRefresh != null) {
+                try {
+                    refreshPartial(screenRefresh);
+                    return;
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
+            }
+        }
         redrawAllShapesToBitmap();
         renderToScreen();
     }
@@ -1929,6 +1950,15 @@ public class PenManager {
     }
 
     private void drawPaneStudyTapes(@NonNull Canvas canvas, boolean topPane, int fullW, int fullH) {
+        drawPaneStudyTapesClipped(canvas, topPane, fullW, fullH, null);
+    }
+
+    private void drawPaneStudyTapesClipped(
+            @NonNull Canvas canvas,
+            boolean topPane,
+            int fullW,
+            int fullH,
+            @Nullable RectF extraScreenClip) {
         List<StudyTape> tapes = getPageTapesSnapshot(topPane);
         if (tapes.isEmpty()) {
             return;
@@ -1937,6 +1967,9 @@ public class PenManager {
         ViewportState vp = getViewportState(topPane);
         int save = canvas.save();
         canvas.clipRect(paneRect);
+        if (extraScreenClip != null) {
+            canvas.clipRect(extraScreenClip);
+        }
         if (paneRect.top != 0) {
             canvas.translate(0f, paneRect.top);
         }
@@ -2157,6 +2190,7 @@ public class PenManager {
             renderToBitmap(intersecting);
             c.restoreToCount(save);
         }
+        drawPaneStudyTapesClipped(getCanvas(), topPane, bitmap.getWidth(), bitmap.getHeight(), screenFill);
         return screenFill;
     }
 
@@ -2883,9 +2917,34 @@ public class PenManager {
     }
 
     /**
+     * Updates the SurfaceView buffer without triggering an extra intermediate E-Ink display pass
+     * (used right before an explicit single-frame EpdController.repaintEveryThing(UpdateMode.GC)).
+     */
+    @WorkerThread
+    public void renderToScreenSuppressingIntermediatePost() {
+        SurfaceView sv = getSurfaceView();
+        if (sv != null) {
+            try {
+                EpdController.enableScreenUpdate(sv, false);
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            renderToScreen();
+        } finally {
+            if (sv != null) {
+                try {
+                    EpdController.enableScreenUpdate(sv, true);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    /**
      * Posts the already-rendered offscreen bitmap to SurfaceView using an explicit E-Ink waveform
-     * (e.g. flashless UpdateMode.REGAL or full UpdateMode.GC to scrub A2 ghosting), then restores
-     * HAND_WRITING_REPAINT_MODE for 0ms stylus writing.
+     * (e.g. flashless UpdateMode.REGAL to clean up after a closed popup/A2 gesture), then resets
+     * the view's default update mode so subsequent draws never inherit a sticky override.
      */
     @WorkerThread
     public void renderToScreenWithMode(@NonNull UpdateMode mode) {
@@ -2896,11 +2955,14 @@ public class PenManager {
             } catch (Throwable ignored) {
             }
         }
-        renderToScreen();
-        if (sv != null) {
-            try {
-                EpdController.setViewDefaultUpdateMode(sv, UpdateMode.HAND_WRITING_REPAINT_MODE);
-            } catch (Throwable ignored) {
+        try {
+            renderToScreen();
+        } finally {
+            if (sv != null) {
+                try {
+                    EpdController.resetViewUpdateMode(sv);
+                } catch (Throwable ignored) {
+                }
             }
         }
     }

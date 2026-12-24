@@ -212,6 +212,9 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     private var fullRefreshAfterMotion = false
     private var sideRailOnRight = false
     private var activeQrSession: QrShareSheetHelper.ActiveQrSession? = null
+    private var activePopup: BasePopup? = null
+    private var popupDismissGuardUntilMs: Long = 0L
+    private var swallowingPopupOutsideGesture = false
     private var sideButtonDoubleClickAction: SideButtonAction = SideButtonAction.NONE
     private val sideButtonDetector = SideButtonDoubleClickDetector()
 
@@ -219,7 +222,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     private val splitAutoSaveRunnable = Runnable { saveSplitPageAsync(null) }
     private val hideShapeBadgeRunnable = Runnable {
         binding.txtShapeSnappedBadge.visibility = View.GONE
-        refreshTopBarOnEink()
+        refreshStatusClusterOnEink()
     }
     private val penAwayFallbackRunnable = Runnable {
         if (penProximityState != PenProximityState.DOWN) {
@@ -448,6 +451,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         initSurfaceView()
         initListeners()
         rebuildPenSlotsUi()
+        BasePopup.applyDuModeRecursively(binding.sideRail)
         updateUndoRedoButtonsIfChanged(false, false)
         syncAllUiState()
     }
@@ -536,6 +540,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         panPreviewGeneration++
         hideAndRecyclePanPreview()
         binding.interactiveShapeOverlay.cancelAndHide()
+        activePopup?.takeIf { it.isShowing }?.dismiss()
+        activePopup = null
         activeQrSession?.close()
         activeQrSession = null
         runCatching { EpdController.clearTransientUpdate(false) }
@@ -585,6 +591,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         panPreviewGeneration++
         hideAndRecyclePanPreview()
         binding.interactiveShapeOverlay.cancelAndHide()
+        activePopup?.takeIf { it.isShowing }?.dismiss()
+        activePopup = null
         activeQrSession?.close()
         activeQrSession = null
         runCatching { EpdController.clearTransientUpdate(false) }
@@ -650,6 +658,33 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        val popup = activePopup
+        if (popup != null && popup.isShowing) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    swallowingPopupOutsideGesture = true
+                    popup.dismiss()
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    swallowingPopupOutsideGesture = false
+                    return true
+                }
+                else -> return true
+            }
+        }
+        if (swallowingPopupOutsideGesture) {
+            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                swallowingPopupOutsideGesture = false
+            }
+            return true
+        }
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN &&
+            SystemClock.uptimeMillis() < popupDismissGuardUntilMs
+        ) {
+            swallowingPopupOutsideGesture = true
+            return true
+        }
         if (isStylusEvent(ev)) {
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN,
@@ -775,7 +810,9 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        val popup = activePopup
         when {
+            popup != null && popup.isShowing -> popup.dismiss()
             sidebarOpen -> closeNotebooksSidebar(resumeDrawing = true)
             lassoMode -> exitLassoMode()
             studyTapeMode -> exitStudyTapeMode()
@@ -1357,6 +1394,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         binding.btnPalmLock.visibility = if (toolbarConfig.showPalmLock) View.VISIBLE else View.GONE
         binding.btnRefresh.visibility = if (toolbarConfig.showRefresh) View.VISIBLE else View.GONE
 
+        BasePopup.applyDuModeRecursively(binding.penSlotsContainer)
         syncToolButtons()
     }
 
@@ -1402,13 +1440,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             return
         }
 
-        syncToolButtons()
-
         if (wasErasing) {
+            syncToolButtons(invalidateEink = false)
             applyToolSwitch()
+            refreshSideRailOnEink(binding.sideRail)
         } else {
-            // Release raw overlay briefly (~40ms) so Choreographer flushes the Top Bar highlight
-            // to the E-Ink screen cleanly before re-arming hardware raw drawing with the new pen!
+            // Mutate Side Rail slot highlights ONLY AFTER SurfaceFlinger transitions to toPause
+            // so View.invalidate() never races the 25ms VSync clock ahead of DU partial refresh!
             penManager.createObservable()
                 .map { pm ->
                     pm.setRawDrawingRenderEnabled(false)
@@ -1416,12 +1454,15 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 }
                 .subscribe({
                     mainHandler.post {
-                        refreshTopBarOnEink()
+                        syncToolButtons(invalidateEink = false)
+                        refreshSideRailOnEink(binding.penSlotsContainer)
                         mainHandler.postDelayed({
-                            if (!lassoMode && !penBundle.isErasing && isWindowClearForRawInput()) {
+                            if (!lassoMode && !penBundle.isErasing && isWindowClearForRawInput() &&
+                                activePopup?.isShowing != true
+                            ) {
                                 runOnPenThread { pm -> pm.applyErasePenParams() }
                             }
-                        }, 40L)
+                        }, 55L)
                     }
                 }, { it.printStackTrace() })
         }
@@ -1878,6 +1919,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         val x = rawX.coerceIn(edgePadPx, (screenW - popW - edgePadPx).coerceAtLeast(edgePadPx))
         val anchorCenterY = anchorLoc[1] + anchor.height / 2
         val y = (anchorCenterY - popH / 2).coerceIn(edgePadPx, (screenH - popH - edgePadPx).coerceAtLeast(edgePadPx))
+        activePopup?.takeIf { it.isShowing }?.dismiss()
+        activePopup = popup
         popup.showAtLocation(binding.editorFrameRoot, Gravity.TOP or Gravity.START, x, y)
     }
 
@@ -2469,10 +2512,11 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 activeList.removeAll { it.id == hit.id }
                 ioExecutor.execute { repository.deletePageTape(targetNb.id, hit.id) }
                 val snap = activeList.toList()
+                val hitRect = RectF(hit.x, hit.y, hit.x + hit.width, hit.y + hit.height)
                 penManager.createObservable()
                     .map { pm ->
                         pm.clearHardwareRawOverlay()
-                        pm.updatePageTapesAndRender(onTop, snap)
+                        pm.updatePageTapesAndRefreshPartial(onTop, snap, hitRect)
                         pm
                     }
                     .subscribe({
@@ -2497,15 +2541,16 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         activeList += virtualTape
         ioExecutor.execute { repository.upsertPageTape(targetNb.id, localTape) }
         val snap = activeList.toList()
+        val newTapeRect = RectF(virtualTape.x, virtualTape.y, virtualTape.x + virtualTape.width, virtualTape.y + virtualTape.height)
+        newTapeRect.union(bounds)
         penManager.createObservable()
             .map { pm ->
                 pm.clearHardwareRawOverlay()
-                pm.updatePageTapesAndRender(onTop, snap)
+                pm.updatePageTapesAndRefreshPartial(onTop, snap, newTapeRect)
                 pm
             }
             .subscribe({
                 mainHandler.post {
-                    runCatching { EpdController.invalidate(surfaceView, UpdateMode.DU) }
                     armStudyTapeDash()
                 }
             }, { it.printStackTrace() })
@@ -2524,6 +2569,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         if (hitIdx < 0) return
 
         val hit = activeList[hitIdx]
+        val dirtyTapeRect = RectF(hit.x, hit.y, hit.x + hit.width, hit.y + hit.height)
         val isCont = !onTop && isContinuousNotebook
         val a4H = penManager.continuousA4PageHeight
         if (studyTapeMode && studyTapeDeleteMode) {
@@ -2543,12 +2589,11 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         val snap = activeList.toList()
         penManager.createObservable()
             .map { pm ->
-                pm.updatePageTapesAndRender(onTop, snap)
+                pm.updatePageTapesAndRefreshPartial(onTop, snap, dirtyTapeRect)
                 pm
             }
             .subscribe({
                 mainHandler.post {
-                    runCatching { EpdController.invalidate(surfaceView, UpdateMode.DU) }
                     if (studyTapeMode) {
                         armStudyTapeDash()
                     } else {
@@ -3573,27 +3618,26 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     }
 
     private fun performFullRefresh() {
-        runCatching { EpdController.clearTransientUpdate(true) }
+        runCatching { EpdController.clearTransientUpdate(false) }
         penManager.createObservable()
             .map { pm ->
                 pm.setRawDrawingRenderEnabled(false)
                 pm.redrawAllShapesToBitmap()
-                pm.renderToScreen()
+                // Silently update the SurfaceView buffer without firing a trailing Regal post,
+                // then trigger ONE single crisp GC16 full-screen refresh matching Boox Notes.
+                pm.renderToScreenSuppressingIntermediatePost()
                 pm
             }
             .subscribe({
                 mainHandler.post {
-                    runCatching {
-                        EpdController.repaintEveryThing(UpdateMode.GC)
-                        EpdController.invalidate(window.decorView, UpdateMode.GC)
-                    }
+                    runCatching { EpdController.repaintEveryThing(UpdateMode.GC) }
                     mainHandler.postDelayed({
                         if (!lassoMode) {
                             resumeAfterToolSwitch()
                         } else if (binding.lassoOverlay.visibility != View.VISIBLE) {
                             armHardwareLassoDash()
                         }
-                    }, 220L)
+                    }, 180L)
                 }
             }, { it.printStackTrace() })
     }
@@ -3930,7 +3974,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             showPenProximityIndicator = !showPenProximityIndicator
             saveUserPrefs()
             syncPenProximityUi()
-            refreshTopBarOnEink()
+            refreshStatusClusterOnEink()
             EditorialSheetHelper.styleTogglePill(sheetBinding.btnTogglePenProximity, showPenProximityIndicator)
             EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
         }
@@ -5247,7 +5291,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             binding.txtVerticalNotebookTitle.title = nb.title
             OpenNotebooksManager.openOrUpdate(nb, currentPageIdx, total)
         }
-        refreshTopBarOnEink()
+        refreshSideRailOnEink(binding.btnPageIndicatorContainer)
     }
 
     private fun syncZoomPill(vp: ViewportState) {
@@ -5270,7 +5314,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 runOnPenThread { pm -> pm.setExcludeRectViews(excludes) }
             }
         }
-        refreshTopBarOnEink()
+        refreshStatusClusterOnEink()
     }
 
     private fun syncPalmButton() {
@@ -5283,7 +5327,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         binding.iconPalmLock.setColorFilter(
             ContextCompat.getColor(this, if (palmLockEnabled) R.color.white else R.color.black),
         )
-        refreshTopBarOnEink()
+        refreshSideRailOnEink(binding.btnPalmLock)
     }
 
     private fun updateUndoRedoButtonsIfChanged(canUndo: Boolean, canRedo: Boolean) {
@@ -5296,10 +5340,11 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         binding.btnUndo.setColorFilter(if (canUndo) black else muted)
         binding.btnRedo.isEnabled = canRedo
         binding.btnRedo.setColorFilter(if (canRedo) black else muted)
-        refreshTopBarOnEink()
+        refreshSideRailOnEink(binding.btnUndo)
+        refreshSideRailOnEink(binding.btnRedo)
     }
 
-    private fun syncToolButtons() {
+    private fun syncToolButtons(invalidateEink: Boolean = true) {
         val erasing = penBundle.isErasing
         val black = ContextCompat.getColor(this, R.color.black)
         val white = ContextCompat.getColor(this, R.color.white)
@@ -5326,22 +5371,35 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         styleTopTool(binding.toolEraser, binding.iconEraser, !lassoMode && !studyTapeMode && erasing)
         styleTopTool(binding.toolLasso, binding.iconLasso, lassoMode)
         styleTopTool(binding.toolStudyTape, binding.iconStudyTape, studyTapeMode)
-        refreshTopBarOnEink()
+        if (invalidateEink) {
+            refreshSideRailOnEink(binding.sideRail)
+        }
+    }
+
+    /**
+     * Refreshes ONLY a targeted Side Rail view (left edge) without touching the far-right
+     * topStatusCluster, preventing ViewRootImpl from merging dirty rects into a 100% full-screen update.
+     */
+    private fun refreshSideRailOnEink(target: View = binding.sideRail) {
+        if (target.visibility != View.VISIBLE || target.width <= 0 || target.height <= 0) return
+        runCatching { EpdController.invalidate(target, UpdateMode.DU) }
+    }
+
+    private fun refreshStatusClusterOnEink() {
+        val cluster = binding.topStatusCluster
+        if (cluster.visibility != View.VISIBLE || cluster.width <= 0 || cluster.height <= 0) return
+        runCatching { EpdController.invalidate(cluster, UpdateMode.DU) }
     }
 
     private fun refreshTopBarOnEink() {
-        binding.sideRail.invalidate()
-        binding.penSlotsContainer.invalidate()
-        binding.topStatusCluster.invalidate()
-        runCatching { EpdController.invalidate(binding.sideRail, UpdateMode.DU) }
-        runCatching { EpdController.invalidate(binding.topStatusCluster, UpdateMode.DU) }
+        refreshSideRailOnEink(binding.sideRail)
     }
 
     private fun showQuickTopBarBadge(label: String) {
         mainHandler.removeCallbacks(hideShapeBadgeRunnable)
         binding.txtShapeSnappedBadge.text = label
         binding.txtShapeSnappedBadge.visibility = View.VISIBLE
-        refreshTopBarOnEink()
+        refreshStatusClusterOnEink()
         mainHandler.postDelayed(hideShapeBadgeRunnable, 1000L)
     }
 
@@ -5606,6 +5664,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             !floatButtonActivated &&
             !demoFloatMenuActivated &&
             !dialogOverlayShowing &&
+            activePopup?.isShowing != true &&
             !lassoMode &&
             !viewportGestureActive
     }
@@ -5724,11 +5783,23 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     @Subscribe(threadMode = ThreadMode.MAIN)
     fun onPopupWindowChangeEvent(event: PopupWindowChangeEvent) {
         if (event.show) {
-            pauseRawDrawing()
+            // Keep the notebook canvas in crisp Regal (never switch global display to FAST/A2!);
+            // popup content itself uses view-scoped DU mode via BasePopup.applyDuModeRecursively().
+            penManager.createObservable()
+                .map { pm ->
+                    pm.setRawDrawingRenderEnabled(false)
+                    pm.setRawInputReaderEnable(false)
+                    pm.renderToScreenWithMode(UpdateMode.HAND_WRITING_REPAINT_MODE)
+                    pm
+                }
+                .subscribe({}, { it.printStackTrace() })
         } else {
-            FullscreenHelper.applyFullscreen(this)
+            activePopup = null
+            popupDismissGuardUntilMs = SystemClock.uptimeMillis() + 180L
+            // SurfaceFlinger already cleans the uncovered region once on PopupWindow dispose;
+            // avoid firing a redundant second full-canvas renderToScreen() on close.
             if (!lassoMode) {
-                resumeRawDrawing(true, true, PenEvent.POPUP_RESUME_PEN_TIME_MS)
+                resumeRawDrawing(true, true, 160)
             }
         }
     }

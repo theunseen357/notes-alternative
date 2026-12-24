@@ -2,9 +2,14 @@ package com.inkcraft.onyx.ui;
 
 import android.content.Context;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.PopupWindow;
 
-import com.inkcraft.onyx.pen.action.PopupChangeAction;
+import com.inkcraft.onyx.pen.PenBundle;
+import com.inkcraft.onyx.pen.event.PopupWindowChangeEvent;
+import com.onyx.android.sdk.api.device.epd.EpdController;
+import com.onyx.android.sdk.api.device.epd.UpdateMode;
+import com.onyx.android.sdk.utils.EventBusUtils;
 
 public class BasePopup extends PopupWindow {
     protected final Context context;
@@ -16,17 +21,61 @@ public class BasePopup extends PopupWindow {
 
     @Override
     public void showAsDropDown(View anchor, int xoff, int yoff, int gravity) {
+        applyDuModeToContentTree();
         onPopupWindowChange(true);
         super.showAsDropDown(anchor, xoff, yoff, gravity);
+        applyImmersiveToPopupRoot();
+    }
+
+    @Override
+    public void showAtLocation(View parent, int gravity, int x, int y) {
+        applyDuModeToContentTree();
+        onPopupWindowChange(true);
+        super.showAtLocation(parent, gravity, x, y);
+        applyImmersiveToPopupRoot();
     }
 
     @Override
     public void dismiss() {
+        boolean wasShowing = isShowing();
         super.dismiss();
-        onPopupWindowChange(false);
+        if (wasShowing) {
+            onPopupWindowChange(false);
+        }
+    }
+
+    private void applyDuModeToContentTree() {
+        applyDuModeRecursively(getContentView());
+    }
+
+    private void applyImmersiveToPopupRoot() {
+        View content = getContentView();
+        if (content != null) {
+            View root = content.getRootView();
+            FullscreenHelper.applyImmersiveToPopupRoot(root);
+            applyDuModeRecursively(root);
+        }
+    }
+
+    public static void applyDuModeRecursively(View view) {
+        if (view == null) {
+            return;
+        }
+        try {
+            EpdController.setViewDefaultUpdateMode(view, UpdateMode.DU);
+        } catch (Throwable ignored) {
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) view;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                applyDuModeRecursively(vg.getChildAt(i));
+            }
+        }
     }
 
     private void onPopupWindowChange(boolean show) {
-        new PopupChangeAction(show).execute();
+        EventBusUtils.safelyPostEvent(
+                PenBundle.getInstance().getPenManager().getEventBus(),
+                new PopupWindowChangeEvent(show));
     }
 }
