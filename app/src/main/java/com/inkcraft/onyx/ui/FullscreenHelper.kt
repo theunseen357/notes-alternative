@@ -103,13 +103,10 @@ object FullscreenHelper {
     @JvmStatic
     fun showDialogImmersive(dialog: Dialog) {
         val win = dialog.window
-        if (win != null) {
-            win.setFlags(
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            )
-            applyImmersiveToWindow(win)
-        }
+        win?.setFlags(
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+        )
         dialog.show()
         if (win != null) {
             applyImmersiveToWindow(win)
@@ -136,7 +133,6 @@ object FullscreenHelper {
     }
 
     private fun applyImmersiveToWindow(window: Window) {
-        WindowCompat.setDecorFitsSystemWindows(window, false)
         val decorView = window.decorView
         val controller = WindowInsetsControllerCompat(window, decorView)
         controller.systemBarsBehavior =
@@ -147,9 +143,6 @@ object FullscreenHelper {
             View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                 or View.SYSTEM_UI_FLAG_FULLSCREEN
                 or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
             )
     }
 

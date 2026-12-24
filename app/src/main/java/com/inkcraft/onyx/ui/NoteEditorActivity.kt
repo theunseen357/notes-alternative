@@ -3656,7 +3656,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 resumeRawDrawing(true, true, PenEvent.POPUP_RESUME_PEN_TIME_MS)
             }
         }
-        dialog.show()
+        FullscreenHelper.showDialogImmersive(dialog)
     }
 
     // ---- Paper Editorial Settings Sheet ----

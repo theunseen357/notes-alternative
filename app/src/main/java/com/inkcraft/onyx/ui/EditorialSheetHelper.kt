@@ -80,31 +80,37 @@ object EditorialSheetHelper {
         widthFraction: Float = 0.90f,
         maxHeightFraction: Float = 0.88f,
     ): AlertDialog {
-        val dialog = AlertDialog.Builder(activity)
-            .setView(contentView)
-            .create()
-        dialog.setOnShowListener {
-            dialog.window?.let { win ->
-                win.setBackgroundDrawableResource(android.R.color.transparent)
-                val dm = activity.resources.displayMetrics
-                val maxW = (maxWidthDp * dm.density).toInt()
-                val desiredW = min((dm.widthPixels * widthFraction).toInt(), maxW)
-                val maxH = (dm.heightPixels * maxHeightFraction).toInt()
+        // Subclass AlertDialog so window size, centered gravity, transparent background, and
+        // zero window animation are applied inside onStart() — synchronously BEFORE Dialog.show()
+        // calls WindowManager.addView(). This eliminates the 1-frame wide/offset jump on E-Ink!
+        return object : AlertDialog(activity) {
+            override fun onStart() {
+                super.onStart()
+                window?.let { win ->
+                    win.setBackgroundDrawableResource(android.R.color.transparent)
+                    win.setWindowAnimations(0)
+                    win.setGravity(Gravity.CENTER)
+                    win.decorView.setPadding(0, 0, 0, 0)
+                    val dm = activity.resources.displayMetrics
+                    val maxW = (maxWidthDp * dm.density).toInt()
+                    val desiredW = min((dm.widthPixels * widthFraction).toInt(), maxW)
+                    val maxH = (dm.heightPixels * maxHeightFraction).toInt()
 
-                contentView.measure(
-                    View.MeasureSpec.makeMeasureSpec(desiredW, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
-                )
-                val desiredH = if (contentView.measuredHeight > maxH) {
-                    maxH
-                } else {
-                    WindowManager.LayoutParams.WRAP_CONTENT
+                    contentView.measure(
+                        View.MeasureSpec.makeMeasureSpec(desiredW, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                    )
+                    val desiredH = if (contentView.measuredHeight > maxH) {
+                        maxH
+                    } else {
+                        WindowManager.LayoutParams.WRAP_CONTENT
+                    }
+                    win.setLayout(desiredW, desiredH)
                 }
-                win.setLayout(desiredW, desiredH)
-                runCatching { EpdController.invalidate(win.decorView, UpdateMode.DU) }
             }
+        }.apply {
+            setView(contentView, 0, 0, 0, 0)
         }
-        return dialog
     }
 
     /**
