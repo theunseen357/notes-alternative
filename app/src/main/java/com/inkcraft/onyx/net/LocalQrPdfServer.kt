@@ -1,5 +1,6 @@
 package com.inkcraft.onyx.net
 
+import com.inkcraft.onyx.data.NotebookArchiveCodec
 import java.io.BufferedInputStream
 import java.io.BufferedReader
 import java.io.Closeable
@@ -13,7 +14,7 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
-import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
 import java.util.Locale
 import java.util.concurrent.ExecutorService
@@ -49,7 +50,13 @@ class LocalQrPdfServer(
         get() = serverSocket?.localPort ?: -1
 
     val expectedPath: String
-        get() = "/dl/$token/${urlEncodeSegment(safeName)}"
+        get() {
+            val encoded = percentEncodeUtf8(safeName)
+            // Keep the QR URL compact & fast to scan even for very long Unicode titles;
+            // Content-Disposition always carries the full RFC 5987 UTF-8 filename!
+            val pathSegment = if (encoded.length <= 120) encoded else "document.pdf"
+            return "/dl/$token/$pathSegment"
+        }
 
     @Throws(Exception::class)
     fun start(overrideHostIp: String? = null): String {
@@ -125,16 +132,17 @@ class LocalQrPdfServer(
 
             val out = socket.getOutputStream()
             val len = pdfFile.length()
+            val disposition = buildContentDispositionHeader(safeName)
             val header = buildString {
                 append("HTTP/1.1 200 OK\r\n")
                 append("Content-Type: application/pdf\r\n")
-                append("Content-Disposition: attachment; filename=\"$safeName\"\r\n")
+                append("Content-Disposition: $disposition\r\n")
                 append("Content-Length: $len\r\n")
                 append("Cache-Control: no-store, no-cache, must-revalidate\r\n")
                 append("Connection: close\r\n")
                 append("\r\n")
             }
-            out.write(header.toByteArray(Charsets.UTF_8))
+            out.write(header.toByteArray(StandardCharsets.US_ASCII))
 
             if (method == "GET") {
                 BufferedInputStream(FileInputStream(pdfFile)).use { input ->
@@ -194,12 +202,44 @@ class LocalQrPdfServer(
             return sb.toString()
         }
 
+        /**
+         * Preserves Unicode/Hebrew letters, English letters, digits, and spaces while removing
+         * only illegal filesystem/HTTP characters, always ending in `.pdf`.
+         */
         fun sanitizePdfName(raw: String): String {
-            val base = raw.removeSuffix(".pdf").removeSuffix(".PDF")
-                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                .trim('_')
-                .ifEmpty { "Notes_Alternative" }
+            val trimmed = raw.trim()
+            val withoutExt = if (trimmed.lowercase(Locale.US).endsWith(".pdf")) {
+                trimmed.dropLast(4)
+            } else {
+                trimmed
+            }
+            val base = NotebookArchiveCodec.sanitizeFileSegment(withoutExt, "Notes Alternative")
             return "$base.pdf"
+        }
+
+        /**
+         * Builds an RFC 6266 / RFC 5987 compliant `Content-Disposition` value with both an ASCII
+         * fallback `filename="..."` and a full UTF-8 `filename*=UTF-8''...` so every modern browser
+         * (iOS Safari, Android Chrome, Desktop Chrome/Firefox/Edge) saves Unicode/Hebrew names intact.
+         */
+        fun buildContentDispositionHeader(pdfFilename: String): String {
+            val clean = sanitizePdfName(pdfFilename)
+            val baseNoExt = clean.dropLast(4)
+            val asciiBase = buildString(baseNoExt.length) {
+                for (ch in baseNoExt) {
+                    when {
+                        ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '.' || ch == '-' || ch == '_' || ch == ' ' -> append(ch)
+                        else -> append('_')
+                    }
+                }
+            }
+                .replace(Regex("_+"), "_")
+                .replace(Regex("\\s+"), " ")
+                .trim('_', ' ', '.')
+                .ifEmpty { "Notes_Alternative" }
+            val asciiFallback = "$asciiBase.pdf"
+            val utf8Encoded = percentEncodeUtf8(clean)
+            return "attachment; filename=\"$asciiFallback\"; filename*=UTF-8''$utf8Encoded"
         }
 
         fun isAuthorizedPath(requestPath: String, expectedToken: String): Boolean {
@@ -208,9 +248,31 @@ class LocalQrPdfServer(
             return requestPath.startsWith(prefix) && requestPath.length > prefix.length
         }
 
-        private fun urlEncodeSegment(segment: String): String {
-            return URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
+        internal fun percentEncodeUtf8(segment: String): String {
+            val bytes = segment.toByteArray(StandardCharsets.UTF_8)
+            val sb = StringBuilder(bytes.size * 2)
+            for (rawByte in bytes) {
+                val b = rawByte.toInt() and 0xFF
+                val isUnreserved =
+                    (b in 'A'.code..'Z'.code) ||
+                        (b in 'a'.code..'z'.code) ||
+                        (b in '0'.code..'9'.code) ||
+                        b == '-'.code ||
+                        b == '.'.code ||
+                        b == '_'.code ||
+                        b == '~'.code
+                if (isUnreserved) {
+                    sb.append(b.toChar())
+                } else {
+                    sb.append('%')
+                    sb.append(HEX_CHARS[b ushr 4])
+                    sb.append(HEX_CHARS[b and 0x0F])
+                }
+            }
+            return sb.toString()
         }
+
+        private val HEX_CHARS = "0123456789ABCDEF".toCharArray()
 
         /**
          * Finds the best active local IPv4 address (preferring Wi-Fi wlan* / hotspot ap* interfaces).

@@ -88,21 +88,57 @@ class InkCraftV011FeaturesTest {
         try {
             val urlStr = server.start(overrideHostIp = "127.0.0.1")
             assertTrue(urlStr.startsWith("http://127.0.0.1:"))
-            assertTrue(urlStr.endsWith("/EE_Lab_4.pdf"))
+            assertTrue(urlStr.endsWith("/EE%20Lab%204.pdf"))
 
             // 1. Unauthorized path returns 404
-            val badConn = URL("http://127.0.0.1:${server.port}/dl/wrongtoken/EE_Lab_4.pdf").openConnection() as HttpURLConnection
+            val badConn = URL("http://127.0.0.1:${server.port}/dl/wrongtoken/EE%20Lab%204.pdf").openConnection() as HttpURLConnection
             assertEquals(404, badConn.responseCode)
             badConn.disconnect()
 
-            // 2. Authorized tokenized URL streams exact PDF bytes
+            // 2. Authorized tokenized URL streams exact PDF bytes + RFC 5987 Content-Disposition
             val okConn = URL(urlStr).openConnection() as HttpURLConnection
             assertEquals(200, okConn.responseCode)
             assertEquals("application/pdf", okConn.contentType)
+            val disp = okConn.getHeaderField("Content-Disposition")
+            assertTrue("Expected RFC 5987 filename*", disp.contains("filename*=UTF-8''EE%20Lab%204.pdf"))
             val received = okConn.inputStream.readBytes()
             okConn.disconnect()
             assertArrayEquals(payload, received)
             assertTrue(downloadedLatch.await(3, TimeUnit.SECONDS))
+        } finally {
+            server.close()
+            tmpPdf.delete()
+        }
+    }
+
+    @Test
+    fun localQrPdfServerPreservesUnicodeHebrewFilenamesWithRfc5987Header() {
+        // "test <Hebrew word> 123"
+        val mixedTitle = "test \u05D1\u05D3\u05D9\u05E7\u05D4 123"
+        assertEquals("$mixedTitle.pdf", LocalQrPdfServer.sanitizePdfName(mixedTitle))
+        assertEquals("$mixedTitle.pdf", LocalQrPdfServer.sanitizePdfName("$mixedTitle.pdf"))
+
+        val pureUnicode = "\u05DE\u05D2\u05D1\u05E8\u05D9 \u05E9\u05E8\u05EA"
+        assertEquals("$pureUnicode.pdf", LocalQrPdfServer.sanitizePdfName(pureUnicode))
+
+        val mixedDisp = LocalQrPdfServer.buildContentDispositionHeader(mixedTitle)
+        assertTrue(mixedDisp.contains("filename*=UTF-8''test%20%D7%91%D7%93%D7%99%D7%A7%D7%94%20123.pdf"))
+
+        val pureDisp = LocalQrPdfServer.buildContentDispositionHeader(pureUnicode)
+        assertTrue(pureDisp.contains("filename=\"Notes_Alternative.pdf\""))
+        assertTrue(pureDisp.contains("filename*=UTF-8''%D7%9E%D7%92%D7%91%D7%A8%D7%99%20%D7%A9%D7%A8%D7%AA.pdf"))
+
+        val tmpPdf = File.createTempFile("inkcraft_qr_unicode_", ".pdf")
+        val payload = "%PDF-1.4\n%%EOF\n".toByteArray(Charsets.US_ASCII)
+        tmpPdf.writeBytes(payload)
+        val server = LocalQrPdfServer(tmpPdf, mixedTitle)
+        try {
+            val urlStr = server.start(overrideHostIp = "127.0.0.1")
+            val conn = URL(urlStr).openConnection() as HttpURLConnection
+            assertEquals(200, conn.responseCode)
+            assertEquals(mixedDisp, conn.getHeaderField("Content-Disposition"))
+            assertArrayEquals(payload, conn.inputStream.readBytes())
+            conn.disconnect()
         } finally {
             server.close()
             tmpPdf.delete()
