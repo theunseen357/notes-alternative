@@ -94,6 +94,9 @@ class NoteDatabase(context: Context) : SQLiteOpenHelper(
         if (oldVersion < 7) {
             createPageHeadingsTable(db)
         }
+        if (oldVersion < 8) {
+            runCatching { db.execSQL("ALTER TABLE page_images ADD COLUMN locked INTEGER NOT NULL DEFAULT 0") }
+        }
     }
 
     private fun createPageImagesTable(db: SQLiteDatabase) {
@@ -107,7 +110,8 @@ class NoteDatabase(context: Context) : SQLiteOpenHelper(
                 y REAL NOT NULL,
                 width REAL NOT NULL,
                 height REAL NOT NULL,
-                z_order INTEGER NOT NULL DEFAULT 0
+                z_order INTEGER NOT NULL DEFAULT 0,
+                locked INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -152,6 +156,6 @@ class NoteDatabase(context: Context) : SQLiteOpenHelper(
 
     companion object {
         const val DB_NAME = "inkcraft_onyx.db"
-        private const val DB_VERSION = 7
+        private const val DB_VERSION = 8
     }
 }

@@ -92,6 +92,7 @@ data class PageImage(
     val width: Float,
     val height: Float,
     val zOrder: Int = 0,
+    val locked: Boolean = false,
 )
 
 data class StudyTape(

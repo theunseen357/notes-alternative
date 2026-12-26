@@ -60,6 +60,7 @@ class LassoOverlayView @JvmOverloads constructor(
         val strokeCount: Int,
         val imageCount: Int,
         val singleSelectedImage: PageImage?,
+        val isLockedSelection: Boolean = false,
     ) {
         val isEmpty: Boolean get() = strokeCount == 0 && imageCount == 0
     }
@@ -292,13 +293,13 @@ class LassoOverlayView @JvmOverloads constructor(
         val endX = polyX.last()
         val endY = polyY.last()
 
-        // Case A: Quick tap -> select topmost image or stroke under tap
+        // Case A: Quick tap -> prefer unlocked image or stroke first; fall back to locked image so user can unlock it!
         if (polyX.size < 4 || (lassoW < 28f && lassoH < 28f)) {
-            val hitImg = allImages.asReversed().firstOrNull { img ->
-                endX in img.x..(img.x + img.width) && endY in img.y..(img.y + img.height)
+            val hitUnlockedImg = allImages.asReversed().firstOrNull { img ->
+                !img.locked && endX in img.x..(img.x + img.width) && endY in img.y..(img.y + img.height)
             }
-            if (hitImg != null) {
-                selectedImageIds.add(hitImg.id)
+            if (hitUnlockedImg != null) {
+                selectedImageIds.add(hitUnlockedImg.id)
             } else {
                 val hitStrokeIdx = allShapes.indices.reversed().firstOrNull { idx ->
                     allShapes[idx].fastHitTest(endX, endY, 26f) &&
@@ -306,6 +307,13 @@ class LassoOverlayView @JvmOverloads constructor(
                 }
                 if (hitStrokeIdx != null) {
                     selectedShapeIndices.add(hitStrokeIdx)
+                } else {
+                    val hitLockedImg = allImages.asReversed().firstOrNull { img ->
+                        img.locked && endX in img.x..(img.x + img.width) && endY in img.y..(img.y + img.height)
+                    }
+                    if (hitLockedImg != null) {
+                        selectedImageIds.add(hitLockedImg.id)
+                    }
                 }
             }
         } else {
@@ -377,6 +385,8 @@ class LassoOverlayView @JvmOverloads constructor(
             }
 
             for (img in allImages) {
+                // Locked background images / snips are immune to freehand Lasso loops!
+                if (img.locked) continue
                 val imgRect = RectF(img.x, img.y, img.x + img.width, img.y + img.height)
                 if (!RectF.intersects(imgRect, lassoBox)) continue
                 val expandedImg = RectF(
@@ -446,13 +456,58 @@ class LassoOverlayView @JvmOverloads constructor(
     }
 
     fun getSelectionSummary(): SelectionSummary {
-        val singleImg = if (selectedShapeIndices.isEmpty() && selectedImageIds.size == 1) {
-            val id = selectedImageIds.first()
-            allImages.firstOrNull { it.id == id }
+        val selectedImgs = allImages.filter { it.id in selectedImageIds }
+        val singleImg = if (selectedShapeIndices.isEmpty() && selectedImgs.size == 1) {
+            selectedImgs.first()
         } else {
             null
         }
-        return SelectionSummary(selectedShapeIndices.size, selectedImageIds.size, singleImg)
+        val lockedOnly = selectedShapeIndices.isEmpty() && selectedImgs.isNotEmpty() && selectedImgs.all { it.locked }
+        return SelectionSummary(
+            strokeCount = selectedShapeIndices.size,
+            imageCount = selectedImageIds.size,
+            singleSelectedImage = singleImg,
+            isLockedSelection = lockedOnly,
+        )
+    }
+
+    /**
+     * Toggles the locked state of all currently selected images.
+     * - Locking commits the new state, deselects the image so ink on top can be lassoed freely,
+     *   and returns `true`.
+     * - Unlocking commits the new state, keeps the image selected with live move/resize handles,
+     *   and returns `false`.
+     */
+    fun toggleLockSelectedImages(): Boolean? {
+        if (selectedImageIds.isEmpty()) return null
+        val selectedImgs = allImages.filter { it.id in selectedImageIds }
+        if (selectedImgs.isEmpty()) return null
+        val newLocked = !selectedImgs.all { it.locked }
+        for (i in allImages.indices) {
+            if (allImages[i].id in selectedImageIds) {
+                allImages[i] = allImages[i].copy(locked = newLocked)
+            }
+        }
+        if (newLocked) {
+            selectedImageIds.clear()
+            if (selectedShapeIndices.isEmpty()) {
+                selectionPageBounds.setEmpty()
+                visibility = GONE
+            } else {
+                recomputeSelectionBounds()
+            }
+        } else {
+            recomputeSelectionBounds()
+            visibility = VISIBLE
+        }
+        resetLiveTransform()
+        onMutationCommitted?.invoke(allShapes.toList(), allImages.toList(), false, emptyList())
+        notifySelection()
+        invalidate()
+        if (newLocked && selectedShapeIndices.isEmpty()) {
+            onDeselectedToDrawLoop?.invoke()
+        }
+        return newLocked
     }
 
     fun deleteSelection() {
@@ -1020,14 +1075,33 @@ class LassoOverlayView @JvmOverloads constructor(
         if (selectedIsOval && innerOvalRect.width() >= 24f && innerOvalRect.height() >= 24f) {
             drawOvalCenterGuides(canvas, innerOvalRect)
         }
-        canvas.drawRect(screenBox, if (hasActiveLiveTransform()) previewBoxPaint else boxPaint)
+        val lockedOnly = getSelectionSummary().isLockedSelection
+        if (lockedOnly) {
+            canvas.drawRect(screenBox, previewBoxPaint)
+            val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 22f
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+            }
+            val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.BLACK
+                style = Paint.Style.FILL
+            }
+            val label = "LOCKED"
+            val tw = badgeTextPaint.measureText(label)
+            val badgeRect = RectF(screenBox.left, screenBox.top, screenBox.left + tw + 22f, screenBox.top + 34f)
+            canvas.drawRect(badgeRect, badgeBgPaint)
+            canvas.drawText(label, badgeRect.left + 11f, badgeRect.bottom - 9f, badgeTextPaint)
+        } else {
+            canvas.drawRect(screenBox, if (hasActiveLiveTransform()) previewBoxPaint else boxPaint)
 
-        val r = HANDLE_HALF
-        drawHandle(canvas, screenBox.left, screenBox.top, r)
-        drawHandle(canvas, screenBox.right, screenBox.top, r)
-        drawHandle(canvas, screenBox.left, screenBox.bottom, r)
-        drawHandle(canvas, screenBox.right, screenBox.bottom, r)
-        drawRotateHandle(canvas, screenBox)
+            val r = HANDLE_HALF
+            drawHandle(canvas, screenBox.left, screenBox.top, r)
+            drawHandle(canvas, screenBox.right, screenBox.top, r)
+            drawHandle(canvas, screenBox.left, screenBox.bottom, r)
+            drawHandle(canvas, screenBox.right, screenBox.bottom, r)
+            drawRotateHandle(canvas, screenBox)
+        }
         canvas.restoreToCount(boxSave)
     }
 
@@ -1081,6 +1155,11 @@ class LassoOverlayView @JvmOverloads constructor(
 
                 val hit = hitTestSelection(sx, sy)
                 if (hit != DragMode.NONE) {
+                    if (getSelectionSummary().isLockedSelection) {
+                        // Locked image cannot be dragged/resized/rotated — keep selected so user can tap Unlock
+                        dragMode = DragMode.NONE
+                        return true
+                    }
                     dragMode = hit
                     onDragActiveChanged?.invoke(true)
                     origBounds.set(selectionPageBounds)

@@ -10,8 +10,10 @@ import android.graphics.Point
 import android.graphics.RectF
 import android.net.Uri
 import com.inkcraft.onyx.model.PageImage
+import com.inkcraft.onyx.model.PageOutlineHelper
 import com.inkcraft.onyx.model.PageRecord
 import com.inkcraft.onyx.model.PageTemplate
+import com.inkcraft.onyx.model.PdfExportPageSelection
 import com.inkcraft.onyx.model.PdfExportQuality
 import com.inkcraft.onyx.model.PdfVectorPathBuilder
 import com.inkcraft.onyx.model.ShapeLayerOrder
@@ -99,6 +101,7 @@ object NoteExporter {
         fallbackHeightPx: Int,
         treeUri: Uri,
         quality: PdfExportQuality = AppUiPrefs.getPdfExportQuality(context),
+        selectedPageIndices: Set<Int>? = null,
         isCancelled: (() -> Boolean)? = null,
         onProgress: ((donePages: Int, totalPages: Int) -> Unit)? = null,
     ): String {
@@ -121,6 +124,7 @@ object NoteExporter {
                     fallbackWidthPx = fallbackWidthPx,
                     fallbackHeightPx = fallbackHeightPx,
                     quality = quality,
+                    selectedPageIndices = selectedPageIndices,
                     outputStream = out,
                     isCancelled = isCancelled,
                     onProgress = onProgress,
@@ -146,6 +150,7 @@ object NoteExporter {
         fallbackWidthPx: Int,
         fallbackHeightPx: Int,
         quality: PdfExportQuality = AppUiPrefs.getPdfExportQuality(context),
+        selectedPageIndices: Set<Int>? = null,
         isCancelled: (() -> Boolean)? = null,
         onProgress: ((donePages: Int, totalPages: Int) -> Unit)? = null,
     ): SavedPdfExportResult {
@@ -161,6 +166,7 @@ object NoteExporter {
                 fallbackHeightPx = fallbackHeightPx,
                 treeUri = customTreeUri,
                 quality = quality,
+                selectedPageIndices = selectedPageIndices,
                 isCancelled = isCancelled,
                 onProgress = onProgress,
             )
@@ -185,6 +191,7 @@ object NoteExporter {
                     fallbackWidthPx = fallbackWidthPx,
                     fallbackHeightPx = fallbackHeightPx,
                     quality = quality,
+                    selectedPageIndices = selectedPageIndices,
                     outputStream = out,
                     isCancelled = isCancelled,
                     onProgress = onProgress,
@@ -213,6 +220,7 @@ object NoteExporter {
         fallbackWidthPx: Int,
         fallbackHeightPx: Int,
         quality: PdfExportQuality = AppUiPrefs.getPdfExportQuality(context),
+        selectedPageIndices: Set<Int>? = null,
         isCancelled: (() -> Boolean)? = null,
         onProgress: ((donePages: Int, totalPages: Int) -> Unit)? = null,
     ): SavedPdfExportResult {
@@ -230,6 +238,7 @@ object NoteExporter {
                     fallbackWidthPx = fallbackWidthPx,
                     fallbackHeightPx = fallbackHeightPx,
                     quality = quality,
+                    selectedPageIndices = selectedPageIndices,
                     outputStream = out,
                     isCancelled = isCancelled,
                     onProgress = onProgress,
@@ -303,6 +312,7 @@ object NoteExporter {
         fallbackHeightPx: Int,
         destinationUri: Uri? = null,
         quality: PdfExportQuality = AppUiPrefs.getPdfExportQuality(context),
+        selectedPageIndices: Set<Int>? = null,
         isCancelled: (() -> Boolean)? = null,
         onProgress: ((donePages: Int, totalPages: Int) -> Unit)? = null,
     ): File? {
@@ -315,6 +325,7 @@ object NoteExporter {
                     fallbackWidthPx = fallbackWidthPx,
                     fallbackHeightPx = fallbackHeightPx,
                     quality = quality,
+                    selectedPageIndices = selectedPageIndices,
                     outputStream = out,
                     isCancelled = isCancelled,
                     onProgress = onProgress,
@@ -336,6 +347,7 @@ object NoteExporter {
                     fallbackWidthPx = fallbackWidthPx,
                     fallbackHeightPx = fallbackHeightPx,
                     quality = quality,
+                    selectedPageIndices = selectedPageIndices,
                     outputStream = out,
                     isCancelled = isCancelled,
                     onProgress = onProgress,
@@ -369,16 +381,27 @@ object NoteExporter {
         fallbackWidthPx: Int,
         fallbackHeightPx: Int,
         quality: PdfExportQuality,
+        selectedPageIndices: Set<Int>? = null,
         outputStream: OutputStream,
         isCancelled: (() -> Boolean)?,
         onProgress: ((donePages: Int, totalPages: Int) -> Unit)?,
     ) {
         val nb = repository.getNotebook(notebookId)
         val pdfPath = nb?.pdfPath
-        val pages: List<PageRecord> = repository.listPages(notebookId)
+        val allPages: List<PageRecord> = repository.listPages(notebookId)
+        val pages: List<PageRecord> = PdfExportPageSelection.filterSelectedPages(allPages, selectedPageIndices)
         val srcPdfFile = if (!pdfPath.isNullOrBlank()) File(pdfPath) else null
         val hasVectorPdfBackground =
             srcPdfFile != null && srcPdfFile.exists() && pages.any { it.pdfPageIndex >= 0 }
+
+        // Build clickable PDF Bookmarks (/Outlines) from page titles, handwritten headings, bookmarks & source PDF TOC
+        val headings = runCatching { repository.listNotebookHeadings(notebookId) }.getOrDefault(emptyList())
+        val pdfOutlineRaw = if (hasVectorPdfBackground && srcPdfFile != null) {
+            runCatching { PageOutlineHelper.parsePdfOutline(srcPdfFile) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val exportBookmarks = PdfExportPageSelection.buildExportBookmarks(pages, pdfOutlineRaw, headings)
 
         if (srcPdfFile != null && hasVectorPdfBackground) {
             ensurePdfBoxInitialized(context)
@@ -402,6 +425,7 @@ object NoteExporter {
                     totalPages = pages.size,
                     outputStream = trackingOut,
                     simplificationPt = quality.vectorSimplificationPt,
+                    bookmarks = exportBookmarks,
                     isCancelled = isCancelled,
                     onProgress = onProgress,
                 ) { pos ->
@@ -440,6 +464,7 @@ object NoteExporter {
                     fallbackWidthPx = fallbackWidthPx,
                     fallbackHeightPx = fallbackHeightPx,
                     quality = quality,
+                    bookmarks = exportBookmarks,
                     outputStream = outputStream,
                     isCancelled = isCancelled,
                     onProgress = onProgress,
@@ -456,6 +481,7 @@ object NoteExporter {
             fallbackWidthPx = fallbackWidthPx,
             fallbackHeightPx = fallbackHeightPx,
             quality = quality,
+            bookmarks = exportBookmarks,
             outputStream = outputStream,
             isCancelled = isCancelled,
             onProgress = onProgress,
@@ -468,6 +494,7 @@ object NoteExporter {
         fallbackWidthPx: Int,
         fallbackHeightPx: Int,
         quality: PdfExportQuality,
+        bookmarks: List<PdfBoxVectorExporter.PdfBookmarkItem>,
         outputStream: OutputStream,
         isCancelled: (() -> Boolean)?,
         onProgress: ((donePages: Int, totalPages: Int) -> Unit)?,
@@ -530,7 +557,7 @@ object NoteExporter {
             )
             onProgress?.invoke(idx + 1, totalPages)
         }
-        writer.finish()
+        writer.finish(bookmarks.map { StreamingPdfWriter.BookmarkItem(it.title, it.targetPageIndex) })
     }
 
     private fun writeNotebookPdfRasterFallback(
@@ -540,6 +567,7 @@ object NoteExporter {
         fallbackWidthPx: Int,
         fallbackHeightPx: Int,
         quality: PdfExportQuality,
+        bookmarks: List<PdfBoxVectorExporter.PdfBookmarkItem>,
         outputStream: OutputStream,
         isCancelled: (() -> Boolean)?,
         onProgress: ((donePages: Int, totalPages: Int) -> Unit)?,
@@ -601,7 +629,7 @@ object NoteExporter {
             )
             onProgress?.invoke(idx + 1, totalPages)
         }
-        writer.finish()
+        writer.finish(bookmarks.map { StreamingPdfWriter.BookmarkItem(it.title, it.targetPageIndex) })
     }
 
     private fun resolvePagePixelDimensions(

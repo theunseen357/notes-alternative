@@ -1476,6 +1476,7 @@ class NoteRepository private constructor(private val appContext: Context) {
                         put("width", img.width)
                         put("height", img.height)
                         put("z_order", img.zOrder)
+                        put("locked", if (img.locked) 1 else 0)
                     })
                 }
                 for (h in listPageHeadings(p.id)) {
@@ -1638,6 +1639,7 @@ class NoteRepository private constructor(private val appContext: Context) {
                             put("width", img.width)
                             put("height", img.height)
                             put("z_order", img.zOrder)
+                            put("locked", if (img.locked) 1 else 0)
                         })
                     }
                     for (h in listPageHeadings(p.id)) {
@@ -2100,6 +2102,7 @@ class NoteRepository private constructor(private val appContext: Context) {
                     put("width", img.width)
                     put("height", img.height)
                     put("z_order", img.zOrder)
+                    put("locked", if (img.locked) 1 else 0)
                 })
             }
             for (h in srcHeadings) {
@@ -2405,7 +2408,7 @@ class NoteRepository private constructor(private val appContext: Context) {
         val out = mutableListOf<PageImage>()
         dbHelper.readableDatabase.rawQuery(
             """
-            SELECT id, page_id, file_path, x, y, width, height, z_order
+            SELECT id, page_id, file_path, x, y, width, height, z_order, locked
             FROM page_images
             WHERE page_id = ?
             ORDER BY z_order ASC
@@ -2422,6 +2425,7 @@ class NoteRepository private constructor(private val appContext: Context) {
                     width = c.getFloat(5),
                     height = c.getFloat(6),
                     zOrder = c.getInt(7),
+                    locked = c.getInt(8) != 0,
                 )
             }
         }
@@ -2491,6 +2495,7 @@ class NoteRepository private constructor(private val appContext: Context) {
                     put("width", image.width)
                     put("height", image.height)
                     put("z_order", image.zOrder)
+                    put("locked", if (image.locked) 1 else 0)
                 },
                 android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE,
             )
@@ -2938,6 +2943,7 @@ class NoteRepository private constructor(private val appContext: Context) {
                     height = img.height,
                     zOrder = img.zOrder,
                     fileBytes = bytes,
+                    locked = img.locked,
                 )
             }
         }
@@ -3036,6 +3042,7 @@ class NoteRepository private constructor(private val appContext: Context) {
                         put("width", img.width)
                         put("height", img.height)
                         put("z_order", img.zOrder)
+                        put("locked", if (img.locked) 1 else 0)
                     },
                     android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE,
                 )
@@ -3045,6 +3052,34 @@ class NoteRepository private constructor(private val appContext: Context) {
             db.endTransaction()
         }
         return true
+    }
+
+    /**
+     * Serializes a complete notebook into an in-memory `.notesalt` archive byte array (used by
+     * Google Drive Sync to upload clean folder-mirrored backups).
+     */
+    fun exportNotebookArchiveBytes(notebookId: String): ByteArray? {
+        val bundle = buildNotebookBundleSnapshot(notebookId) ?: return null
+        val baos = java.io.ByteArrayOutputStream(64 * 1024)
+        NotebookArchiveCodec.writeArchive(bundle, baos)
+        return baos.toByteArray()
+    }
+
+    /**
+     * Restores a `.notesalt` archive from [inputStream] (optionally overriding its folder path from
+     * a cloud/Drive folder tree) if it is missing locally or newer than the local notebook.
+     */
+    fun importNotebookArchiveIfNewer(
+        inputStream: java.io.InputStream,
+        overrideFolderPath: String? = null,
+    ): Boolean {
+        val parsed = NotebookArchiveCodec.readArchive(inputStream) ?: return false
+        val effective = if (!overrideFolderPath.isNullOrBlank()) {
+            parsed.copy(folderName = overrideFolderPath)
+        } else {
+            parsed
+        }
+        return importNotebookBundleIfNewer(effective)
     }
 
     @Synchronized

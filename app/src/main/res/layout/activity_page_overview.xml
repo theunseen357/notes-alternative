@@ -102,7 +102,7 @@
         android:layout_height="1dp"
         android:background="@color/black" />
 
-    <!-- 3-Tab Switcher: Thumbnails | Outline | Bookmarks -->
+    <!-- 4-Tab Switcher: Thumbnails | Outline | Bookmarks | Search -->
     <LinearLayout
         android:id="@+id/overview_tabs_bar"
         android:layout_width="match_parent"
@@ -121,7 +121,7 @@
             android:gravity="center"
             android:text="Thumbnails"
             android:textColor="@color/white"
-            android:textSize="13sp"
+            android:textSize="12.5sp"
             android:textStyle="bold" />
 
         <TextView
@@ -134,19 +134,32 @@
             android:gravity="center"
             android:text="Outline"
             android:textColor="@color/black"
-            android:textSize="13sp"
+            android:textSize="12.5sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tab_overview_bookmarks"
             android:layout_width="0dp"
             android:layout_height="34dp"
+            android:layout_marginEnd="6dp"
             android:layout_weight="1"
             android:background="@drawable/bg_seg_normal"
             android:gravity="center"
             android:text="★ Bookmarks"
             android:textColor="@color/black"
-            android:textSize="13sp"
+            android:textSize="12.5sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tab_overview_search"
+            android:layout_width="0dp"
+            android:layout_height="34dp"
+            android:layout_weight="0.85"
+            android:background="@drawable/bg_seg_normal"
+            android:gravity="center"
+            android:text="Search"
+            android:textColor="@color/black"
+            android:textSize="12.5sp"
             android:textStyle="bold" />
     </LinearLayout>
 
@@ -154,6 +167,77 @@
         android:layout_width="match_parent"
         android:layout_height="1dp"
         android:background="#FFD8D8D8" />
+
+    <!-- Sub-Header Bar for Full-Text PDF & Notebook Search -->
+    <LinearLayout
+        android:id="@+id/search_sub_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingHorizontal="18dp"
+        android:paddingVertical="10dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@+id/input_overview_search"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_marginEnd="8dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_editorial_tile"
+                android:hint="Search PDF text, page titles, or headings..."
+                android:imeOptions="actionSearch"
+                android:inputType="text"
+                android:maxLines="1"
+                android:paddingHorizontal="12dp"
+                android:textColor="@color/black"
+                android:textColorHint="@color/eink_muted"
+                android:textSize="13.5sp" />
+
+            <TextView
+                android:id="@+id/btn_overview_run_search"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_island_active"
+                android:gravity="center"
+                android:paddingHorizontal="16dp"
+                android:text="Find"
+                android:textColor="@color/white"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btn_overview_clear_search"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:background="@drawable/bg_editorial_pill_btn"
+                android:gravity="center"
+                android:paddingHorizontal="12dp"
+                android:text="Clear"
+                android:textColor="@color/black"
+                android:textSize="12.5sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/txt_overview_search_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="Supports English &amp; Hebrew full-text PDF search"
+            android:textColor="@color/eink_muted"
+            android:textSize="12sp" />
+    </LinearLayout>
 
     <!-- Sub-Header Bar for Outline / Bookmarks Tabs -->
     <LinearLayout

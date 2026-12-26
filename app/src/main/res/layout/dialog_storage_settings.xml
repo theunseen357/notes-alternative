@@ -364,7 +364,60 @@
                     android:layout_marginVertical="10dp"
                     android:background="#FFE0E0E0" />
 
-                <!-- ═══════════ 3. STORAGE MANAGER & FULL BACKUP ═══════════ -->
+                <!-- ═══════════ 3. GOOGLE DRIVE CLOUD SYNC & STORAGE MANAGER ═══════════ -->
+                <LinearLayout
+                    android:id="@+id/row_google_drive_sync"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:background="@drawable/bg_editorial_tile"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="10dp"
+                    android:paddingVertical="8dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:letterSpacing="0.05"
+                            android:text="GOOGLE DRIVE CLOUD SYNC"
+                            android:textColor="@color/eink_muted"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/txt_gdrive_status"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:ellipsize="end"
+                            android:maxLines="2"
+                            android:text="Mirror folder tree (.notesalt + Vector PDF)"
+                            android:textColor="@color/black"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/btn_open_gdrive_sync"
+                        android:layout_width="wrap_content"
+                        android:layout_height="29dp"
+                        android:background="@drawable/bg_island_active"
+                        android:gravity="center"
+                        android:paddingHorizontal="12dp"
+                        android:text="Sync"
+                        android:textColor="@color/white"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"

@@ -13,19 +13,25 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.inkcraft.onyx.R
+import com.inkcraft.onyx.data.NoteRepository
+import com.inkcraft.onyx.data.NotebookThumbnailCache
 import com.inkcraft.onyx.databinding.ItemTemplateOptionBinding
 import com.inkcraft.onyx.model.AppStorageSummary
+import com.inkcraft.onyx.model.PageRecord
 import com.inkcraft.onyx.model.PageTemplate
+import com.inkcraft.onyx.model.PdfExportPageSelection
 import com.inkcraft.onyx.model.PdfExportQuality
 import com.inkcraft.onyx.model.PenSlot
 import com.inkcraft.onyx.model.StorageStatsFormatter
@@ -62,7 +68,7 @@ object EditorialSheetHelper {
         val title: String,
         val subtitle: String? = null,
         val badge: String? = null,
-        val onClick: (PdfExportQuality) -> Unit,
+        val onClick: (quality: PdfExportQuality, selectedPageIndices: Set<Int>?) -> Unit,
     )
 
     class StorageManagerController(
@@ -2523,6 +2529,13 @@ object EditorialSheetHelper {
         onQualityChanged: (PdfExportQuality) -> Unit,
         actions: List<PdfExportAction>,
         closeText: String = "Cancel",
+        pages: List<PageRecord> = emptyList(),
+        pdfPath: String? = null,
+        repository: NoteRepository? = null,
+        currentPageIndex: Int = -1,
+        editorWidthPx: Int = 1754,
+        editorHeightPx: Int = 2480,
+        onOpenSubDialog: ((AlertDialog) -> Unit)? = null,
     ): AlertDialog {
         val dp = activity.resources.displayMetrics.density
         val black = ContextCompat.getColor(activity, R.color.black)
@@ -2530,6 +2543,7 @@ object EditorialSheetHelper {
         val muted = ContextCompat.getColor(activity, R.color.eink_muted)
 
         var selectedQuality = initialQuality
+        var selectedPageIndices: Set<Int>? = null // null = all pages
 
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -2553,6 +2567,86 @@ object EditorialSheetHelper {
             val padEnd = (12 * dp).toInt()
             val padV = (14 * dp).toInt()
             setPadding(padStart, padV, padEnd, padV)
+        }
+
+        // Visual Page Selection Card (when notebook has > 1 page)
+        var pageSummaryView: TextView? = null
+        var syncUiCallback: (() -> Unit)? = null
+        if (pages.size > 1 && repository != null) {
+            val pagesCard = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.bg_editorial_tile)
+                setPadding((14 * dp).toInt(), (10 * dp).toInt(), (14 * dp).toInt(), (10 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = (10 * dp).toInt() }
+            }
+            val leftCol = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = (10 * dp).toInt()
+                }
+            }
+            leftCol.addView(TextView(activity).apply {
+                text = "PAGES TO EXPORT  •  INCLUDES PDF BOOKMARKS"
+                textSize = 10f
+                letterSpacing = 0.05f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(muted)
+            })
+            val summaryTv = TextView(activity).apply {
+                text = PdfExportPageSelection.formatSelectionSummary(null, pages.size)
+                textSize = 13f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(black)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = (2 * dp).toInt() }
+            }
+            pageSummaryView = summaryTv
+            leftCol.addView(summaryTv)
+            pagesCard.addView(leftCol)
+
+            val btnPickPages = TextView(activity).apply {
+                text = "Pick Pages..."
+                textSize = 12f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(white)
+                setBackgroundResource(R.drawable.bg_island_active)
+                gravity = Gravity.CENTER
+                setPadding((12 * dp).toInt(), (7 * dp).toInt(), (12 * dp).toInt(), (7 * dp).toInt())
+            }
+            val openPicker = View.OnClickListener {
+                val pickerDialog = buildPdfExportPagePickerDialog(
+                    activity = activity,
+                    pages = pages,
+                    pageStats = pageStats,
+                    quality = selectedQuality,
+                    pdfPath = pdfPath,
+                    repository = repository,
+                    initialSelectedIndices = selectedPageIndices,
+                    currentPageIndex = currentPageIndex,
+                    editorWidthPx = editorWidthPx,
+                    editorHeightPx = editorHeightPx,
+                ) { chosen ->
+                    selectedPageIndices = if (chosen.size >= pages.size) null else chosen
+                    syncUiCallback?.invoke()
+                }
+                if (onOpenSubDialog != null) {
+                    onOpenSubDialog(pickerDialog)
+                } else {
+                    FullscreenHelper.showDialogImmersive(pickerDialog)
+                }
+            }
+            btnPickPages.setOnClickListener(openPicker)
+            pagesCard.setOnClickListener(openPicker)
+            pagesCard.addView(btnPickPages)
+            body.addView(pagesCard)
         }
 
         // Sharpness & Live Estimated Size Card
@@ -2673,9 +2767,18 @@ object EditorialSheetHelper {
         qualityCard.addView(stepperRow)
 
         fun syncQualityUi() {
-            val estBytes = PdfExportQuality.estimatePdfBytes(pageStats, selectedQuality)
+            val activeStats = if (selectedPageIndices.isNullOrEmpty()) {
+                pageStats
+            } else {
+                pageStats.filterIndexed { i, _ -> i in selectedPageIndices!! }.ifEmpty { pageStats }
+            }
+            val estBytes = PdfExportQuality.estimatePdfBytes(activeStats, selectedQuality)
             val estText = PdfExportQuality.formatFileSize(estBytes)
             sizeBadge.text = "Est. ~$estText"
+            pageSummaryView?.text = PdfExportPageSelection.formatSelectionSummary(
+                selectedPageIndices,
+                pages.size.coerceAtLeast(1),
+            )
 
             detailLabel.text = selectedQuality.description
 
@@ -2694,6 +2797,7 @@ object EditorialSheetHelper {
             btnMoreSharp.isEnabled = canStepUp
             invalidateSheetOnEink(root)
         }
+        syncUiCallback = ::syncQualityUi
 
         fun selectQuality(next: PdfExportQuality) {
             if (next == selectedQuality) return
@@ -2771,7 +2875,7 @@ object EditorialSheetHelper {
 
             row.setOnClickListener {
                 dialogHolder[0]?.dismiss()
-                action.onClick(selectedQuality)
+                action.onClick(selectedQuality, selectedPageIndices)
             }
             body.addView(row)
         }
@@ -2784,6 +2888,336 @@ object EditorialSheetHelper {
 
         syncQualityUi()
         val dialog = createSheetDialog(activity, root, maxWidthDp = 580)
+        dialogHolder[0] = dialog
+        return dialog
+    }
+
+    /**
+     * Visual multi-select Page Preview Picker for PDF Export: displays a 3-column grid of crisp
+     * live page thumbnails with quick filters (`All`, `Current`, `★ Bookmarked`, `Range...`, `Clear`)
+     * and a live estimated exported PDF file size readout.
+     */
+    fun buildPdfExportPagePickerDialog(
+        activity: Activity,
+        pages: List<PageRecord>,
+        pageStats: List<PdfExportQuality.PageComplexityStats>,
+        quality: PdfExportQuality,
+        pdfPath: String?,
+        repository: NoteRepository,
+        initialSelectedIndices: Set<Int>?,
+        currentPageIndex: Int = -1,
+        editorWidthPx: Int = 1754,
+        editorHeightPx: Int = 2480,
+        onApplySelection: (Set<Int>) -> Unit,
+    ): AlertDialog {
+        val dp = activity.resources.displayMetrics.density
+        val black = ContextCompat.getColor(activity, R.color.black)
+        val white = ContextCompat.getColor(activity, R.color.white)
+
+        val selected = LinkedHashSet<Int>().apply {
+            if (initialSelectedIndices.isNullOrEmpty()) {
+                for (i in pages.indices) add(i)
+            } else {
+                for (i in initialSelectedIndices) {
+                    if (i in pages.indices) add(i)
+                }
+            }
+        }
+
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_editorial_sheet)
+        }
+        val dialogHolder = arrayOfNulls<AlertDialog>(1)
+        val header = buildSheetHeader(
+            activity = activity,
+            title = "Select Pages to Export",
+            subtitle = "Tap page previews to include or exclude",
+            closeText = "Cancel",
+        ) { dialogHolder[0]?.dismiss() }
+        root.addView(header.first)
+        root.addView(buildDivider(activity))
+
+        // Quick-select pill bar: All | Current | Bookmarked | Range... | Clear
+        val quickBar = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((16 * dp).toInt(), (8 * dp).toInt(), (16 * dp).toInt(), (8 * dp).toInt())
+        }
+        fun makeQuickPill(label: String): TextView {
+            return TextView(activity).apply {
+                text = label
+                textSize = 11.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(black)
+                setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+                gravity = Gravity.CENTER
+                setPadding((10 * dp).toInt(), (5 * dp).toInt(), (10 * dp).toInt(), (5 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { marginEnd = (6 * dp).toInt() }
+            }
+        }
+        val btnAll = makeQuickPill("All (${pages.size})")
+        val btnCurrent = if (currentPageIndex in pages.indices) makeQuickPill("Current (p.${currentPageIndex + 1})") else null
+        val bookmarkedIndices = pages.indices.filter { pages[it].isBookmarked }
+        val btnBookmarked = if (bookmarkedIndices.isNotEmpty()) makeQuickPill("★ Starred (${bookmarkedIndices.size})") else null
+        val btnRange = makeQuickPill("Range...")
+        val btnClear = makeQuickPill("Clear")
+
+        quickBar.addView(btnAll)
+        btnCurrent?.let { quickBar.addView(it) }
+        btnBookmarked?.let { quickBar.addView(it) }
+        quickBar.addView(btnRange)
+        quickBar.addView(btnClear)
+        val quickScroll = android.widget.HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(quickBar)
+        }
+        root.addView(quickScroll)
+        root.addView(buildDivider(activity))
+
+        // Sticky Footer references
+        val footerCountTv = TextView(activity).apply {
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = (10 * dp).toInt()
+            }
+        }
+        val btnApply = TextView(activity).apply {
+            text = "Apply Selection"
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(white)
+            setBackgroundResource(R.drawable.bg_island_active)
+            gravity = Gravity.CENTER
+            setPadding((16 * dp).toInt(), (9 * dp).toInt(), (16 * dp).toInt(), (9 * dp).toInt())
+        }
+
+        fun updateFooterAndHeader() {
+            val activeStats = if (selected.isEmpty()) {
+                emptyList()
+            } else {
+                pageStats.filterIndexed { i, _ -> i in selected }
+            }
+            val estStr = if (selected.isEmpty()) "0 KB" else PdfExportQuality.formatFileSize(
+                PdfExportQuality.estimatePdfBytes(activeStats, quality),
+            )
+            footerCountTv.text = "${selected.size} of ${pages.size} selected  •  Est. ~$estStr"
+            btnApply.isEnabled = selected.isNotEmpty()
+            btnApply.alpha = if (selected.isNotEmpty()) 1.0f else 0.35f
+            invalidateSheetOnEink(root)
+        }
+
+        // 3-Column Live Thumbnail Grid
+        val recycler = RecyclerView(activity).apply {
+            layoutManager = GridLayoutManager(activity, 3)
+            overScrollMode = View.OVER_SCROLL_NEVER
+            clipToPadding = false
+            setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f,
+            )
+        }
+
+        class ThumbVH(
+            val card: LinearLayout,
+            val thumb: ImageView,
+            val checkBadge: TextView,
+            val starBadge: TextView,
+            val label: TextView,
+        ) : RecyclerView.ViewHolder(card)
+
+        val thumbAdapter = object : RecyclerView.Adapter<ThumbVH>() {
+            override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ThumbVH {
+                val card = LinearLayout(parent.context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding((6 * dp).toInt(), (6 * dp).toInt(), (6 * dp).toInt(), (6 * dp).toInt())
+                    layoutParams = RecyclerView.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply {
+                        val m = (5 * dp).toInt()
+                        setMargins(m, m, m, m)
+                    }
+                }
+                val thumbFrame = FrameLayout(parent.context).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        (182 * dp).toInt(),
+                    )
+                    setBackgroundResource(R.drawable.bg_editorial_thumb)
+                }
+                val img = ImageView(parent.context).apply {
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                }
+                val checkBadge = TextView(parent.context).apply {
+                    textSize = 11.5f
+                    setTypeface(null, Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                    val sz = (24 * dp).toInt()
+                    layoutParams = FrameLayout.LayoutParams(sz, sz, Gravity.TOP or Gravity.END).apply {
+                        val m = (5 * dp).toInt()
+                        setMargins(m, m, m, m)
+                    }
+                }
+                val starBadge = TextView(parent.context).apply {
+                    text = "★"
+                    textSize = 11f
+                    setTextColor(white)
+                    setBackgroundResource(R.drawable.bg_island_active)
+                    gravity = Gravity.CENTER
+                    val sz = (20 * dp).toInt()
+                    layoutParams = FrameLayout.LayoutParams(sz, sz, Gravity.TOP or Gravity.START).apply {
+                        val m = (5 * dp).toInt()
+                        setMargins(m, m, m, m)
+                    }
+                    visibility = View.GONE
+                }
+                thumbFrame.addView(img)
+                thumbFrame.addView(checkBadge)
+                thumbFrame.addView(starBadge)
+                val lbl = TextView(parent.context).apply {
+                    textSize = 11.5f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(black)
+                    gravity = Gravity.CENTER
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = (5 * dp).toInt() }
+                }
+                card.addView(thumbFrame)
+                card.addView(lbl)
+                return ThumbVH(card, img, checkBadge, starBadge, lbl)
+            }
+
+            override fun getItemCount(): Int = pages.size
+
+            override fun onBindViewHolder(holder: ThumbVH, position: Int) {
+                val page = pages[position]
+                val isChecked = position in selected
+                holder.card.setBackgroundResource(
+                    if (isChecked) R.drawable.bg_editorial_card_selected else R.drawable.bg_editorial_tile,
+                )
+                holder.checkBadge.text = if (isChecked) "✓" else ""
+                holder.checkBadge.setTextColor(if (isChecked) white else black)
+                holder.checkBadge.setBackgroundResource(
+                    if (isChecked) R.drawable.bg_island_active else R.drawable.bg_editorial_pill_btn,
+                )
+                holder.starBadge.visibility = if (page.isBookmarked) View.VISIBLE else View.GONE
+                val titleSuffix = if (page.hasTitle) " • ${page.title}" else ""
+                holder.label.text = "${position + 1}$titleSuffix"
+                holder.thumb.alpha = if (isChecked) 1.0f else 0.50f
+
+                val key = NotebookThumbnailCache.buildPageKey(page, editorWidthPx, editorHeightPx)
+                holder.thumb.tag = key
+                val cached = NotebookThumbnailCache.getCached(key)
+                if (cached != null) {
+                    holder.thumb.setImageBitmap(cached)
+                } else {
+                    holder.thumb.setImageDrawable(null)
+                    NotebookThumbnailCache.loadPageThumbnailAsync(
+                        context = activity,
+                        repository = repository,
+                        pdfPath = pdfPath,
+                        page = page,
+                        editorWidthPx = editorWidthPx,
+                        editorHeightPx = editorHeightPx,
+                        isStillNeeded = { holder.thumb.tag == key },
+                    ) { readyKey, bmp ->
+                        if (holder.thumb.tag == readyKey && bmp != null && !bmp.isRecycled) {
+                            holder.thumb.setImageBitmap(bmp)
+                            runCatching { EpdController.invalidate(holder.thumb, UpdateMode.DU) }
+                        }
+                    }
+                }
+
+                holder.card.setOnClickListener {
+                    if (position in selected) selected.remove(position) else selected.add(position)
+                    notifyItemChanged(position)
+                    updateFooterAndHeader()
+                }
+            }
+        }
+        recycler.adapter = thumbAdapter
+        root.addView(recycler)
+        root.addView(buildDivider(activity))
+
+        // Sticky Footer
+        val footer = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((16 * dp).toInt(), (10 * dp).toInt(), (16 * dp).toInt(), (12 * dp).toInt())
+        }
+        footer.addView(footerCountTv)
+        footer.addView(btnApply)
+        root.addView(footer)
+
+        btnAll.setOnClickListener {
+            selected.clear()
+            for (i in pages.indices) selected.add(i)
+            thumbAdapter.notifyDataSetChanged()
+            updateFooterAndHeader()
+        }
+        btnCurrent?.setOnClickListener {
+            selected.clear()
+            selected.add(currentPageIndex)
+            thumbAdapter.notifyDataSetChanged()
+            updateFooterAndHeader()
+        }
+        btnBookmarked?.setOnClickListener {
+            selected.clear()
+            selected.addAll(bookmarkedIndices)
+            thumbAdapter.notifyDataSetChanged()
+            updateFooterAndHeader()
+        }
+        btnClear.setOnClickListener {
+            selected.clear()
+            thumbAdapter.notifyDataSetChanged()
+            updateFooterAndHeader()
+        }
+        btnRange.setOnClickListener {
+            val rangeDialog = buildInputSheetDialog(
+                activity = activity,
+                title = "Select Page Range",
+                subtitle = "Enter 1-based page numbers or ranges (1..${pages.size})",
+                initialText = "",
+                hint = "e.g., 1-5, 8, 10-12",
+                confirmText = "Select",
+            ) { raw ->
+                val parsed = PdfExportPageSelection.parsePageRangeInput(raw, pages.size)
+                if (parsed.isNotEmpty()) {
+                    selected.clear()
+                    selected.addAll(parsed)
+                    thumbAdapter.notifyDataSetChanged()
+                    updateFooterAndHeader()
+                }
+            }
+            FullscreenHelper.showDialogImmersive(rangeDialog)
+        }
+        btnApply.setOnClickListener {
+            if (selected.isNotEmpty()) {
+                val sorted = selected.sorted().toCollection(LinkedHashSet())
+                dialogHolder[0]?.dismiss()
+                onApplySelection(sorted)
+            }
+        }
+
+        updateFooterAndHeader()
+        val dialog = createSheetDialog(activity, root, maxWidthDp = 640, widthFraction = 0.92f)
         dialogHolder[0] = dialog
         return dialog
     }
@@ -2802,6 +3236,7 @@ object EditorialSheetHelper {
         private val statusLabel: TextView,
         private val cancelBtn: TextView,
         private val cancelledFlag: java.util.concurrent.atomic.AtomicBoolean,
+        private val itemUnit: String = "Page",
     ) {
         private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
         @Volatile
@@ -2832,7 +3267,7 @@ object EditorialSheetHelper {
                     lp.weight = emptyWeight
                     emptyView.layoutParams = lp
                 }
-                pageLabel.text = "Page $clampedDone / $safeTotal"
+                pageLabel.text = "$itemUnit $clampedDone / $safeTotal"
                 percentLabel.text = "$pct%"
                 if (!statusText.isNullOrBlank()) {
                     statusLabel.text = statusText
@@ -2864,6 +3299,8 @@ object EditorialSheetHelper {
         subtitle: String,
         totalPages: Int,
         initialStatus: String = "Rendering & streaming compressed PDF...",
+        itemUnit: String = "Page",
+        cancelLabel: String = "Cancel Export",
     ): ProgressSheetController {
         val dp = activity.resources.displayMetrics.density
         val black = ContextCompat.getColor(activity, R.color.black)
@@ -2930,7 +3367,7 @@ object EditorialSheetHelper {
         }
         val safeTotal = totalPages.coerceAtLeast(1)
         val pageLabel = TextView(activity).apply {
-            text = "Page 0 / $safeTotal"
+            text = "$itemUnit 0 / $safeTotal"
             textSize = 15.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(black)
@@ -2960,7 +3397,7 @@ object EditorialSheetHelper {
         root.addView(statusLabel)
 
         val btnCancel = TextView(activity).apply {
-            text = "Cancel Export"
+            text = cancelLabel
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
             setTextColor(black)
@@ -2997,6 +3434,7 @@ object EditorialSheetHelper {
             statusLabel = statusLabel,
             cancelBtn = btnCancel,
             cancelledFlag = cancelledFlag,
+            itemUnit = itemUnit,
         )
     }
 

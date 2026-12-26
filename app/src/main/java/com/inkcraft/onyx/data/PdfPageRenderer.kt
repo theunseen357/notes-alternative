@@ -415,8 +415,10 @@ object PdfPageRenderer {
     }
 
     /**
-     * Concatenates pages from two or more distinct PDF files into a single clean PDF [destFile]
-     * using [StreamingPdfWriter], keeping constant ~15 MB RAM even for huge multi-PDF merges.
+     * Concatenates pages from two or more distinct PDF files into a single clean PDF [destFile].
+     * Uses [PdfBoxVectorExporter.mergePdfPagesVector] first to preserve 100% vector text, fonts,
+     * and diagrams without JPEG rasterization, falling back safely to [StreamingPdfWriter] only
+     * if a source PDF cannot be parsed.
      */
     fun mergePdfPagesToFile(
         sourcePages: List<Pair<String, Int>>,
@@ -424,6 +426,14 @@ object PdfPageRenderer {
         onPageDone: ((Int, Int) -> Unit)? = null,
     ): Boolean {
         if (sourcePages.isEmpty()) return false
+        try {
+            if (PdfBoxVectorExporter.mergePdfPagesVector(sourcePages, destFile, onPageDone)) {
+                return true
+            }
+        } catch (t: Throwable) {
+            t.printStackTrace()
+            runCatching { destFile.delete() }
+        }
         val total = sourcePages.size
         destFile.parentFile?.mkdirs()
         val jpegBuf = ByteArrayOutputStream(128 * 1024)

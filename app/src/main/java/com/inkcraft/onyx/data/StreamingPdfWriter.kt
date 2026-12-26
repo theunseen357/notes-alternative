@@ -29,6 +29,11 @@ class StreamingPdfWriter(outputStream: OutputStream) : Closeable {
         val jpegBytes: ByteArray,
     )
 
+    data class BookmarkItem(
+        val title: String,
+        val targetPageIndex: Int,
+    )
+
     private class CountingOutputStream(private val delegate: OutputStream) : OutputStream() {
         var bytesWritten: Long = 0L
             private set
@@ -218,15 +223,47 @@ class StreamingPdfWriter(outputStream: OutputStream) : Closeable {
     }
 
     /**
-     * Finalizes the PDF by writing `/Pages`, `/Catalog`, the exact byte-offset `xref` table,
+     * Finalizes the PDF by writing optional `/Outlines` (clickable PDF bookmarks with UTF-16BE
+     * Hebrew/Unicode support), `/Pages`, `/Catalog`, the exact byte-offset `xref` table,
      * `trailer`, `startxref`, and `%%EOF`, then flushes the underlying stream.
      */
-    fun finish() {
+    fun finish(bookmarks: List<BookmarkItem> = emptyList()) {
         if (finished) return
         if (pageObjectIds.isEmpty()) {
             addBlankPage()
         }
         finished = true
+
+        // Optional ISO 32000-1 /Outlines (PDF Bookmarks) with UTF-16BE Unicode/Hebrew titles
+        val validBookmarks = bookmarks.filter {
+            it.title.isNotBlank() && it.targetPageIndex in pageObjectIds.indices
+        }
+        var outlinesRootObjId: Int? = null
+        if (validBookmarks.isNotEmpty()) {
+            val rootId = nextObjectId++
+            outlinesRootObjId = rootId
+            val itemIds = IntArray(validBookmarks.size) { nextObjectId++ }
+            xrefOffsets[rootId] = out.bytesWritten
+            writeAscii(
+                "$rootId 0 obj\n" +
+                    "<< /Type /Outlines /First ${itemIds.first()} 0 R /Last ${itemIds.last()} 0 R /Count ${validBookmarks.size} >>\n" +
+                    "endobj\n",
+            )
+            for (i in validBookmarks.indices) {
+                val bm = validBookmarks[i]
+                val objId = itemIds[i]
+                val pageObjId = pageObjectIds[bm.targetPageIndex]
+                val hexTitle = encodePdfUtf16BeHex(bm.title.trim().take(160))
+                val prevPart = if (i > 0) " /Prev ${itemIds[i - 1]} 0 R" else ""
+                val nextPart = if (i < validBookmarks.lastIndex) " /Next ${itemIds[i + 1]} 0 R" else ""
+                xrefOffsets[objId] = out.bytesWritten
+                writeAscii(
+                    "$objId 0 obj\n" +
+                        "<< /Title <$hexTitle> /Parent $rootId 0 R$prevPart$nextPart /Dest [$pageObjId 0 R /Fit] >>\n" +
+                        "endobj\n",
+                )
+            }
+        }
 
         // Object 2: /Pages tree
         xrefOffsets[2] = out.bytesWritten
@@ -239,9 +276,14 @@ class StreamingPdfWriter(outputStream: OutputStream) : Closeable {
 
         // Object 1: /Catalog root
         xrefOffsets[1] = out.bytesWritten
+        val outlinesRef = if (outlinesRootObjId != null) {
+            " /Outlines $outlinesRootObjId 0 R /PageMode /UseOutlines"
+        } else {
+            ""
+        }
         writeAscii(
             "1 0 obj\n" +
-                "<< /Type /Catalog /Pages 2 0 R >>\n" +
+                "<< /Type /Catalog /Pages 2 0 R$outlinesRef >>\n" +
                 "endobj\n",
         )
 
@@ -263,6 +305,19 @@ class StreamingPdfWriter(outputStream: OutputStream) : Closeable {
                 "%%EOF\n",
         )
         out.flush()
+    }
+
+    private fun encodePdfUtf16BeHex(text: String): String {
+        val bytes = text.toByteArray(StandardCharsets.UTF_16BE)
+        val sb = StringBuilder(4 + bytes.size * 2)
+        sb.append("FEFF")
+        val hex = "0123456789ABCDEF"
+        for (b in bytes) {
+            val v = b.toInt() and 0xFF
+            sb.append(hex[v ushr 4])
+            sb.append(hex[v and 0x0F])
+        }
+        return sb.toString()
     }
 
     override fun close() {

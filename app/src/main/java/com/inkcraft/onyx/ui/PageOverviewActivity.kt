@@ -33,6 +33,7 @@ import com.inkcraft.onyx.R
 import com.inkcraft.onyx.data.AppUiPrefs
 import com.inkcraft.onyx.data.NoteRepository
 import com.inkcraft.onyx.data.NotebookThumbnailCache
+import com.inkcraft.onyx.data.PdfTextSearchEngine
 import com.inkcraft.onyx.databinding.ActivityPageOverviewBinding
 import com.inkcraft.onyx.databinding.ItemPageOverviewCardBinding
 import com.inkcraft.onyx.model.NotebookRecord
@@ -42,9 +43,13 @@ import com.inkcraft.onyx.model.PageRecord
 import com.inkcraft.onyx.model.PageTemplate
 import com.onyx.android.sdk.api.device.epd.EpdController
 import com.onyx.android.sdk.api.device.epd.UpdateMode
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import java.io.File
 import java.util.Collections
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Full-screen Boox-style Page Thumbnails Overview with:
@@ -78,17 +83,23 @@ class PageOverviewActivity : AppCompatActivity() {
         THUMBNAILS,
         OUTLINE,
         BOOKMARKS,
+        SEARCH,
     }
 
     private sealed class OutlineRow {
         data class Heading(val entry: PageOutlineHelper.OutlineEntry) : OutlineRow()
         data class Bookmark(val page: PageRecord) : OutlineRow()
+        data class SearchResult(val hit: PdfTextSearchEngine.SearchHit) : OutlineRow()
     }
 
     private var activeTab: OverviewTab = OverviewTab.THUMBNAILS
     private var pdfOutlineRaw: List<PageOutlineHelper.PdfOutlineRawItem> = emptyList()
     private var headings: MutableList<PageHeadingRecord> = mutableListOf()
     private var outlineRows: List<OutlineRow> = emptyList()
+    private var lastSearchQuery: String = ""
+    private var searchResults: List<PdfTextSearchEngine.SearchHit> = emptyList()
+    private var searchInFlight: Boolean = false
+    private val searchGeneration = AtomicInteger(0)
 
     private val adapter = PageOverviewAdapter()
     private val outlineListAdapter = OutlineListAdapter()
@@ -142,6 +153,25 @@ class PageOverviewActivity : AppCompatActivity() {
         binding.tabOverviewThumbnails.setOnClickListener { switchTab(OverviewTab.THUMBNAILS) }
         binding.tabOverviewOutline.setOnClickListener { switchTab(OverviewTab.OUTLINE) }
         binding.tabOverviewBookmarks.setOnClickListener { switchTab(OverviewTab.BOOKMARKS) }
+        binding.tabOverviewSearch.setOnClickListener { switchTab(OverviewTab.SEARCH) }
+        binding.btnOverviewRunSearch.setOnClickListener { triggerNotebookSearch() }
+        binding.btnOverviewClearSearch.setOnClickListener {
+            binding.inputOverviewSearch.setText("")
+            lastSearchQuery = ""
+            searchResults = emptyList()
+            searchInFlight = false
+            searchGeneration.incrementAndGet()
+            binding.btnOverviewClearSearch.visibility = View.GONE
+            syncTabsAndContent(invalidateEink = true)
+        }
+        binding.inputOverviewSearch.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
+                triggerNotebookSearch()
+                true
+            } else {
+                false
+            }
+        }
         binding.btnNameCurrentPage.setOnClickListener {
             showEditPageTitleDialog(currentPageIndex())
         }
@@ -178,6 +208,7 @@ class PageOverviewActivity : AppCompatActivity() {
         activeTab = when (intent.getStringExtra(EXTRA_INITIAL_TAB)) {
             TAB_OUTLINE -> OverviewTab.OUTLINE
             TAB_BOOKMARKS -> OverviewTab.BOOKMARKS
+            TAB_SEARCH -> OverviewTab.SEARCH
             else -> OverviewTab.THUMBNAILS
         }
 
@@ -319,10 +350,12 @@ class PageOverviewActivity : AppCompatActivity() {
         EditorialSheetHelper.styleSegment(binding.tabOverviewThumbnails, activeTab == OverviewTab.THUMBNAILS)
         EditorialSheetHelper.styleSegment(binding.tabOverviewOutline, activeTab == OverviewTab.OUTLINE)
         EditorialSheetHelper.styleSegment(binding.tabOverviewBookmarks, activeTab == OverviewTab.BOOKMARKS)
+        EditorialSheetHelper.styleSegment(binding.tabOverviewSearch, activeTab == OverviewTab.SEARCH)
 
         when (activeTab) {
             OverviewTab.THUMBNAILS -> {
                 binding.outlineSubBar.visibility = View.GONE
+                binding.searchSubBar.visibility = View.GONE
                 binding.normalSubBar.visibility = if (multiSelectMode) View.GONE else View.VISIBLE
                 binding.multiselectSubBar.visibility = if (multiSelectMode) View.VISIBLE else View.GONE
                 binding.overviewGrid.visibility = View.VISIBLE
@@ -332,6 +365,7 @@ class PageOverviewActivity : AppCompatActivity() {
             OverviewTab.OUTLINE -> {
                 binding.normalSubBar.visibility = View.GONE
                 binding.multiselectSubBar.visibility = View.GONE
+                binding.searchSubBar.visibility = View.GONE
                 binding.outlineSubBar.visibility = View.VISIBLE
                 binding.btnNameCurrentPage.visibility = View.VISIBLE
                 binding.overviewGrid.visibility = View.GONE
@@ -360,6 +394,7 @@ class PageOverviewActivity : AppCompatActivity() {
             OverviewTab.BOOKMARKS -> {
                 binding.normalSubBar.visibility = View.GONE
                 binding.multiselectSubBar.visibility = View.GONE
+                binding.searchSubBar.visibility = View.GONE
                 binding.outlineSubBar.visibility = View.VISIBLE
                 binding.btnNameCurrentPage.visibility = View.GONE
                 binding.overviewGrid.visibility = View.GONE
@@ -379,9 +414,100 @@ class PageOverviewActivity : AppCompatActivity() {
                     binding.overviewEmptyState.visibility = View.GONE
                 }
             }
+            OverviewTab.SEARCH -> {
+                binding.normalSubBar.visibility = View.GONE
+                binding.multiselectSubBar.visibility = View.GONE
+                binding.outlineSubBar.visibility = View.GONE
+                binding.searchSubBar.visibility = View.VISIBLE
+                binding.overviewGrid.visibility = View.GONE
+                binding.btnOverviewClearSearch.visibility =
+                    if (lastSearchQuery.isNotBlank() || !binding.inputOverviewSearch.text.isNullOrBlank()) View.VISIBLE else View.GONE
+                outlineRows = searchResults.map { OutlineRow.SearchResult(it) }
+                outlineListAdapter.notifyDataSetChanged()
+                when {
+                    searchInFlight -> {
+                        binding.txtOverviewSearchStatus.text = "Searching \"$lastSearchQuery\" across ${pages.size} page(s)..."
+                        binding.overviewOutlineList.visibility = View.GONE
+                        binding.overviewEmptyState.visibility = View.VISIBLE
+                        binding.txtOverviewEmptyTitle.text = "Searching..."
+                        binding.txtOverviewEmptySub.text = "Scanning PDF text, page titles, and headings."
+                    }
+                    lastSearchQuery.isBlank() -> {
+                        val hasPdf = notebook?.isPdfNotebook == true
+                        binding.txtOverviewSearchStatus.text = if (hasPdf) {
+                            "Supports English & Hebrew full-text PDF search, titles & headings"
+                        } else {
+                            "Searches page titles and Lasso outline headings"
+                        }
+                        binding.overviewOutlineList.visibility = View.GONE
+                        binding.overviewEmptyState.visibility = View.VISIBLE
+                        binding.txtOverviewEmptyTitle.text = if (hasPdf) "Search Inside PDF" else "Search Notebook"
+                        binding.txtOverviewEmptySub.text = if (hasPdf) {
+                            "Type any word or formula keyword above (English or Hebrew) and tap Find to jump straight to matching pages."
+                        } else {
+                            "Type a page title or outline heading keyword above and tap Find."
+                        }
+                    }
+                    outlineRows.isEmpty() -> {
+                        binding.txtOverviewSearchStatus.text = "No matches for \"$lastSearchQuery\""
+                        binding.overviewOutlineList.visibility = View.GONE
+                        binding.overviewEmptyState.visibility = View.VISIBLE
+                        binding.txtOverviewEmptyTitle.text = "No Matches Found"
+                        binding.txtOverviewEmptySub.text = "Try a shorter keyword or check spelling."
+                    }
+                    else -> {
+                        val totalHits = searchResults.sumOf { it.matchCount }
+                        val distinctPages = searchResults.map { it.pageIndex }.toSet().size
+                        binding.txtOverviewSearchStatus.text =
+                            "$totalHits ${if (totalHits == 1) "match" else "matches"} across $distinctPages ${if (distinctPages == 1) "page" else "pages"}  •  Tap to jump"
+                        binding.overviewOutlineList.visibility = View.VISIBLE
+                        binding.overviewEmptyState.visibility = View.GONE
+                    }
+                }
+            }
         }
         if (invalidateEink) {
             refreshScreenOnEink()
+        }
+    }
+
+    private fun triggerNotebookSearch() {
+        val raw = binding.inputOverviewSearch.text?.toString()?.trim().orEmpty()
+        if (raw.isEmpty()) {
+            lastSearchQuery = ""
+            searchResults = emptyList()
+            searchInFlight = false
+            syncTabsAndContent(invalidateEink = true)
+            return
+        }
+        runCatching {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(binding.inputOverviewSearch.windowToken, 0)
+        }
+        lastSearchQuery = raw
+        searchInFlight = true
+        searchResults = emptyList()
+        val gen = searchGeneration.incrementAndGet()
+        syncTabsAndContent(invalidateEink = true)
+
+        val pagesSnap = pages.toList()
+        val headingsSnap = headings.toList()
+        val pdfFile = notebook?.pdfPath?.takeIf { it.isNotBlank() }?.let { File(it) }
+        ioExecutor.execute {
+            runCatching { PDFBoxResourceLoader.init(applicationContext) }
+            val hits = PdfTextSearchEngine.searchNotebook(
+                pages = pagesSnap,
+                headings = headingsSnap,
+                pdfFile = pdfFile,
+                query = raw,
+                isCancelled = { searchGeneration.get() != gen },
+            )
+            mainHandler.post {
+                if (isFinishing || isDestroyed || searchGeneration.get() != gen) return@post
+                searchInFlight = false
+                searchResults = hits
+                syncTabsAndContent(invalidateEink = true)
+            }
         }
     }
 
@@ -1141,6 +1267,43 @@ class PageOverviewActivity : AppCompatActivity() {
                         }
                     }
                 }
+                is OutlineRow.SearchResult -> {
+                    val hit = item.hit
+                    rowLp.marginStart = 0
+                    holder.root.layoutParams = rowLp
+
+                    holder.previewImg.setImageDrawable(null)
+                    holder.previewImg.visibility = View.GONE
+                    holder.title.visibility = View.VISIBLE
+
+                    val isPdfHit = hit.source == PdfTextSearchEngine.MatchSource.PDF_TEXT
+                    holder.badge.text = when (hit.source) {
+                        PdfTextSearchEngine.MatchSource.PDF_TEXT -> "PDF"
+                        PdfTextSearchEngine.MatchSource.PAGE_TITLE -> "Title"
+                        PdfTextSearchEngine.MatchSource.HEADING -> "Ink"
+                    }
+                    holder.badge.setBackgroundResource(
+                        if (isPdfHit) R.drawable.bg_island_active else R.drawable.bg_editorial_pill_btn,
+                    )
+                    holder.badge.setTextColor(if (isPdfHit) white else black)
+                    holder.badge.setOnClickListener(null)
+                    holder.badge.isClickable = false
+
+                    holder.title.text = hit.snippet
+                    val countLabel = if (hit.matchCount == 1) "1 match" else "${hit.matchCount} matches"
+                    val isCur = hit.pageIndex == currentPageIndex()
+                    holder.subtitle.text = if (isCur) {
+                        "Current page  •  Page ${hit.pageIndex + 1}  •  $countLabel"
+                    } else {
+                        "Page ${hit.pageIndex + 1}  •  $countLabel"
+                    }
+                    holder.pagePill.text = "p. ${hit.pageIndex + 1}"
+
+                    holder.root.setOnClickListener {
+                        finishWithSelectedPage(hit.pageIndex, hit.anchorY)
+                    }
+                    holder.root.setOnLongClickListener(null)
+                }
             }
         }
 
@@ -1163,6 +1326,7 @@ class PageOverviewActivity : AppCompatActivity() {
         const val TAB_THUMBNAILS = "thumbnails"
         const val TAB_OUTLINE = "outline"
         const val TAB_BOOKMARKS = "bookmarks"
+        const val TAB_SEARCH = "search"
         const val RESULT_SELECTED_PAGE_INDEX = "result_selected_page_index"
         const val RESULT_PAGES_MODIFIED = "result_pages_modified"
         const val RESULT_TARGET_ANCHOR_Y = "result_target_anchor_y"

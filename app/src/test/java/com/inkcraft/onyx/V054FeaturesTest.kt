@@ -1,0 +1,487 @@
+package com.inkcraft.onyx
+
+import com.inkcraft.onyx.data.NotebookArchiveCodec
+import com.inkcraft.onyx.data.PdfBoxVectorExporter
+import com.inkcraft.onyx.data.PdfTextSearchEngine
+import com.inkcraft.onyx.data.StreamingPdfWriter
+import com.inkcraft.onyx.model.PageHeadingRecord
+import com.inkcraft.onyx.model.PageOutlineHelper
+import com.inkcraft.onyx.model.PageRecord
+import com.inkcraft.onyx.model.PageTemplate
+import com.inkcraft.onyx.model.PdfExportPageSelection
+import com.inkcraft.onyx.net.GoogleDriveApiClient
+import com.inkcraft.onyx.net.GoogleDriveAuthManager
+import com.tom_roush.pdfbox.cos.COSArray
+import com.tom_roush.pdfbox.cos.COSDictionary
+import com.tom_roush.pdfbox.cos.COSInteger
+import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class V054FeaturesTest {
+
+    // ---- #28: Vector PDF Merge ----
+
+    @Test
+    fun mergePdfPagesVector_preservesVectorTextAndRotationWithoutRasterizing() {
+        val tempDir = Files.createTempDirectory("v054_vec_merge").toFile()
+        try {
+            val srcA = File(tempDir, "lecture_a.pdf")
+            val srcB = File(tempDir, "lecture_b.pdf")
+            val dest = File(tempDir, "merged.pdf")
+
+            createTextPdf(srcA, listOf("Alpha OpAmp Lab Page 1", "Alpha Bode Plot Page 2"), rotateSecond90 = true)
+            createTextPdf(srcB, listOf("Beta Signals Fourier Page 1"), rotateSecond90 = false)
+
+            val ok = PdfBoxVectorExporter.mergePdfPagesVector(
+                sourcePages = listOf(
+                    srcA.absolutePath to 0,
+                    srcB.absolutePath to 0,
+                    srcA.absolutePath to 1,
+                ),
+                destFile = dest,
+            )
+            assertTrue("Vector merge should succeed", ok)
+            assertTrue("Merged PDF should exist and be non-empty", dest.exists() && dest.length() > 500)
+
+            // Raw PDF bytes must NOT contain /DCTDecode (no JPEG rasterization!)
+            val rawAscii = String(dest.readBytes(), StandardCharsets.ISO_8859_1)
+            assertFalse("Vector merge must not rasterize pages to JPEG", rawAscii.contains("/DCTDecode"))
+            assertTrue("Vector merge should embed pages as /Form XObjects", rawAscii.contains("/Subtype /Form"))
+
+            PDDocument.load(dest).use { mergedDoc ->
+                assertEquals(3, mergedDoc.numberOfPages)
+
+                // Page 3 came from srcA page 2 which had 90-degree rotation -> landscape mediaBox
+                val p3Box = mergedDoc.getPage(2).mediaBox
+                assertTrue("Rotated page should swap width > height", p3Box.width > p3Box.height)
+
+                // Verify each merged page preserves the original vector text content stream & font inside /BgPdf Form XObject
+                val expectedSnippets = listOf(
+                    "Alpha OpAmp Lab Page 1",
+                    "Beta Signals Fourier Page 1",
+                    "Alpha Bode Plot Page 2",
+                )
+                expectedSnippets.forEachIndexed { idx, expected ->
+                    val form = mergedDoc.getPage(idx).resources.getXObject(COSName.getPDFName("BgPdf")) as? PDFormXObject
+                    assertNotNull("Merged page $idx must contain /BgPdf vector Form XObject", form)
+                    val streamText = form!!.contents.use { String(it.readBytes(), StandardCharsets.ISO_8859_1) }
+                    assertTrue(
+                        "Merged page $idx vector stream should preserve '$expected'",
+                        streamText.contains(expected),
+                    )
+                    val fontsDict = form.resources?.cosObject?.getCOSDictionary(COSName.FONT)
+                    assertNotNull(
+                        "Merged page $idx Form resources must preserve cloned /F1 font dictionary",
+                        fontsDict?.getDictionaryObject(COSName.getPDFName("F1")),
+                    )
+                }
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    // ---- #21: Real PDF Text Search (English + Hebrew Logical & Visual-Reversed) ----
+
+    @Test
+    fun pdfTextSearch_matchesEnglishAndHebrewLogicalVisualAndNiqqud() {
+        // English case-insensitive + multi-hit
+        val enHit = PdfTextSearchEngine.matchText(
+            rawText = "Inverting Amplifier gain equals -Rf/Rin. Another amplifier stage follows.",
+            rawQuery = "AMPLIFIER",
+        )
+        assertNotNull(enHit)
+        assertEquals(2, enHit!!.count)
+        assertTrue(enHit.snippet.contains("amplifier"))
+
+        // Hebrew logical order: "magber sharet" (\u05DE\u05D2\u05D1\u05E8 \u05E9\u05E8\u05EA)
+        val hebrewLogicalQuery = "\u05DE\u05D2\u05D1\u05E8 \u05E9\u05E8\u05EA"
+        val logicalText = "Lab 1: \u200F\u05DE\u05B7\u05D2\u05B0\u05D1\u05B5\u05E8 \u05E9\u05B8\u05E8\u05B5\u05EA with feedback"
+        val logicalHit = PdfTextSearchEngine.matchText(logicalText, hebrewLogicalQuery)
+        assertNotNull("Should match Hebrew with niqqud & RLM stripped", logicalHit)
+        assertEquals(1, logicalHit!!.count)
+
+        // Hebrew visual-reversed PDF extraction order: reversed string
+        val visualReversedText = "101 ${hebrewLogicalQuery.reversed()} 202"
+        val visualHit = PdfTextSearchEngine.matchText(visualReversedText, hebrewLogicalQuery)
+        assertNotNull("Should match visual-reversed Hebrew from Moodle/LaTeX PDFs", visualHit)
+        assertEquals(1, visualHit!!.count)
+        assertTrue(
+            "Snippet for visual-reversed hit should be restored to readable logical order",
+            visualHit.snippet.contains(hebrewLogicalQuery),
+        )
+    }
+
+    @Test
+    fun pdfTextSearch_unifiesPdfBodyTitlesAndLassoHeadings() {
+        val pages = listOf(
+            PageRecord(
+                id = "p1",
+                notebookId = "nb1",
+                pageIndex = 0,
+                template = PageTemplate.BLANK,
+                widthPx = 1754,
+                heightPx = 2480,
+                updatedAt = 100L,
+                pdfPageIndex = 0,
+                title = "Theorem Summary",
+            ),
+            PageRecord(
+                id = "p2",
+                notebookId = "nb1",
+                pageIndex = 1,
+                template = PageTemplate.BLANK,
+                widthPx = 1754,
+                heightPx = 2480,
+                updatedAt = 100L,
+                pdfPageIndex = 1,
+                title = "",
+            ),
+        )
+        val headings = listOf(
+            PageHeadingRecord(
+                id = "h1",
+                notebookId = "nb1",
+                pageId = "p2",
+                title = "Theorem Proof Step",
+                anchorY = 420f,
+                previewPath = null,
+                createdAt = 100L,
+            ),
+        )
+        val extractedPdfTexts = listOf(
+            "Kirchhoff Current Law",
+            "Thevenin Equivalent Theorem",
+        )
+
+        val hits = PdfTextSearchEngine.searchNotebookPages(pages, headings, extractedPdfTexts, "theorem")
+        assertEquals(3, hits.size)
+        assertEquals(PdfTextSearchEngine.MatchSource.PAGE_TITLE, hits[0].source)
+        assertEquals(0, hits[0].pageIndex)
+        assertEquals(PdfTextSearchEngine.MatchSource.HEADING, hits[1].source)
+        assertEquals(1, hits[1].pageIndex)
+        assertEquals(420f, hits[1].anchorY, 0.01f)
+        assertEquals(PdfTextSearchEngine.MatchSource.PDF_TEXT, hits[2].source)
+        assertEquals(1, hits[2].pageIndex)
+    }
+
+    // ---- #22: Page Selection Picker Logic & Embedded PDF Bookmarks (/Outlines) ----
+
+    @Test
+    fun pageSelection_parsesRangesFormatsSummaryAndRemapsBookmarks() {
+        assertEquals(setOf(0, 2, 3, 4, 7), PdfExportPageSelection.parsePageRangeInput("1, 3-5, 8", 10))
+        assertEquals(setOf(3, 4, 5), PdfExportPageSelection.parsePageRangeInput("6-4", 10))
+        assertEquals(setOf(0, 9), PdfExportPageSelection.parsePageRangeInput("1, 10, 99", 10))
+        assertTrue(PdfExportPageSelection.parsePageRangeInput("   ", 10).isEmpty())
+
+        assertEquals("All 12 pages", PdfExportPageSelection.formatSelectionSummary(null, 12))
+        assertEquals(
+            "4 of 12 pages (p. 2, 4\u20136)",
+            PdfExportPageSelection.formatSelectionSummary(setOf(1, 3, 4, 5), 12),
+        )
+
+        val allPages = listOf(
+            PageRecord("p0", "nb", 0, PageTemplate.GRID, 1754, 2480, 10L, -1, title = "Intro"),
+            PageRecord("p1", "nb", 1, PageTemplate.GRID, 1754, 2480, 10L, -1, title = "Chapter 1"),
+            PageRecord("p2", "nb", 2, PageTemplate.GRID, 1754, 2480, 10L, -1, isBookmarked = true),
+            PageRecord("p3", "nb", 3, PageTemplate.GRID, 1754, 2480, 10L, -1, title = "Appendix"),
+        )
+        val subset = PdfExportPageSelection.filterSelectedPages(allPages, setOf(1, 2))
+        assertEquals(listOf("p1", "p2"), subset.map { it.id })
+
+        val headings = listOf(
+            PageHeadingRecord("h1", "nb", "p1", "Key Formula", 300f, null, 10L),
+            PageHeadingRecord("h2", "nb", "p3", "Excluded Heading", 300f, null, 10L),
+        )
+        val bookmarks = PdfExportPageSelection.buildExportBookmarks(subset, emptyList(), headings)
+        assertTrue("Should contain Chapter 1 mapped to exported page 0", bookmarks.any { it.title == "Chapter 1" && it.targetPageIndex == 0 })
+        assertTrue("Should contain Key Formula mapped to exported page 0", bookmarks.any { it.title == "Key Formula" && it.targetPageIndex == 0 })
+        assertTrue("Should include starred page p2 mapped to exported page 1", bookmarks.any { it.targetPageIndex == 1 && it.title.contains("3") })
+        assertFalse("Should exclude headings from unselected pages", bookmarks.any { it.title == "Excluded Heading" })
+    }
+
+    @Test
+    fun streamingPdfWriter_embedsValidUnicodeAndHebrewOutlines() {
+        val hebrewTitle = "\u05E4\u05E8\u05E7 1 - \u05DE\u05D1\u05D5\u05D0"
+        val baos = ByteArrayOutputStream()
+        val writer = StreamingPdfWriter(baos)
+        writer.addBlankPage(595, 842)
+        writer.addBlankPage(595, 842)
+        writer.finish(
+            bookmarks = listOf(
+                StreamingPdfWriter.BookmarkItem(title = "Cover Page", targetPageIndex = 0),
+                StreamingPdfWriter.BookmarkItem(title = hebrewTitle, targetPageIndex = 1),
+            ),
+        )
+        val bytes = baos.toByteArray()
+        PDDocument.load(ByteArrayInputStream(bytes)).use { doc ->
+            assertEquals(2, doc.numberOfPages)
+            val outline = doc.documentCatalog.documentOutline
+            assertNotNull("PDF must contain /Outlines catalog entry", outline)
+            val first = outline!!.firstChild
+            assertNotNull(first)
+            assertEquals("Cover Page", first!!.title)
+            val second = first.nextSibling
+            assertNotNull(second)
+            assertEquals(hebrewTitle, second!!.title)
+        }
+    }
+
+    @Test
+    fun pdfBoxVectorExporter_embedsHierarchicalOutlines() {
+        val tempDir = Files.createTempDirectory("v054_vec_outline").toFile()
+        try {
+            val src = File(tempDir, "src.pdf")
+            createTextPdf(src, listOf("Page One", "Page Two"), rotateSecond90 = false)
+            val baos = ByteArrayOutputStream()
+            PdfBoxVectorExporter.exportPdfBackedNotebook(
+                sourcePdfFile = src,
+                totalPages = 2,
+                outputStream = baos,
+                bookmarks = listOf(
+                    PdfBoxVectorExporter.PdfBookmarkItem("Unit 1", targetPageIndex = 0, level = 0),
+                    PdfBoxVectorExporter.PdfBookmarkItem("Section 1.1", targetPageIndex = 1, level = 1),
+                ),
+            ) { idx ->
+                PdfBoxVectorExporter.PageExportSpec(
+                    pageWidthPx = 1754,
+                    pageHeightPx = 2480,
+                    pageWidthPt = 595.28f,
+                    pageHeightPt = 841.89f,
+                    template = null,
+                    pdfPageIndex = idx,
+                    strokes = emptyList(),
+                    images = emptyList(),
+                    tapes = emptyList(),
+                )
+            }
+            PDDocument.load(ByteArrayInputStream(baos.toByteArray())).use { doc ->
+                assertEquals(2, doc.numberOfPages)
+                val outline = doc.documentCatalog.documentOutline
+                assertNotNull(outline)
+                val unit = outline!!.firstChild
+                assertNotNull(unit)
+                assertEquals("Unit 1", unit!!.title)
+                val child = unit.firstChild
+                assertNotNull("Level-1 bookmark should nest under level-0 parent", child)
+                assertEquals("Section 1.1", child!!.title)
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    // ---- #23: Lock Image Archive Round-Trip & Legacy Compatibility ----
+
+    @Test
+    fun notebookArchiveCodec_roundTripsLockedImagesAndLegacyArchives() {
+        val sampleImg = byteArrayOf(1, 2, 3, 4, 5, 6)
+        val bundle = NotebookArchiveCodec.NotebookBundle(
+            id = "nb-lock-test",
+            title = "Circuit Diagrams",
+            folderName = "EE/Labs",
+            defaultTemplate = PageTemplate.GRID,
+            createdAt = 1000L,
+            updatedAt = 2000L,
+            pages = listOf(
+                NotebookArchiveCodec.PageBundle(
+                    id = "pg-1",
+                    pageIndex = 0,
+                    template = PageTemplate.GRID,
+                    pdfPageIndex = -1,
+                    widthPx = 1754,
+                    heightPx = 2480,
+                    updatedAt = 2000L,
+                    shapesBlob = ByteArray(0),
+                ),
+            ),
+            images = listOf(
+                NotebookArchiveCodec.ImageBundle("img-locked", "pg-1", "img1.png", 10f, 20f, 300f, 200f, 0, sampleImg, locked = true),
+                NotebookArchiveCodec.ImageBundle("img-free", "pg-1", "img2.png", 40f, 50f, 150f, 100f, 1, sampleImg, locked = false),
+            ),
+            pdfBytes = null,
+        )
+
+        val baos = ByteArrayOutputStream()
+        NotebookArchiveCodec.writeArchive(bundle, baos)
+        val restored = NotebookArchiveCodec.readArchive(ByteArrayInputStream(baos.toByteArray()))
+        assertNotNull(restored)
+        assertEquals(2, restored!!.images.size)
+        val byId = restored.images.associateBy { it.id }
+        assertTrue("Locked image flag must round-trip as true", byId["img-locked"]!!.locked)
+        assertFalse("Unlocked image flag must round-trip as false", byId["img-free"]!!.locked)
+        assertArrayEquals(sampleImg, byId["img-locked"]!!.fileBytes)
+
+        // Legacy archive without 10th `locked` column in images.txt must default to locked = false
+        val legacyZip = ByteArrayOutputStream()
+        ZipOutputStream(legacyZip).use { zos ->
+            zos.putNextEntry(ZipEntry("meta.txt"))
+            zos.write("id=nb-legacy\ntitle=Old\ndefaultTemplate=blank\ncreatedAt=1\nupdatedAt=2\n".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("pages.txt"))
+            zos.write("page|pg-1|0|blank|-1|1754|2480|2||0\n".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("images.txt"))
+            zos.write("img|img-old|pg-1|legacy.png|10.0|20.0|100.0|80.0|0\n".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("media/legacy.png"))
+            zos.write(sampleImg)
+            zos.closeEntry()
+        }
+        val legacyRestored = NotebookArchiveCodec.readArchive(ByteArrayInputStream(legacyZip.toByteArray()))
+        assertNotNull(legacyRestored)
+        assertEquals(1, legacyRestored!!.images.size)
+        assertFalse("Legacy image entry without locked column must default to unlocked", legacyRestored.images[0].locked)
+    }
+
+    // ---- #17: Google Drive OAuth PKCE & Drive API v3 Helpers ----
+
+    @Test
+    fun googleDriveAuth_rfc7636PkceVectorAndAuthUrlAndQueryParser() {
+        // Official RFC 7636 Appendix B test vector
+        val rfcVerifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        val expectedChallenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        assertEquals(expectedChallenge, GoogleDriveAuthManager.computeCodeChallengeS256(rfcVerifier))
+
+        val url = GoogleDriveAuthManager.buildAuthorizationUrl(
+            clientId = "12345.apps.googleusercontent.com",
+            redirectUri = GoogleDriveAuthManager.ANDROID_REDIRECT_URI,
+            codeChallenge = expectedChallenge,
+            state = "st-abc",
+        )
+        assertTrue(url.startsWith("https://accounts.google.com/o/oauth2/v2/auth?"))
+        assertTrue(url.contains("code_challenge_method=S256"))
+        assertTrue(url.contains("access_type=offline"))
+        assertTrue(url.contains("prompt=consent"))
+        assertTrue(url.contains("drive.file"))
+
+        val parsedOk = GoogleDriveAuthManager.parseOAuthQueryString("state=st-abc&code=4%2F0AfJohX&scope=drive.file")
+        assertEquals("4/0AfJohX", parsedOk.code)
+        assertEquals("st-abc", parsedOk.state)
+        assertNull(parsedOk.error)
+
+        val parsedErr = GoogleDriveAuthManager.parseOAuthQueryString("error=access_denied&state=st-abc")
+        assertEquals("access_denied", parsedErr.error)
+        assertNull(parsedErr.code)
+    }
+
+    @Test
+    fun googleDriveApi_escapesQueriesAndBuildsMultipartRelated() {
+        assertEquals("O\\'Reilly\\\\Notes", GoogleDriveApiClient.escapeDriveQueryLiteral("O'Reilly\\Notes"))
+
+        val payload = byteArrayOf(0x25, 0x50, 0x44, 0x46) // "%PDF"
+        val body = GoogleDriveApiClient.buildMultipartRelatedBody(
+            metadataJson = "{\"name\":\"Calc 2.pdf\"}",
+            mimeType = "application/pdf",
+            contentBytes = payload,
+            boundary = "bnd123",
+        )
+        val text = String(body, StandardCharsets.UTF_8)
+        assertTrue(text.startsWith("--bnd123\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{\"name\":\"Calc 2.pdf\"}\r\n"))
+        assertTrue(text.contains("--bnd123\r\nContent-Type: application/pdf\r\n\r\n%PDF\r\n--bnd123--\r\n"))
+    }
+
+    // ---- Helper: build real PDFBox vector PDF with searchable text (zero Android AssetManager deps) ----
+
+    private fun createTextPdf(dest: File, pageLines: List<String>, rotateSecond90: Boolean) {
+        PDDocument().use { doc ->
+            // Build a self-contained Type1 font dict with explicit /Widths + /ToUnicode CMap
+            // so pure-JVM PDFTextStripper works without Android AssetManager AFM files.
+            val widths = COSArray().apply {
+                for (c in 32..126) add(COSInteger.get(550L))
+            }
+            val cmapText = """
+                /CIDInit /ProcSet findresource begin
+                12 dict begin
+                begincmap
+                /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+                /CMapName /Adobe-Identity-UCS def
+                /CMapType 2 def
+                1 begincodespacerange
+                <20> <7E>
+                endcodespacerange
+                1 beginbfrange
+                <20> <7E> <0020>
+                endbfrange
+                endcmap
+                CMapName currentdict /CMap defineresource pop
+                end
+                end
+            """.trimIndent()
+            val toUnicode = doc.document.createCOSStream().apply {
+                createOutputStream().use { os -> os.write(cmapText.toByteArray(StandardCharsets.US_ASCII)) }
+            }
+            val fontDescriptor = COSDictionary().apply {
+                setItem(COSName.TYPE, COSName.FONT_DESC)
+                setName(COSName.FONT_NAME, "TestSans")
+                setInt(COSName.FLAGS, 32)
+                setInt(COSName.ASCENT, 750)
+                setInt(COSName.DESCENT, -250)
+                setInt(COSName.CAP_HEIGHT, 700)
+                setInt(COSName.ITALIC_ANGLE, 0)
+                setInt(COSName.STEM_V, 80)
+                setItem(
+                    COSName.FONT_BBOX,
+                    COSArray().apply {
+                        add(COSInteger.get(0))
+                        add(COSInteger.get(-250))
+                        add(COSInteger.get(1000))
+                        add(COSInteger.get(750))
+                    },
+                )
+            }
+            val fontDict = COSDictionary().apply {
+                setItem(COSName.TYPE, COSName.FONT)
+                setItem(COSName.SUBTYPE, COSName.TYPE1)
+                setName(COSName.BASE_FONT, "TestSans")
+                setInt(COSName.FIRST_CHAR, 32)
+                setInt(COSName.LAST_CHAR, 126)
+                setItem(COSName.WIDTHS, widths)
+                setItem(COSName.ENCODING, COSName.WIN_ANSI_ENCODING)
+                setItem(COSName.FONT_DESC, fontDescriptor)
+                setItem(COSName.TO_UNICODE, toUnicode)
+            }
+
+            pageLines.forEachIndexed { idx, line ->
+                val page = PDPage(PDRectangle.A4)
+                if (rotateSecond90 && idx == 1) {
+                    page.rotation = 90
+                }
+                val resources = COSDictionary().apply {
+                    setItem(
+                        COSName.FONT,
+                        COSDictionary().apply {
+                            setItem(COSName.getPDFName("F1"), fontDict)
+                        },
+                    )
+                }
+                page.cosObject.setItem(COSName.RESOURCES, resources)
+                val escaped = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+                val content = "BT /F1 14 Tf 72 700 Td ($escaped) Tj ET\n"
+                val contentStream = doc.document.createCOSStream().apply {
+                    createOutputStream().use { os -> os.write(content.toByteArray(StandardCharsets.US_ASCII)) }
+                }
+                page.cosObject.setItem(COSName.CONTENTS, contentStream)
+                doc.addPage(page)
+            }
+            doc.save(dest)
+        }
+    }
+}

@@ -11,6 +11,7 @@ import com.inkcraft.onyx.pen.data.StrokeColor;
 import com.inkcraft.onyx.ui.FullscreenHelper;
 import com.onyx.android.sdk.rx.RxBaseAction;
 import com.onyx.android.sdk.utils.ResManager;
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader;
 
 import org.lsposed.hiddenapibypass.HiddenApiBypass;
 
@@ -33,6 +34,10 @@ public class InkCraftApplication extends Application {
         checkHiddenApiBypass();
         ResManager.init(this);
         RxBaseAction.init(this);
+        try {
+            PDFBoxResourceLoader.init(getApplicationContext());
+        } catch (Throwable ignored) {
+        }
         StrokeColor.setHighlighterDarknessLevel(AppUiPrefs.INSTANCE.getHighlighterDarknessLevel(this));
         FullscreenHelper.registerAppLifecycleGuard(this);
     }

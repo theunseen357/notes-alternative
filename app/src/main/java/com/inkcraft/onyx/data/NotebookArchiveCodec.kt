@@ -49,6 +49,7 @@ object NotebookArchiveCodec {
         val height: Float,
         val zOrder: Int,
         val fileBytes: ByteArray,
+        val locked: Boolean = false,
     )
 
     data class NotebookBundle(
@@ -171,7 +172,8 @@ object NotebookArchiveCodec {
                     .append(img.y).append('|')
                     .append(img.width).append('|')
                     .append(img.height).append('|')
-                    .append(img.zOrder).append('\n')
+                    .append(img.zOrder).append('|')
+                    .append(if (img.locked) "1" else "0").append('\n')
                 putEntry(zos, "media/${img.entryName}", img.fileBytes)
             }
             putEntry(zos, "images.txt", imagesTxt.toString().toByteArray(Charsets.UTF_8))
@@ -256,6 +258,7 @@ object NotebookArchiveCodec {
                         height = parts[7].toFloatOrNull() ?: 200f,
                         zOrder = parts[8].toIntOrNull() ?: 0,
                         fileBytes = bytes,
+                        locked = if (parts.size >= 10) parts[9] == "1" else false,
                     )
                 }
             }

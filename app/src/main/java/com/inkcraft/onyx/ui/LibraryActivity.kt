@@ -1,11 +1,15 @@
 package com.inkcraft.onyx.ui
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -39,11 +43,13 @@ import com.inkcraft.onyx.R
 import com.inkcraft.onyx.data.AppUiPrefs
 import com.inkcraft.onyx.data.AppUpdateManager
 import com.inkcraft.onyx.data.BooxNoteImporter
+import com.inkcraft.onyx.data.GoogleDriveSyncManager
 import com.inkcraft.onyx.data.LibraryBackupManager
 import com.inkcraft.onyx.data.NoteExporter
 import com.inkcraft.onyx.data.NoteRepository
 import com.inkcraft.onyx.data.NotebookThumbnailCache
 import com.inkcraft.onyx.data.StorageSettings
+import com.inkcraft.onyx.net.GoogleDriveAuthManager
 import com.inkcraft.onyx.databinding.ActivityLibraryBinding
 import com.inkcraft.onyx.databinding.DialogNewNotebookBinding
 import com.inkcraft.onyx.databinding.DialogStorageSettingsBinding
@@ -71,6 +77,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class LibraryActivity : AppCompatActivity() {
 
@@ -188,19 +195,26 @@ class LibraryActivity : AppCompatActivity() {
     private var pendingDownloadedApk: File? = null
     private var appliedUiScale: AppUiPrefs.UiScale = AppUiPrefs.UiScale.LARGE
     private val updateExecutor = Executors.newSingleThreadExecutor()
+    private var activeDriveDialogRefresh: (() -> Unit)? = null
+    private var lastAutoDriveSyncMs: Long = 0L
+    private val autoDriveSyncInFlight = AtomicBoolean(false)
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(AppUiPrefs.wrapContextForUiScale(newBase))
     }
+
+    private var pendingExportSelectedPages: Set<Int>? = null
 
     private val savePdfDocumentLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/pdf"),
     ) { uri: Uri? ->
         val nb = pendingExportNotebook
         val q = pendingExportQuality
+        val selPages = pendingExportSelectedPages
         pendingExportNotebook = null
+        pendingExportSelectedPages = null
         if (uri != null && nb != null) {
-            exportNotebookPdfToCustomUri(nb, uri, q)
+            exportNotebookPdfToCustomUri(nb, uri, q, selPages)
         }
     }
 
@@ -301,6 +315,13 @@ class LibraryActivity : AppCompatActivity() {
     private fun handleIncomingExternalIntent(incoming: Intent?) {
         if (incoming == null) return
         val action = incoming.action ?: return
+        if (action == Intent.ACTION_VIEW && GoogleDriveAuthManager.isOAuthRedirectUri(incoming.data)) {
+            val redirectUri = incoming.data ?: return
+            incoming.action = null
+            incoming.data = null
+            handleGoogleDriveOAuthCallback(redirectUri)
+            return
+        }
         val uri: Uri? = when (action) {
             Intent.ACTION_VIEW -> incoming.data
             Intent.ACTION_SEND -> {
@@ -630,6 +651,7 @@ class LibraryActivity : AppCompatActivity() {
         }
         FullscreenHelper.applyFullscreen(this)
         reloadData()
+        maybeTriggerWifiAutoDriveSync()
         val pendingApk = pendingDownloadedApk
         if (pendingApk != null && pendingApk.exists() && packageManager.canRequestPackageInstalls()) {
             pendingDownloadedApk = null
@@ -649,6 +671,8 @@ class LibraryActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        GoogleDriveAuthManager.stopActiveLoopback()
+        activeDriveDialogRefresh = null
         activeQrSession?.close()
         activeQrSession = null
         ioExecutor.shutdown()
@@ -1784,6 +1808,19 @@ class LibraryActivity : AppCompatActivity() {
             sheetBinding.sectionAppUpdates.visibility = View.VISIBLE
             sheetBinding.txtAppVersionLabel.text = "APP UPDATES  •  v${BuildConfig.VERSION_NAME}"
             sheetBinding.txtGithubRepoLabel.text = AppUpdateManager.getConfiguredRepo(this)
+            val driveSnap = GoogleDriveAuthManager.getSettingsSnapshot(this)
+            sheetBinding.txtGdriveStatus.text = when {
+                driveSnap.isConnected -> {
+                    val who = driveSnap.connectedEmail ?: "Connected"
+                    if (!driveSnap.lastSyncSummary.isNullOrBlank()) {
+                        "$who • ${driveSnap.lastSyncSummary}"
+                    } else {
+                        "Connected ($who)"
+                    }
+                }
+                driveSnap.clientId.isNotBlank() -> "Client ID saved • Tap Sync to sign in"
+                else -> "Mirror folder tree (.notesalt + Vector PDF)"
+            }
             EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
         }
 
@@ -1833,6 +1870,12 @@ class LibraryActivity : AppCompatActivity() {
             dialog.dismiss()
             showStorageManagerDialog()
         }
+        val openGoogleDrive = View.OnClickListener {
+            dialog.dismiss()
+            showGoogleDriveSyncDialog()
+        }
+        sheetBinding.btnOpenGdriveSync.setOnClickListener(openGoogleDrive)
+        sheetBinding.rowGoogleDriveSync.setOnClickListener(openGoogleDrive)
         sheetBinding.btnSyncNow.setOnClickListener {
             dialog.dismiss()
             syncAllNotebooksNow()
@@ -1883,6 +1926,786 @@ class LibraryActivity : AppCompatActivity() {
 
         syncSheetState()
         FullscreenHelper.showDialogImmersive(dialog)
+    }
+
+    // ---- Google Drive Folder-Tree Cloud Sync Sheet ----
+
+    private fun handleGoogleDriveOAuthCallback(redirectUri: Uri) {
+        Toast.makeText(this, "Completing Google Drive sign-in...", Toast.LENGTH_SHORT).show()
+        ioExecutor.execute {
+            val result = runCatching {
+                GoogleDriveAuthManager.completeSignInFromUri(applicationContext, redirectUri)
+            }
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                result.onSuccess { email ->
+                    Toast.makeText(this, "Connected to Google Drive ($email)", Toast.LENGTH_LONG).show()
+                    val refresh = activeDriveDialogRefresh
+                    if (refresh != null) {
+                        refresh()
+                    } else {
+                        showGoogleDriveSyncDialog()
+                    }
+                }.onFailure { err ->
+                    Toast.makeText(
+                        this,
+                        err.message ?: "Google Drive sign-in failed",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private fun showGoogleDriveSyncDialog() {
+        val dp = resources.displayMetrics.density
+        val black = ContextCompat.getColor(this, R.color.black)
+        val white = ContextCompat.getColor(this, R.color.white)
+        val muted = ContextCompat.getColor(this, R.color.eink_muted)
+        val dateFmt = SimpleDateFormat("MMM d, HH:mm", Locale.US)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_editorial_sheet)
+        }
+
+        // Sticky Header
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((18 * dp).toInt(), (14 * dp).toInt(), (18 * dp).toInt(), (12 * dp).toInt())
+        }
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = (10 * dp).toInt()
+            }
+        }
+        titleCol.addView(TextView(this).apply {
+            text = "Google Drive Cloud Sync"
+            textSize = 17f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+        })
+        titleCol.addView(TextView(this).apply {
+            text = "Mirrors your exact folder tree (.notesalt + Vector PDF)"
+            textSize = 11.5f
+            setTextColor(muted)
+        })
+        val btnDone = TextView(this).apply {
+            text = "Done"
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(white)
+            setBackgroundResource(R.drawable.bg_island_active)
+            gravity = Gravity.CENTER
+            setPadding((16 * dp).toInt(), (7 * dp).toInt(), (16 * dp).toInt(), (7 * dp).toInt())
+        }
+        header.addView(titleCol)
+        header.addView(btnDone)
+        root.addView(header)
+        root.addView(View(this).apply {
+            setBackgroundColor(Color.parseColor("#FFD4D4D4"))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (1 * dp).toInt().coerceAtLeast(1))
+        })
+
+        // Scrollable Body
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((18 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt(), (16 * dp).toInt())
+        }
+
+        // 1. Connection & Tree Status Tile
+        val statusCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_editorial_tile)
+            setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+        }
+        val txtStatusBadge = TextView(this).apply {
+            textSize = 10f
+            setTypeface(null, Typeface.BOLD)
+            letterSpacing = 0.06f
+            setTextColor(muted)
+        }
+        val txtAccountLine = TextView(this).apply {
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (2 * dp).toInt() }
+        }
+        val txtFolderPreview = TextView(this).apply {
+            textSize = 11f
+            setTextColor(muted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (4 * dp).toInt() }
+        }
+        val txtLastSyncLine = TextView(this).apply {
+            textSize = 11f
+            setTextColor(muted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (3 * dp).toInt() }
+        }
+        val authBtnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (10 * dp).toInt() }
+        }
+        val btnSignInOrDisconnect = TextView(this).apply {
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding((12 * dp).toInt(), (9 * dp).toInt(), (12 * dp).toInt(), (9 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f).apply {
+                marginEnd = (8 * dp).toInt()
+            }
+        }
+        val btnConfigureClient = TextView(this).apply {
+            text = "Client ID"
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+            setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+            gravity = Gravity.CENTER
+            setPadding((12 * dp).toInt(), (9 * dp).toInt(), (12 * dp).toInt(), (9 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f)
+        }
+        authBtnRow.addView(btnSignInOrDisconnect)
+        authBtnRow.addView(btnConfigureClient)
+
+        statusCard.addView(txtStatusBadge)
+        statusCard.addView(txtAccountLine)
+        statusCard.addView(txtFolderPreview)
+        statusCard.addView(txtLastSyncLine)
+        statusCard.addView(authBtnRow)
+        body.addView(statusCard)
+
+        // 2. Sync Options
+        fun makeToggleRow(title: String, subtitle: String): Pair<LinearLayout, TextView> {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.bg_editorial_tile)
+                setPadding((12 * dp).toInt(), (8 * dp).toInt(), (12 * dp).toInt(), (8 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = (7 * dp).toInt() }
+            }
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = (8 * dp).toInt()
+                }
+            }
+            col.addView(TextView(this).apply {
+                text = title
+                textSize = 12.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(black)
+            })
+            col.addView(TextView(this).apply {
+                text = subtitle
+                textSize = 10.5f
+                setTextColor(muted)
+            })
+            val pill = TextView(this).apply {
+                textSize = 11f
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams((52 * dp).toInt(), (28 * dp).toInt())
+            }
+            row.addView(col)
+            row.addView(pill)
+            return row to pill
+        }
+
+        val (rowNotesalt, pillNotesalt) = makeToggleRow(
+            "Sync Editable Backups (.notesalt)",
+            "Lossless strokes, PDFs, images, outlines & locks",
+        )
+        val (rowPdf, pillPdf) = makeToggleRow(
+            "Also Upload Vector PDFs (.pdf)",
+            "Searchable, crisp PDFs readable in Drive on phone/PC",
+        )
+        val (rowAutoWifi, pillAutoWifi) = makeToggleRow(
+            "Auto-Sync on Wi-Fi",
+            "Silently backs up changed notebooks when on Wi-Fi",
+        )
+        body.addView(rowNotesalt)
+        body.addView(rowPdf)
+        body.addView(rowAutoWifi)
+
+        // 3. Backup & Restore Action Buttons (when connected)
+        val syncActionsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (10 * dp).toInt() }
+        }
+        val mainSyncRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val btnSyncNow = TextView(this).apply {
+            text = "Sync All to Drive"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(white)
+            setBackgroundResource(R.drawable.bg_island_active)
+            gravity = Gravity.CENTER
+            setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = (8 * dp).toInt()
+            }
+        }
+        val btnRestoreDrive = TextView(this).apply {
+            text = "Restore from Drive"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+            setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+            gravity = Gravity.CENTER
+            setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        mainSyncRow.addView(btnSyncNow)
+        mainSyncRow.addView(btnRestoreDrive)
+
+        val btnForceFullSync = TextView(this).apply {
+            text = "Force Full Re-Upload (All Notebooks)"
+            textSize = 11.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(muted)
+            setBackgroundResource(R.drawable.bg_seg_normal)
+            gravity = Gravity.CENTER
+            setPadding((10 * dp).toInt(), (7 * dp).toInt(), (10 * dp).toInt(), (7 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (6 * dp).toInt() }
+        }
+        syncActionsContainer.addView(mainSyncRow)
+        syncActionsContainer.addView(btnForceFullSync)
+        body.addView(syncActionsContainer)
+
+        // 4. Built-in 3-Minute Setup Guide (auto-expanded when no Client ID yet)
+        var guideExpanded = GoogleDriveAuthManager.getClientId(this).isBlank()
+        val guideCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_editorial_tile)
+            setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (10 * dp).toInt() }
+        }
+        val guideHeader = TextView(this).apply {
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+        }
+        val guideContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (7 * dp).toInt() }
+        }
+        guideContent.addView(TextView(this).apply {
+            text = "1. Open console.cloud.google.com and create a free project.\n" +
+                "2. APIs & Services > Library > enable \"Google Drive API\".\n" +
+                "3. OAuth Consent Screen > External > add your Gmail under Test Users.\n" +
+                "4. Credentials > Create Credentials > OAuth Client ID:\n" +
+                "   • Android (Recommended, no secret): Package & SHA-1 below, check \"Enable custom URI scheme\".\n" +
+                "   • Desktop app (Loopback): paste both Client ID & Client Secret.\n" +
+                "5. Tap \"Client ID\" above, paste it, and tap \"Sign in with Google\".\n\n" +
+                "Privacy: uses drive.file scope only (cannot read your other Drive files)."
+            textSize = 11f
+            setTextColor(black)
+            setLineSpacing(2f * dp, 1f)
+        })
+        guideContent.addView(TextView(this).apply {
+            text = "Package: ${GoogleDriveAuthManager.APP_PACKAGE}\n" +
+                "SHA-1: ${GoogleDriveAuthManager.APP_SIGNING_SHA1}\n" +
+                "Redirect URI: ${GoogleDriveAuthManager.ANDROID_REDIRECT_URI}"
+            textSize = 10.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(muted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (7 * dp).toInt() }
+        })
+        val copyRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (8 * dp).toInt() }
+        }
+        fun makeCopyPill(label: String, value: String, marginEndDp: Int): TextView =
+            TextView(this).apply {
+                text = label
+                textSize = 11f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(black)
+                setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+                gravity = Gravity.CENTER
+                setPadding((8 * dp).toInt(), (7 * dp).toInt(), (8 * dp).toInt(), (7 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = (marginEndDp * dp).toInt()
+                }
+                setOnClickListener { copyToClipboard(label, value) }
+            }
+        copyRow.addView(makeCopyPill("Copy Package", GoogleDriveAuthManager.APP_PACKAGE, 6))
+        copyRow.addView(makeCopyPill("Copy SHA-1", GoogleDriveAuthManager.APP_SIGNING_SHA1, 6))
+        copyRow.addView(makeCopyPill("Copy URI", GoogleDriveAuthManager.ANDROID_REDIRECT_URI, 0))
+        guideContent.addView(copyRow)
+        guideCard.addView(guideHeader)
+        guideCard.addView(guideContent)
+        body.addView(guideCard)
+
+        val scrollView = ScrollView(this).apply {
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(body)
+        }
+        root.addView(
+            EditorialSheetHelper.wrapScrollWithEinkRail(this, scrollView, root),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
+        )
+
+        val dialog = EditorialSheetHelper.createSheetDialog(this, root, maxWidthDp = 560)
+        btnDone.setOnClickListener { dialog.dismiss() }
+
+        fun refreshDriveUi() {
+            val snap = GoogleDriveAuthManager.getSettingsSnapshot(this)
+            txtStatusBadge.text = if (snap.isConnected) "CONNECTED • DRIVE.FILE SCOPE" else "GOOGLE DRIVE ACCOUNT"
+            txtAccountLine.text = when {
+                snap.isConnected -> snap.connectedEmail ?: "Google Drive Connected"
+                snap.clientId.isNotBlank() -> "Ready to sign in (Client ID saved)"
+                else -> "Not connected — configure Client ID below"
+            }
+            txtFolderPreview.text = "Tree: ${snap.rootFolderName}/Notebooks/<Folders>/ & /PDFs/<Folders>/"
+            txtLastSyncLine.text = if (snap.lastSyncAtMs > 0L) {
+                val whenStr = dateFmt.format(Date(snap.lastSyncAtMs))
+                "Last sync: $whenStr • ${snap.lastSyncSummary.orEmpty()}"
+            } else {
+                "No cloud sync run yet"
+            }
+            if (snap.isConnected) {
+                btnSignInOrDisconnect.text = "Disconnect"
+                btnSignInOrDisconnect.setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+                btnSignInOrDisconnect.setTextColor(black)
+                syncActionsContainer.visibility = View.VISIBLE
+            } else {
+                btnSignInOrDisconnect.text = "Sign in with Google"
+                btnSignInOrDisconnect.setBackgroundResource(R.drawable.bg_island_active)
+                btnSignInOrDisconnect.setTextColor(white)
+                syncActionsContainer.visibility = View.GONE
+            }
+            EditorialSheetHelper.styleTogglePill(pillNotesalt, snap.syncNotesaltEnabled)
+            EditorialSheetHelper.styleTogglePill(pillPdf, snap.syncPdfEnabled)
+            EditorialSheetHelper.styleTogglePill(pillAutoWifi, snap.autoSyncWifiEnabled)
+            guideHeader.text = if (guideExpanded) {
+                "▾  Setup Guide: Free Google OAuth Client ID (3 min)"
+            } else {
+                "▸  Setup Guide: Free Google OAuth Client ID (3 min)"
+            }
+            guideContent.visibility = if (guideExpanded) View.VISIBLE else View.GONE
+            EditorialSheetHelper.invalidateSheetOnEink(root)
+        }
+
+        guideHeader.setOnClickListener {
+            guideExpanded = !guideExpanded
+            refreshDriveUi()
+        }
+
+        btnConfigureClient.setOnClickListener {
+            showGoogleDriveCredentialsDialog {
+                guideExpanded = false
+                refreshDriveUi()
+            }
+        }
+
+        btnSignInOrDisconnect.setOnClickListener {
+            val snap = GoogleDriveAuthManager.getSettingsSnapshot(this)
+            if (snap.isConnected) {
+                FullscreenHelper.showDialogImmersive(
+                    EditorialSheetHelper.buildConfirmSheetDialog(
+                        activity = this,
+                        title = "Disconnect Google Drive?",
+                        message = "Your local notebooks and files already uploaded to Google Drive will stay safe.",
+                        confirmText = "Disconnect",
+                        onConfirm = {
+                            GoogleDriveAuthManager.disconnect(this)
+                            GoogleDriveSyncManager.clearSyncCache(this)
+                            Toast.makeText(this, "Disconnected from Google Drive", Toast.LENGTH_SHORT).show()
+                            refreshDriveUi()
+                        },
+                    ),
+                )
+            } else if (snap.clientId.isBlank()) {
+                Toast.makeText(this, "Enter your Google OAuth Client ID first", Toast.LENGTH_SHORT).show()
+                showGoogleDriveCredentialsDialog {
+                    guideExpanded = false
+                    refreshDriveUi()
+                }
+            } else {
+                runCatching {
+                    val authUrl = if (snap.hasClientSecret) {
+                        GoogleDriveAuthManager.beginLoopbackSignIn(applicationContext) { result ->
+                            mainHandler.post {
+                                if (isFinishing || isDestroyed) return@post
+                                result.onSuccess { email ->
+                                    Toast.makeText(this, "Connected to Google Drive ($email)", Toast.LENGTH_LONG).show()
+                                    refreshDriveUi()
+                                }.onFailure { err ->
+                                    Toast.makeText(
+                                        this,
+                                        err.message ?: "Google sign-in failed",
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            }
+                        }
+                    } else {
+                        GoogleDriveAuthManager.beginAndroidSchemeSignIn(applicationContext)
+                    }
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
+                }.onFailure { err ->
+                    Toast.makeText(this, err.message ?: "Could not open browser for Google sign-in", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+
+        pillNotesalt.setOnClickListener {
+            val snap = GoogleDriveAuthManager.getSettingsSnapshot(this)
+            val next = !snap.syncNotesaltEnabled
+            if (!next && !snap.syncPdfEnabled) {
+                Toast.makeText(this, "Keep at least .notesalt or PDF sync enabled", Toast.LENGTH_SHORT).show()
+            } else {
+                GoogleDriveAuthManager.setSyncOptions(this, syncNotesalt = next)
+                refreshDriveUi()
+            }
+        }
+        pillPdf.setOnClickListener {
+            val snap = GoogleDriveAuthManager.getSettingsSnapshot(this)
+            val next = !snap.syncPdfEnabled
+            if (!next && !snap.syncNotesaltEnabled) {
+                Toast.makeText(this, "Keep at least .notesalt or PDF sync enabled", Toast.LENGTH_SHORT).show()
+            } else {
+                GoogleDriveAuthManager.setSyncOptions(this, syncPdf = next)
+                refreshDriveUi()
+            }
+        }
+        pillAutoWifi.setOnClickListener {
+            val snap = GoogleDriveAuthManager.getSettingsSnapshot(this)
+            GoogleDriveAuthManager.setSyncOptions(this, autoSyncWifi = !snap.autoSyncWifiEnabled)
+            refreshDriveUi()
+        }
+
+        btnSyncNow.setOnClickListener {
+            runGoogleDriveSyncNow(forceFull = false) { refreshDriveUi() }
+        }
+        btnForceFullSync.setOnClickListener {
+            runGoogleDriveSyncNow(forceFull = true) { refreshDriveUi() }
+        }
+        btnRestoreDrive.setOnClickListener {
+            FullscreenHelper.showDialogImmersive(
+                EditorialSheetHelper.buildConfirmSheetDialog(
+                    activity = this,
+                    title = "Restore from Google Drive?",
+                    message = "Downloads missing or newer .notesalt backups from Google Drive and recreates their exact nested folders. Existing up-to-date local notebooks are preserved.",
+                    confirmText = "Restore Now",
+                    onConfirm = {
+                        runGoogleDriveRestoreNow { refreshDriveUi() }
+                    },
+                ),
+            )
+        }
+
+        activeDriveDialogRefresh = { refreshDriveUi() }
+        dialog.setOnDismissListener {
+            activeDriveDialogRefresh = null
+        }
+
+        refreshDriveUi()
+        FullscreenHelper.showDialogImmersive(dialog)
+    }
+
+    private fun showGoogleDriveCredentialsDialog(onSaved: () -> Unit) {
+        val dp = resources.displayMetrics.density
+        val black = ContextCompat.getColor(this, R.color.black)
+        val white = ContextCompat.getColor(this, R.color.white)
+        val muted = ContextCompat.getColor(this, R.color.eink_muted)
+        val snap = GoogleDriveAuthManager.getSettingsSnapshot(this)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_editorial_sheet)
+            setPadding((20 * dp).toInt(), (18 * dp).toInt(), (20 * dp).toInt(), (16 * dp).toInt())
+        }
+        root.addView(TextView(this).apply {
+            text = "Google OAuth Credentials"
+            textSize = 17f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+        })
+        root.addView(TextView(this).apply {
+            text = "Android Client ID needs no secret. Desktop Client ID needs Client Secret for localhost loopback."
+            textSize = 11.5f
+            setTextColor(muted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (3 * dp).toInt() }
+        })
+
+        fun makeField(label: String, initial: String, hintText: String): EditText {
+            root.addView(TextView(this).apply {
+                text = label
+                textSize = 10.5f
+                setTypeface(null, Typeface.BOLD)
+                letterSpacing = 0.05f
+                setTextColor(muted)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = (11 * dp).toInt() }
+            })
+            val input = EditText(this).apply {
+                setText(initial)
+                hint = hintText
+                textSize = 13f
+                setTextColor(black)
+                setHintTextColor(muted)
+                setSingleLine(true)
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                setBackgroundResource(R.drawable.bg_editorial_tile)
+                setPadding((10 * dp).toInt(), (9 * dp).toInt(), (10 * dp).toInt(), (9 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = (4 * dp).toInt() }
+            }
+            root.addView(input)
+            return input
+        }
+
+        val edtClientId = makeField(
+            "OAUTH CLIENT ID",
+            snap.clientId,
+            "1234567890-xxxx.apps.googleusercontent.com",
+        )
+        val edtClientSecret = makeField(
+            "CLIENT SECRET (OPTIONAL — DESKTOP CLIENT ONLY)",
+            GoogleDriveAuthManager.getClientSecret(this),
+            "Leave blank for Android OAuth Client ID",
+        )
+        val edtRootFolder = makeField(
+            "GOOGLE DRIVE ROOT FOLDER",
+            snap.rootFolderName,
+            "Notes Alternative",
+        )
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (14 * dp).toInt() }
+        }
+        val btnCancel = TextView(this).apply {
+            text = "Cancel"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+            setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+            gravity = Gravity.CENTER
+            setPadding((12 * dp).toInt(), (9 * dp).toInt(), (12 * dp).toInt(), (9 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = (8 * dp).toInt()
+            }
+        }
+        val btnSave = TextView(this).apply {
+            text = "Save Credentials"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(white)
+            setBackgroundResource(R.drawable.bg_island_active)
+            gravity = Gravity.CENTER
+            setPadding((12 * dp).toInt(), (9 * dp).toInt(), (12 * dp).toInt(), (9 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        btnRow.addView(btnCancel)
+        btnRow.addView(btnSave)
+        root.addView(btnRow)
+
+        val dlg = EditorialSheetHelper.createSheetDialog(this, root, maxWidthDp = 500)
+        btnCancel.setOnClickListener { dlg.dismiss() }
+        btnSave.setOnClickListener {
+            val cid = edtClientId.text?.toString().orEmpty().trim()
+            val sec = edtClientSecret.text?.toString().orEmpty().trim()
+            val rootName = edtRootFolder.text?.toString().orEmpty().trim().ifEmpty { "Notes Alternative" }
+            GoogleDriveAuthManager.saveClientCredentials(this, cid, sec)
+            GoogleDriveAuthManager.setSyncOptions(this, rootFolderName = rootName)
+            Toast.makeText(this, "Google Drive credentials saved", Toast.LENGTH_SHORT).show()
+            dlg.dismiss()
+            onSaved()
+        }
+        FullscreenHelper.showDialogImmersive(dlg)
+    }
+
+    private fun runGoogleDriveSyncNow(forceFull: Boolean, onDone: () -> Unit) {
+        val totalCount = repository.listNotebooks(null).size.coerceAtLeast(1)
+        val progress = EditorialSheetHelper.buildExportProgressSheetDialog(
+            activity = this,
+            title = if (forceFull) "Full Upload to Google Drive" else "Syncing to Google Drive",
+            subtitle = "Mirroring folder tree & changed notebooks",
+            totalPages = totalCount,
+            initialStatus = "Connecting to Google Drive...",
+            itemUnit = "Notebook",
+            cancelLabel = "Cancel Sync",
+        )
+        FullscreenHelper.showDialogImmersive(progress.dialog)
+        ioExecutor.execute {
+            try {
+                val report = GoogleDriveSyncManager.syncAllNotebooks(
+                    context = applicationContext,
+                    repository = repository,
+                    forceFullSync = forceFull,
+                    isCancelled = { progress.isCancelled },
+                    onProgress = { done, total, status ->
+                        progress.updateProgress(done, total, status, force = done == total)
+                    },
+                )
+                mainHandler.post {
+                    progress.dismissSafely()
+                    if (isFinishing || isDestroyed) return@post
+                    val msg = buildString {
+                        append("Drive sync: ${report.uploadedCount} uploaded")
+                        if (report.skippedUnchangedCount > 0) append(", ${report.skippedUnchangedCount} up to date")
+                        if (report.failedCount > 0) append(", ${report.failedCount} failed")
+                        if (!report.lastError.isNullOrBlank() && report.failedCount > 0) {
+                            append(" (${report.lastError})")
+                        }
+                    }
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    onDone()
+                }
+            } catch (_: NoteExporter.ExportCancelledException) {
+                mainHandler.post {
+                    progress.dismissSafely()
+                    Toast.makeText(this, "Google Drive sync cancelled", Toast.LENGTH_SHORT).show()
+                    onDone()
+                }
+            } catch (t: Throwable) {
+                mainHandler.post {
+                    progress.dismissSafely()
+                    Toast.makeText(this, t.message ?: "Google Drive sync failed", Toast.LENGTH_LONG).show()
+                    onDone()
+                }
+            }
+        }
+    }
+
+    private fun runGoogleDriveRestoreNow(onDone: () -> Unit) {
+        val progress = EditorialSheetHelper.buildExportProgressSheetDialog(
+            activity = this,
+            title = "Restoring from Google Drive",
+            subtitle = "Scanning remote folder tree & .notesalt archives",
+            totalPages = 1,
+            initialStatus = "Scanning Google Drive folders...",
+            itemUnit = "File",
+            cancelLabel = "Cancel Restore",
+        )
+        FullscreenHelper.showDialogImmersive(progress.dialog)
+        ioExecutor.execute {
+            try {
+                val report = GoogleDriveSyncManager.restoreFromDrive(
+                    context = applicationContext,
+                    repository = repository,
+                    isCancelled = { progress.isCancelled },
+                    onProgress = { done, total, status ->
+                        progress.updateProgress(done, total, status, force = done == total)
+                    },
+                )
+                mainHandler.post {
+                    progress.dismissSafely()
+                    if (isFinishing || isDestroyed) return@post
+                    val msg = if (report.restoredCount == 0 && report.skippedUpToDateCount == 0 && !report.lastError.isNullOrBlank()) {
+                        report.lastError
+                    } else {
+                        buildString {
+                            append("Restored ${report.restoredCount} notebook(s)")
+                            if (report.skippedUpToDateCount > 0) append(", ${report.skippedUpToDateCount} already up to date")
+                            if (report.failedCount > 0) append(", ${report.failedCount} failed")
+                        }
+                    }
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    reloadData()
+                    onDone()
+                }
+            } catch (_: NoteExporter.ExportCancelledException) {
+                mainHandler.post {
+                    progress.dismissSafely()
+                    Toast.makeText(this, "Restore cancelled", Toast.LENGTH_SHORT).show()
+                    onDone()
+                }
+            } catch (t: Throwable) {
+                mainHandler.post {
+                    progress.dismissSafely()
+                    Toast.makeText(this, t.message ?: "Restore failed", Toast.LENGTH_LONG).show()
+                    onDone()
+                }
+            }
+        }
+    }
+
+    private fun copyToClipboard(label: String, text: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        Toast.makeText(this, "Copied: $text", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun isConnectedToWifi(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    private fun maybeTriggerWifiAutoDriveSync() {
+        val snap = GoogleDriveAuthManager.getSettingsSnapshot(this)
+        if (!snap.isConnected || !snap.autoSyncWifiEnabled) return
+        if (!isConnectedToWifi()) return
+        val now = System.currentTimeMillis()
+        if (now - lastAutoDriveSyncMs < 10 * 60 * 1000L) return
+        if (!autoDriveSyncInFlight.compareAndSet(false, true)) return
+        lastAutoDriveSyncMs = now
+        ioExecutor.execute {
+            try {
+                GoogleDriveSyncManager.syncAllNotebooks(
+                    context = applicationContext,
+                    repository = repository,
+                    forceFullSync = false,
+                )
+            } catch (_: Throwable) {
+                // Silent background sync — user can always inspect/retry manually in Sync sheet
+            } finally {
+                autoDriveSyncInFlight.set(false)
+            }
+        }
     }
 
     private fun showStorageManagerDialog() {
@@ -2237,6 +3060,7 @@ class LibraryActivity : AppCompatActivity() {
         } else {
             "$folderLabel / ${notebook.title}.pdf"
         }
+        val nbPages = repository.listPages(notebook.id)
         val pageStats = repository.getNotebookExportComplexity(notebook.id)
         val initialQuality = AppUiPrefs.getPdfExportQuality(this)
         val actions = mutableListOf<EditorialSheetHelper.PdfExportAction>()
@@ -2244,51 +3068,57 @@ class LibraryActivity : AppCompatActivity() {
             title = "Share PDF via QR Code",
             subtitle = "Saves to $targetPathPreview & shares over Wi-Fi",
             badge = "QR",
-        ) { q -> exportNotebookPdfViaQr(notebook, q) }
+        ) { q, selPages -> exportNotebookPdfViaQr(notebook, q, selPages) }
         actions += EditorialSheetHelper.PdfExportAction(
             title = "Save PDF Locally (By Folder)",
             subtitle = targetPathPreview,
             badge = "LOCAL",
-        ) { q -> exportNotebookPdfToDefaultFolder(notebook, q) }
+        ) { q, selPages -> exportNotebookPdfToDefaultFolder(notebook, q, selPages) }
         actions += EditorialSheetHelper.PdfExportAction(
             title = "Save PDF to Custom Location...",
             subtitle = "Choose any folder or filename manually",
-        ) { q ->
+        ) { q, selPages ->
             pendingExportNotebook = notebook
             pendingExportQuality = q
+            pendingExportSelectedPages = selPages
             savePdfDocumentLauncher.launch("${notebook.title}.pdf")
         }
         actions += EditorialSheetHelper.PdfExportAction(
             title = "Export & Share PDF",
             subtitle = "Quick Share, email, messaging, or Drive",
-        ) { q -> exportNotebookPdfAndShare(notebook, q) }
+        ) { q, selPages -> exportNotebookPdfAndShare(notebook, q, selPages) }
         actions += EditorialSheetHelper.PdfExportAction(
             title = if (defaultTree != null) "Change Default PDF Folder" else "Choose Custom PDF Folder",
             subtitle = "Current: $folderLabel",
-        ) { pickPdfExportFolderLauncher.launch(defaultTree) }
+        ) { _, _ -> pickPdfExportFolderLauncher.launch(defaultTree) }
 
         EditorialSheetHelper.buildPdfExportSheetDialog(
             activity = this,
             title = "Export \"${notebook.title}\"",
-            subtitle = "${notebook.pageCount} page(s)",
+            subtitle = "${nbPages.size.coerceAtLeast(notebook.pageCount)} page(s)",
             pageStats = pageStats,
             initialQuality = initialQuality,
             onQualityChanged = { q -> AppUiPrefs.setPdfExportQuality(this, q) },
             actions = actions,
             closeText = "Cancel",
+            pages = nbPages,
+            pdfPath = notebook.pdfPath,
+            repository = repository,
+            currentPageIndex = -1,
         ).show()
     }
 
     private fun exportNotebookPdfViaQr(
         notebook: NotebookRecord,
         quality: PdfExportQuality = AppUiPrefs.getPdfExportQuality(this),
+        selectedPageIndices: Set<Int>? = null,
     ) {
         val folderLabel = StorageSettings.getPdfExportFolderLabel(this)
         val progress = EditorialSheetHelper.buildExportProgressSheetDialog(
             activity = this,
             title = "Preparing PDF for QR",
             subtitle = "${notebook.title}  •  ${quality.label} (${quality.dpiLabel})",
-            totalPages = notebook.pageCount.coerceAtLeast(1),
+            totalPages = (selectedPageIndices?.size ?: notebook.pageCount).coerceAtLeast(1),
             initialStatus = "Exporting & saving to $folderLabel...",
         )
         progress.dialog.show()
@@ -2302,6 +3132,7 @@ class LibraryActivity : AppCompatActivity() {
                     fallbackWidthPx = 1754,
                     fallbackHeightPx = 2480,
                     quality = quality,
+                    selectedPageIndices = selectedPageIndices,
                     isCancelled = { progress.isCancelled },
                     onProgress = { done, total -> progress.updateProgress(done, total) },
                 )
@@ -2338,13 +3169,14 @@ class LibraryActivity : AppCompatActivity() {
     private fun exportNotebookPdfToDefaultFolder(
         notebook: NotebookRecord,
         quality: PdfExportQuality = AppUiPrefs.getPdfExportQuality(this),
+        selectedPageIndices: Set<Int>? = null,
     ) {
         val label = StorageSettings.getPdfExportFolderLabel(this)
         val progress = EditorialSheetHelper.buildExportProgressSheetDialog(
             activity = this,
             title = "Exporting PDF",
             subtitle = "${notebook.title}  •  ${quality.label} (${quality.dpiLabel})",
-            totalPages = notebook.pageCount.coerceAtLeast(1),
+            totalPages = (selectedPageIndices?.size ?: notebook.pageCount).coerceAtLeast(1),
             initialStatus = "Saving to $label...",
         )
         progress.dialog.show()
@@ -2358,6 +3190,7 @@ class LibraryActivity : AppCompatActivity() {
                     fallbackWidthPx = 1754,
                     fallbackHeightPx = 2480,
                     quality = quality,
+                    selectedPageIndices = selectedPageIndices,
                     isCancelled = { progress.isCancelled },
                     onProgress = { done, total -> progress.updateProgress(done, total) },
                 )
@@ -2388,12 +3221,13 @@ class LibraryActivity : AppCompatActivity() {
         notebook: NotebookRecord,
         destUri: Uri,
         quality: PdfExportQuality = AppUiPrefs.getPdfExportQuality(this),
+        selectedPageIndices: Set<Int>? = null,
     ) {
         val progress = EditorialSheetHelper.buildExportProgressSheetDialog(
             activity = this,
             title = "Saving PDF",
             subtitle = "${notebook.title}  •  ${quality.label} (${quality.dpiLabel})",
-            totalPages = notebook.pageCount.coerceAtLeast(1),
+            totalPages = (selectedPageIndices?.size ?: notebook.pageCount).coerceAtLeast(1),
             initialStatus = "Rendering & streaming compressed PDF...",
         )
         progress.dialog.show()
@@ -2408,6 +3242,7 @@ class LibraryActivity : AppCompatActivity() {
                     fallbackHeightPx = 2480,
                     destinationUri = destUri,
                     quality = quality,
+                    selectedPageIndices = selectedPageIndices,
                     isCancelled = { progress.isCancelled },
                     onProgress = { done, total -> progress.updateProgress(done, total) },
                 )
@@ -2433,12 +3268,13 @@ class LibraryActivity : AppCompatActivity() {
     private fun exportNotebookPdfAndShare(
         notebook: NotebookRecord,
         quality: PdfExportQuality = AppUiPrefs.getPdfExportQuality(this),
+        selectedPageIndices: Set<Int>? = null,
     ) {
         val progress = EditorialSheetHelper.buildExportProgressSheetDialog(
             activity = this,
             title = "Exporting PDF",
             subtitle = "${notebook.title}  •  ${quality.label} (${quality.dpiLabel})",
-            totalPages = notebook.pageCount.coerceAtLeast(1),
+            totalPages = (selectedPageIndices?.size ?: notebook.pageCount).coerceAtLeast(1),
             initialStatus = "Rendering & streaming compressed PDF...",
         )
         progress.dialog.show()
@@ -2452,6 +3288,7 @@ class LibraryActivity : AppCompatActivity() {
                     fallbackWidthPx = 1754,
                     fallbackHeightPx = 2480,
                     quality = quality,
+                    selectedPageIndices = selectedPageIndices,
                     isCancelled = { progress.isCancelled },
                     onProgress = { done, total -> progress.updateProgress(done, total) },
                 )
@@ -3300,19 +4137,19 @@ class LibraryActivity : AppCompatActivity() {
                     title = "Save All $count PDF(s) Locally (By Folder)",
                     subtitle = "$defaultLabel  •  Organized by notebook folders",
                     badge = "LOCAL",
-                ) { q ->
+                ) { q, _ ->
                     executeBulkExportPdfsToFolder(selected, defaultLabel, q)
                 }
                 actions += EditorialSheetHelper.PdfExportAction(
                     title = "Share All $count PDF(s)...",
                     subtitle = "Export and send all PDFs together via Drive, Email, or system share",
-                ) { q ->
+                ) { q, _ ->
                     executeBulkExportPdfsAndShare(selected, q)
                 }
                 actions += EditorialSheetHelper.PdfExportAction(
                     title = if (defaultTreeUri != null) "Change Default PDF Export Folder..." else "Choose Custom PDF Export Folder...",
                     subtitle = "Current: $defaultLabel",
-                ) { _ ->
+                ) { _, _ ->
                     pickPdfExportFolderLauncher.launch(defaultTreeUri)
                 }
                 EditorialSheetHelper.buildPdfExportSheetDialog(

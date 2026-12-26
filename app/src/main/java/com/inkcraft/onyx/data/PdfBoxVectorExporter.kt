@@ -12,8 +12,13 @@ import com.tom_roush.pdfbox.multipdf.PDFCloneUtility
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageFitDestination
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
 import java.io.File
+import java.io.FileOutputStream
 import java.io.OutputStream
+import java.nio.charset.StandardCharsets
 
 /**
  * Vector-preserving PDF exporter for PDF-backed notebooks (e.g., Moodle lab manuals,
@@ -57,6 +62,12 @@ object PdfBoxVectorExporter {
         val jpegBytes: ByteArray,
     )
 
+    data class PdfBookmarkItem(
+        val title: String,
+        val targetPageIndex: Int,
+        val level: Int = 0,
+    )
+
     private data class CachedSourceForm(
         val formStream: COSStream,
         val llx: Float,
@@ -68,13 +79,15 @@ object PdfBoxVectorExporter {
 
     /**
      * Exports a PDF-backed notebook into [outputStream] by streaming page specs lazily from
-     * [loadPageSpec] (keeping only one page's strokes/images in memory at a time).
+     * [loadPageSpec] (keeping only one page's strokes/images in memory at a time), optionally
+     * embedding clickable PDF Bookmarks (`/Outlines`) from [bookmarks].
      */
     fun exportPdfBackedNotebook(
         sourcePdfFile: File,
         totalPages: Int,
         outputStream: OutputStream,
         simplificationPt: Float = 0.16f,
+        bookmarks: List<PdfBookmarkItem> = emptyList(),
         isCancelled: (() -> Boolean)? = null,
         onProgress: ((donePages: Int, totalPages: Int) -> Unit)? = null,
         loadPageSpec: (pagePosition: Int) -> PageExportSpec,
@@ -187,6 +200,9 @@ object PdfBoxVectorExporter {
                 if (outDoc.numberOfPages == 0) {
                     outDoc.addPage(PDPage(PDRectangle.A4))
                 }
+                if (bookmarks.isNotEmpty()) {
+                    attachDocumentOutline(outDoc, bookmarks)
+                }
                 if (isCancelled?.invoke() == true) {
                     throw NoteExporter.ExportCancelledException()
                 }
@@ -194,6 +210,127 @@ object PdfBoxVectorExporter {
                 outputStream.flush()
             }
         }
+    }
+
+    /**
+     * Vector-preserving merge of pages from two or more PDF files into [destFile].
+     * Preserves 100% of original vector text, fonts (deduplicated per source PDF), vector
+     * diagrams, and embedded images without rasterizing to JPEG.
+     */
+    fun mergePdfPagesVector(
+        sourcePages: List<Pair<String, Int>>,
+        destFile: File,
+        onPageDone: ((Int, Int) -> Unit)? = null,
+    ): Boolean {
+        if (sourcePages.isEmpty()) return false
+        val total = sourcePages.size
+        destFile.parentFile?.mkdirs()
+        val tmpFile = File(destFile.parentFile, "${destFile.name}.tmp")
+        val openDocs = LinkedHashMap<String, Pair<PDDocument, PDFCloneUtility>>()
+        val cachedForms = HashMap<Pair<String, Int>, CachedSourceForm>()
+        val copyBuf = ByteArray(16 * 1024)
+
+        try {
+            PDDocument(MemoryUsageSetting.setupMixed(MAX_MAIN_MEMORY_BYTES)).use { outDoc ->
+                for ((outIdx, pair) in sourcePages.withIndex()) {
+                    val (srcPath, srcPageIdx) = pair
+                    val srcFile = File(srcPath)
+                    if (!srcFile.exists() || srcPageIdx < 0) {
+                        outDoc.addPage(PDPage(PDRectangle.A4))
+                        onPageDone?.invoke(outIdx + 1, total)
+                        continue
+                    }
+                    val (srcDoc, cloner) = openDocs.getOrPut(srcPath) {
+                        val doc = PDDocument.load(srcFile, "", MemoryUsageSetting.setupMixed(12L * 1024L * 1024L))
+                        if (doc.isEncrypted) {
+                            doc.isAllSecurityToBeRemoved = true
+                        }
+                        doc to PDFCloneUtility(outDoc)
+                    }
+                    if (srcPageIdx !in 0 until srcDoc.numberOfPages) {
+                        outDoc.addPage(PDPage(PDRectangle.A4))
+                        onPageDone?.invoke(outIdx + 1, total)
+                        continue
+                    }
+
+                    val cached = cachedForms.getOrPut(srcPath to srcPageIdx) {
+                        importSourcePageAsForm(srcDoc, srcPageIdx, outDoc, cloner, copyBuf)
+                    }
+                    val normRot = ((cached.rotationDeg % 360) + 360) % 360
+                    val rawW = kotlin.math.abs(cached.urx - cached.llx).coerceAtLeast(1f)
+                    val rawH = kotlin.math.abs(cached.ury - cached.lly).coerceAtLeast(1f)
+                    val visW = if (normRot == 90 || normRot == 270) rawH else rawW
+                    val visH = if (normRot == 90 || normRot == 270) rawW else rawH
+
+                    val outPage = PDPage(PDRectangle(visW, visH))
+                    val resources = COSDictionary()
+                    val xObjects = COSDictionary()
+                    xObjects.setItem(COSName.getPDFName("BgPdf"), cached.formStream)
+                    resources.setItem(COSName.XOBJECT, xObjects)
+                    outPage.cosObject.setItem(COSName.RESOURCES, resources)
+
+                    val contentStream = outDoc.document.createCOSStream()
+                    contentStream.createOutputStream(COSName.FLATE_DECODE).use { os ->
+                        os.write("q 1 0 0 1 0 0 cm /BgPdf Do Q\n".toByteArray(StandardCharsets.US_ASCII))
+                    }
+                    outPage.cosObject.setItem(COSName.CONTENTS, contentStream)
+                    outDoc.addPage(outPage)
+                    onPageDone?.invoke(outIdx + 1, total)
+                }
+
+                FileOutputStream(tmpFile).use { fos ->
+                    outDoc.save(fos)
+                    fos.flush()
+                }
+            }
+            if (destFile.exists()) destFile.delete()
+            if (!tmpFile.renameTo(destFile)) {
+                tmpFile.copyTo(destFile, overwrite = true)
+                tmpFile.delete()
+            }
+            return true
+        } catch (t: Throwable) {
+            runCatching { tmpFile.delete() }
+            throw t
+        } finally {
+            for ((doc, _) in openDocs.values) {
+                runCatching { doc.close() }
+            }
+        }
+    }
+
+    private fun attachDocumentOutline(
+        outDoc: PDDocument,
+        bookmarks: List<PdfBookmarkItem>,
+    ) {
+        val valid = bookmarks.filter {
+            it.title.isNotBlank() && it.targetPageIndex in 0 until outDoc.numberOfPages
+        }
+        if (valid.isEmpty()) return
+
+        val outline = PDDocumentOutline()
+        outDoc.documentCatalog.documentOutline = outline
+
+        // Stack of (level, PDOutlineItem) to preserve nested hierarchy cleanly
+        val parentStack = ArrayDeque<Pair<Int, PDOutlineItem>>()
+        for (bm in valid) {
+            val item = PDOutlineItem().apply {
+                title = bm.title.trim().take(160)
+                destination = PDPageFitDestination().apply {
+                    page = outDoc.getPage(bm.targetPageIndex)
+                }
+            }
+            while (parentStack.isNotEmpty() && parentStack.last().first >= bm.level) {
+                parentStack.removeLast()
+            }
+            if (parentStack.isEmpty()) {
+                outline.addLast(item)
+            } else {
+                parentStack.last().second.addLast(item)
+            }
+            parentStack.addLast(bm.level to item)
+        }
+        outline.openNode()
     }
 
     private fun importSourcePageAsForm(

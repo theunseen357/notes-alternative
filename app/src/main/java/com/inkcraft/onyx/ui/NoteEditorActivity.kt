@@ -288,12 +288,19 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     }
 
     private var pendingExportQuality: PdfExportQuality = PdfExportQuality.STANDARD
+    private var pendingExportSelectedPages: Set<Int>? = null
 
     private val savePdfDocumentLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/pdf"),
     ) { uri: Uri? ->
+        val selPages = pendingExportSelectedPages
+        pendingExportSelectedPages = null
         if (uri != null) {
-            exportNotebookToPdf(destinationUri = uri, quality = pendingExportQuality)
+            exportNotebookToPdf(
+                destinationUri = uri,
+                quality = pendingExportQuality,
+                selectedPageIndices = selPages,
+            )
         }
     }
 
@@ -1230,6 +1237,15 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
         // Unified Lasso Action Bar listeners
         binding.btnLassoCrop.setOnClickListener { launchCropForSelectedImage() }
+        binding.btnLassoLock.setOnClickListener {
+            val newLocked = binding.lassoOverlay.toggleLockSelectedImages() ?: return@setOnClickListener
+            val msg = if (newLocked) {
+                "Image locked in background (tap in Lasso to unlock)"
+            } else {
+                "Image unlocked"
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+        }
         binding.btnLassoStyle.setOnClickListener { showLassoStrokeStyleDialog() }
         binding.btnLassoHeading.setOnClickListener { showAddLassoHeadingDialog() }
         binding.btnLassoRotate90.setOnClickListener {
@@ -2276,6 +2292,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
         if (summary.isEmpty) {
             binding.btnLassoCrop.visibility = View.GONE
+            binding.btnLassoLock.visibility = View.GONE
             binding.btnLassoStyle.visibility = View.GONE
             binding.btnLassoHeading.visibility = View.GONE
             binding.btnLassoRotate90.visibility = View.GONE
@@ -2296,7 +2313,27 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             return
         }
         binding.lassoActionBar.visibility = View.VISIBLE
+        if (summary.isLockedSelection) {
+            binding.btnLassoPaste.visibility = View.GONE
+            binding.btnLassoCrop.visibility = View.GONE
+            binding.btnLassoStyle.visibility = View.GONE
+            binding.btnLassoHeading.visibility = View.GONE
+            binding.btnLassoRotate90.visibility = View.GONE
+            binding.btnLassoFlipH.visibility = View.GONE
+            binding.btnLassoFlipV.visibility = View.GONE
+            binding.btnLassoCut.visibility = View.GONE
+            binding.btnLassoDuplicate.visibility = View.GONE
+            binding.btnLassoCopy.visibility = View.GONE
+            binding.btnLassoDelete.visibility = View.GONE
+            binding.btnLassoLock.visibility = View.VISIBLE
+            binding.btnLassoLock.text = "Unlock"
+            positionLassoActionBarNearSelection()
+            refreshLassoActionBarOnEink()
+            return
+        }
         binding.btnLassoCrop.visibility = if (summary.singleSelectedImage != null) View.VISIBLE else View.GONE
+        binding.btnLassoLock.visibility = if (summary.imageCount > 0) View.VISIBLE else View.GONE
+        binding.btnLassoLock.text = "Lock"
         binding.btnLassoStyle.visibility = if (summary.strokeCount > 0) View.VISIBLE else View.GONE
         binding.btnLassoHeading.visibility = if (summary.strokeCount > 0) View.VISIBLE else View.GONE
         binding.btnLassoRotate90.visibility = View.VISIBLE
@@ -3741,6 +3778,10 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             dialog.dismiss()
             showEditCurrentPageTitleDialog()
         }
+        sheetBinding.btnSearchNotebookText.setOnClickListener {
+            dialog.dismiss()
+            launchFullScreenPageOverview(PageOverviewActivity.TAB_SEARCH)
+        }
 
         fun syncRefreshSegments() {
             val enabled = penBundle.isEnablePenUpRefresh
@@ -4119,6 +4160,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         sheetBinding.sectionLibraryPrefs.visibility = View.GONE
         sheetBinding.sectionAppUpdates.visibility = View.GONE
         sheetBinding.sectionLibraryBackup.visibility = View.GONE
+        sheetBinding.rowGoogleDriveSync.visibility = View.GONE
 
         fun syncSheetState() {
             val hasCustomNb = StorageSettings.getNotebookFolderUri(this) != null
@@ -4330,6 +4372,12 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 subtitle = "Jump between PDF chapters, titled pages, and bookmarks",
             ) {
                 launchFullScreenPageOverview(PageOverviewActivity.TAB_OUTLINE)
+            },
+            EditorialSheetHelper.SheetAction(
+                title = "Search PDF & Notebook Text",
+                subtitle = "Find Hebrew or English keywords across all pages",
+            ) {
+                launchFullScreenPageOverview(PageOverviewActivity.TAB_SEARCH)
             },
         )
         showCustomDialogPausingRawDrawing(
@@ -5060,34 +5108,41 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             title = "Share PDF via QR Code",
             subtitle = "Saves to $targetPathPreview & shares over Wi-Fi",
             badge = "QR",
-        ) { q -> exportNotebookPdfViaQr(q) }
+        ) { q, selPages -> exportNotebookPdfViaQr(q, selPages) }
 
         actions += EditorialSheetHelper.PdfExportAction(
             title = "Save PDF Locally (By Folder)",
             subtitle = targetPathPreview,
             badge = "LOCAL",
-        ) { q -> exportNotebookToDefaultFolder(q) }
+        ) { q, selPages -> exportNotebookToDefaultFolder(q, selPages) }
 
         actions += EditorialSheetHelper.PdfExportAction(
             title = "Save PDF to Custom Location...",
             subtitle = "Pick a one-off folder or filename manually",
-        ) { q ->
+        ) { q, selPages ->
             pendingExportQuality = q
+            pendingExportSelectedPages = selPages
             savePdfDocumentLauncher.launch("${nb.title}.pdf")
         }
         actions += EditorialSheetHelper.PdfExportAction(
             title = "Export & Share PDF",
             subtitle = "Quick Share, email, messaging, or Drive",
-        ) { q -> exportNotebookToPdf(destinationUri = null, quality = q) }
+        ) { q, selPages -> exportNotebookToPdf(destinationUri = null, quality = q, selectedPageIndices = selPages) }
         actions += EditorialSheetHelper.PdfExportAction(
             title = "Export Current Page as PNG",
             subtitle = "High-resolution single-page image",
-        ) { exportCurrentPagePng() }
+        ) { _, _ -> exportCurrentPagePng() }
         actions += EditorialSheetHelper.PdfExportAction(
             title = if (defaultTree != null) "Change Default PDF Export Folder" else "Choose Custom PDF Export Folder",
             subtitle = "Current: $folderLabel",
-        ) { pickPdfExportFolderLauncher.launch(defaultTree) }
+        ) { _, _ -> pickPdfExportFolderLauncher.launch(defaultTree) }
 
+        val editorW = penManager.canvasWidth.takeIf { it > 0 } ?: 1754
+        val editorH = if (isContinuousNotebook) {
+            penManager.continuousA4PageHeight
+        } else {
+            penManager.getLogicalPageHeight(penManager.canvasHeight).takeIf { it > 0 } ?: 2480
+        }
         showCustomDialogPausingRawDrawing(
             EditorialSheetHelper.buildPdfExportSheetDialog(
                 activity = this,
@@ -5098,15 +5153,23 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 onQualityChanged = { q -> AppUiPrefs.setPdfExportQuality(this, q) },
                 actions = actions,
                 closeText = "Cancel",
+                pages = pages.toList(),
+                pdfPath = nb.pdfPath,
+                repository = repository,
+                currentPageIndex = currentPageIdx,
+                editorWidthPx = editorW,
+                editorHeightPx = editorH,
+                onOpenSubDialog = { sub -> showCustomDialogPausingRawDrawing(sub) },
             ),
         )
     }
 
     private fun exportNotebookPdfViaQr(
         quality: PdfExportQuality = AppUiPrefs.getPdfExportQuality(this),
+        selectedPageIndices: Set<Int>? = null,
     ) {
         val nb = notebook ?: return
-        val totalPages = pages.size.coerceAtLeast(1)
+        val totalPages = (selectedPageIndices?.size ?: pages.size).coerceAtLeast(1)
         val folderLabel = StorageSettings.getPdfExportFolderLabel(this)
         saveCurrentPageAsync {
             val progress = EditorialSheetHelper.buildExportProgressSheetDialog(
@@ -5127,6 +5190,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                         fallbackWidthPx = penManager.canvasWidth,
                         fallbackHeightPx = penManager.getLogicalPageHeight(penManager.canvasHeight),
                         quality = quality,
+                        selectedPageIndices = selectedPageIndices,
                         isCancelled = { progress.isCancelled },
                         onProgress = { done, total ->
                             progress.updateProgress(done, total)
@@ -5170,10 +5234,11 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
     private fun exportNotebookToDefaultFolder(
         quality: PdfExportQuality = AppUiPrefs.getPdfExportQuality(this),
+        selectedPageIndices: Set<Int>? = null,
     ) {
         val nb = notebook ?: return
         val label = StorageSettings.getPdfExportFolderLabel(this)
-        val totalPages = pages.size.coerceAtLeast(1)
+        val totalPages = (selectedPageIndices?.size ?: pages.size).coerceAtLeast(1)
         saveCurrentPageAsync {
             val progress = EditorialSheetHelper.buildExportProgressSheetDialog(
                 activity = this,
@@ -5193,6 +5258,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                         fallbackWidthPx = penManager.canvasWidth,
                         fallbackHeightPx = penManager.getLogicalPageHeight(penManager.canvasHeight),
                         quality = quality,
+                        selectedPageIndices = selectedPageIndices,
                         isCancelled = { progress.isCancelled },
                         onProgress = { done, total ->
                             progress.updateProgress(done, total)
@@ -5225,9 +5291,10 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     private fun exportNotebookToPdf(
         destinationUri: Uri?,
         quality: PdfExportQuality = AppUiPrefs.getPdfExportQuality(this),
+        selectedPageIndices: Set<Int>? = null,
     ) {
         val nb = notebook ?: return
-        val totalPages = pages.size.coerceAtLeast(1)
+        val totalPages = (selectedPageIndices?.size ?: pages.size).coerceAtLeast(1)
         saveCurrentPageAsync {
             val progress = EditorialSheetHelper.buildExportProgressSheetDialog(
                 activity = this,
@@ -5248,6 +5315,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                         fallbackHeightPx = penManager.getLogicalPageHeight(penManager.canvasHeight),
                         destinationUri = destinationUri,
                         quality = quality,
+                        selectedPageIndices = selectedPageIndices,
                         isCancelled = { progress.isCancelled },
                         onProgress = { done, total ->
                             progress.updateProgress(done, total)

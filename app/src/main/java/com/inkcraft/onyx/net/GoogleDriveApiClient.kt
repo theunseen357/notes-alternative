@@ -1,0 +1,284 @@
+package com.inkcraft.onyx.net
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+
+/**
+ * Lightweight, zero-dependency Google Drive REST API v3 client over standard `HttpsURLConnection`.
+ * Supports nested folder-tree creation (`Notes Alternative/Notebooks/<Folder>/<Subfolder>/...`),
+ * atomic multipart file create/update, recursive folder listing, and file downloads.
+ */
+object GoogleDriveApiClient {
+
+    const val MIME_FOLDER = "application/vnd.google-apps.folder"
+    private const val API_BASE = "https://www.googleapis.com/drive/v3"
+    private const val UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3"
+
+    data class DriveRemoteFile(
+        val id: String,
+        val name: String,
+        val mimeType: String,
+        val relativeFolderPath: String?,
+        val modifiedTimeIso: String?,
+    )
+
+    /** Escapes single quotes and backslashes for Drive v3 query strings (`name = '...'`). */
+    fun escapeDriveQueryLiteral(raw: String): String {
+        return raw.replace("\\", "\\\\").replace("'", "\\'")
+    }
+
+    /** Builds a spec-compliant RFC 2387 `multipart/related` body for Drive v3 uploads. */
+    fun buildMultipartRelatedBody(
+        metadataJson: String,
+        mimeType: String,
+        contentBytes: ByteArray,
+        boundary: String,
+    ): ByteArray {
+        val baos = ByteArrayOutputStream(metadataJson.length + contentBytes.size + 256)
+        fun writeAscii(s: String) = baos.write(s.toByteArray(StandardCharsets.UTF_8))
+        writeAscii("--$boundary\r\n")
+        writeAscii("Content-Type: application/json; charset=UTF-8\r\n\r\n")
+        writeAscii(metadataJson)
+        writeAscii("\r\n--$boundary\r\n")
+        writeAscii("Content-Type: $mimeType\r\n\r\n")
+        baos.write(contentBytes)
+        writeAscii("\r\n--$boundary--\r\n")
+        return baos.toByteArray()
+    }
+
+    fun fetchUserEmail(accessToken: String): String? {
+        val json = getJson(accessToken, "$API_BASE/about?fields=user(emailAddress,displayName)")
+        val user = json.optJSONObject("user") ?: return null
+        return user.optString("emailAddress").takeIf { it.isNotBlank() }
+            ?: user.optString("displayName").takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Ensures a nested folder chain such as `["Notes Alternative", "Notebooks", "University", "EE"]`
+     * exists in Google Drive, caching `(parentId, name) -> folderId` across calls.
+     */
+    fun ensureFolderPath(
+        accessToken: String,
+        segments: List<String>,
+        folderCache: MutableMap<String, String>,
+    ): String {
+        var parentId = "root"
+        for (rawSeg in segments) {
+            val seg = rawSeg.trim()
+            if (seg.isEmpty()) continue
+            val cacheKey = "$parentId/$seg"
+            val cached = folderCache[cacheKey]
+            if (cached != null) {
+                parentId = cached
+                continue
+            }
+            val found = findChildByName(accessToken, parentId, seg, onlyFolder = true)
+            val id = found ?: createFolder(accessToken, parentId, seg)
+            folderCache[cacheKey] = id
+            parentId = id
+        }
+        return parentId
+    }
+
+    fun findChildByName(
+        accessToken: String,
+        parentId: String,
+        name: String,
+        onlyFolder: Boolean,
+    ): String? {
+        val escName = escapeDriveQueryLiteral(name)
+        val escParent = escapeDriveQueryLiteral(parentId)
+        val mimeFilter = if (onlyFolder) {
+            " and mimeType = '$MIME_FOLDER'"
+        } else {
+            " and mimeType != '$MIME_FOLDER'"
+        }
+        val q = "name = '$escName' and '$escParent' in parents$mimeFilter and trashed = false"
+        val url = "$API_BASE/files?q=${enc(q)}&fields=files(id,name)&pageSize=1&spaces=drive"
+        val json = getJson(accessToken, url)
+        val files = json.optJSONArray("files") ?: return null
+        return if (files.length() > 0) files.getJSONObject(0).optString("id").takeIf { it.isNotBlank() } else null
+    }
+
+    fun createFolder(accessToken: String, parentId: String, name: String): String {
+        val meta = JSONObject().apply {
+            put("name", name)
+            put("mimeType", MIME_FOLDER)
+            put("parents", JSONArray().put(parentId))
+        }
+        val resp = requestJson(
+            method = "POST",
+            accessToken = accessToken,
+            url = "$API_BASE/files?fields=id",
+            contentType = "application/json; charset=UTF-8",
+            bodyBytes = meta.toString().toByteArray(StandardCharsets.UTF_8),
+        )
+        return resp.optString("id").takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Google Drive did not return created folder ID for $name")
+    }
+
+    /**
+     * Creates or updates [fileName] inside [parentFolderId] using a single multipart/related upload.
+     * Returns the resulting Drive file ID.
+     */
+    fun upsertFile(
+        accessToken: String,
+        parentFolderId: String,
+        fileName: String,
+        mimeType: String,
+        contentBytes: ByteArray,
+    ): String {
+        val existingId = findChildByName(accessToken, parentFolderId, fileName, onlyFolder = false)
+        val boundary = "notesalt_${System.nanoTime()}"
+        val meta = JSONObject().apply {
+            put("name", fileName)
+            put("mimeType", mimeType)
+            if (existingId == null) {
+                put("parents", JSONArray().put(parentFolderId))
+            }
+        }
+        val body = buildMultipartRelatedBody(meta.toString(), mimeType, contentBytes, boundary)
+        val endpoint = if (existingId != null) {
+            "$UPLOAD_BASE/files/${enc(existingId)}?uploadType=multipart&fields=id"
+        } else {
+            "$UPLOAD_BASE/files?uploadType=multipart&fields=id"
+        }
+        val method = if (existingId != null) "PATCH" else "POST"
+        val resp = requestJson(
+            method = method,
+            accessToken = accessToken,
+            url = endpoint,
+            contentType = "multipart/related; boundary=$boundary",
+            bodyBytes = body,
+        )
+        return resp.optString("id").takeIf { it.isNotBlank() } ?: (existingId ?: "")
+    }
+
+    /**
+     * Recursively lists all non-folder files under [folderId], preserving each file's nested
+     * relative folder path (e.g. `"University/EE"`).
+     */
+    fun listFilesRecursive(
+        accessToken: String,
+        folderId: String,
+        relativePrefix: String = "",
+        maxDepth: Int = 8,
+    ): List<DriveRemoteFile> {
+        if (maxDepth <= 0) return emptyList()
+        val out = ArrayList<DriveRemoteFile>()
+        val subFolders = ArrayList<Pair<String, String>>()
+        val escParent = escapeDriveQueryLiteral(folderId)
+        val q = "'$escParent' in parents and trashed = false"
+
+        var pageToken: String? = null
+        do {
+            val tokenParam = if (!pageToken.isNullOrBlank()) "&pageToken=${enc(pageToken)}" else ""
+            val url = "$API_BASE/files?q=${enc(q)}&fields=nextPageToken,files(id,name,mimeType,modifiedTime)&pageSize=200$tokenParam"
+            val json = getJson(accessToken, url)
+            val files = json.optJSONArray("files")
+            if (files != null) {
+                for (i in 0 until files.length()) {
+                    val obj = files.getJSONObject(i)
+                    val id = obj.optString("id")
+                    val name = obj.optString("name")
+                    val mime = obj.optString("mimeType")
+                    val mod = obj.optString("modifiedTime").takeIf { it.isNotBlank() }
+                    if (id.isBlank() || name.isBlank()) continue
+                    if (mime == MIME_FOLDER) {
+                        val nextPrefix = if (relativePrefix.isEmpty()) name else "$relativePrefix/$name"
+                        subFolders += id to nextPrefix
+                    } else {
+                        out += DriveRemoteFile(
+                            id = id,
+                            name = name,
+                            mimeType = mime,
+                            relativeFolderPath = relativePrefix.ifBlank { null },
+                            modifiedTimeIso = mod,
+                        )
+                    }
+                }
+            }
+            pageToken = json.optString("nextPageToken").takeIf { it.isNotBlank() }
+        } while (!pageToken.isNullOrBlank())
+
+        for ((subId, subPath) in subFolders) {
+            out += listFilesRecursive(accessToken, subId, subPath, maxDepth - 1)
+        }
+        return out
+    }
+
+    fun downloadFileBytes(accessToken: String, fileId: String): ByteArray {
+        val conn = (URL("$API_BASE/files/${enc(fileId)}?alt=media").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 20_000
+            readTimeout = 60_000
+            setRequestProperty("Authorization", "Bearer $accessToken")
+        }
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val err = conn.errorStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
+                throw IllegalStateException("Google Drive download failed (HTTP $code): ${err.take(180)}")
+            }
+            return conn.inputStream.use { it.readBytes() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun getJson(accessToken: String, url: String): JSONObject {
+        return requestJson("GET", accessToken, url, null, null)
+    }
+
+    private fun requestJson(
+        method: String,
+        accessToken: String,
+        url: String,
+        contentType: String?,
+        bodyBytes: ByteArray?,
+    ): JSONObject {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            // Standard HttpURLConnection on Android API 26+ supports PATCH via X-HTTP-Method-Override if needed
+            if (method == "PATCH") {
+                requestMethod = "POST"
+                setRequestProperty("X-HTTP-Method-Override", "PATCH")
+            } else {
+                requestMethod = method
+            }
+            connectTimeout = 20_000
+            readTimeout = 60_000
+            setRequestProperty("Authorization", "Bearer $accessToken")
+            setRequestProperty("Accept", "application/json")
+            if (contentType != null) {
+                setRequestProperty("Content-Type", contentType)
+            }
+            if (bodyBytes != null) {
+                doOutput = true
+            }
+        }
+        try {
+            if (bodyBytes != null) {
+                conn.outputStream.use { it.write(bodyBytes) }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                val msg = runCatching {
+                    JSONObject(text).optJSONObject("error")?.optString("message")
+                }.getOrNull().orEmpty().ifBlank { "HTTP $code" }
+                throw IllegalStateException("Google Drive API error: $msg")
+            }
+            return if (text.isBlank()) JSONObject() else JSONObject(text)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun enc(v: String): String = URLEncoder.encode(v, "UTF-8")
+}
