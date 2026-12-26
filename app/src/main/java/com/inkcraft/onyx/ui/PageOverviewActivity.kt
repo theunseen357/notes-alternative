@@ -1,6 +1,8 @@
 package com.inkcraft.onyx.ui
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -23,6 +25,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -108,6 +111,8 @@ class PageOverviewActivity : AppCompatActivity() {
     private var handwritingModelStatus: HandwritingOcrEngine.ModelStatus? = null
     private var handwritingDownloadInFlight: Boolean = false
     private var handwritingDownloadMessage: String = ""
+    private var lastHandwritingOcrError: String? = null
+    private var lastHandwritingIndexedLines: Int = 0
 
     private val adapter = PageOverviewAdapter()
     private val outlineListAdapter = OutlineListAdapter()
@@ -479,10 +484,14 @@ class PageOverviewActivity : AppCompatActivity() {
                         binding.overviewSearchGrid.visibility = View.GONE
                         binding.overviewEmptyState.visibility = View.VISIBLE
                         binding.txtOverviewEmptyTitle.text = "No Matches Found"
-                        binding.txtOverviewEmptySub.text = if (hwReady) {
-                            "Try a shorter keyword or check spelling."
-                        } else {
-                            "Tap 'Download HE + EN' above to search inside your handwritten notes offline."
+                        val ocrErr = lastHandwritingOcrError
+                        binding.txtOverviewEmptySub.text = when {
+                            !ocrErr.isNullOrBlank() ->
+                                "Handwriting OCR reported: $ocrErr"
+                            hwReady ->
+                                "Try a shorter keyword or tap 'Models' -> 'View Recognized Text' to inspect what OCR reads on your page."
+                            else ->
+                                "Tap 'Download HE + EN' above to search inside your handwritten notes offline."
                         }
                     }
                     else -> {
@@ -539,9 +548,9 @@ class PageOverviewActivity : AppCompatActivity() {
                 if (searchGeneration.get() != gen) return@execute
 
                 val hwStatus = HandwritingOcrEngine.queryModelStatus()
-                val handwritingHits = if (hwStatus.anyDownloaded && nbId.isNotBlank()) {
-                    runCatching {
-                        HandwritingOcrEngine.searchNotebookHandwriting(
+                val hwReport = if (hwStatus.anyDownloaded && nbId.isNotBlank()) {
+                    try {
+                        HandwritingOcrEngine.searchNotebookHandwritingDetailed(
                             repository = repository,
                             notebookId = nbId,
                             pages = pagesSnap,
@@ -556,20 +565,36 @@ class PageOverviewActivity : AppCompatActivity() {
                             },
                             isCancelled = { searchGeneration.get() != gen },
                         )
-                    }.getOrDefault(emptyList())
+                    } catch (t: Throwable) {
+                        HandwritingOcrEngine.HandwritingSearchReport(
+                            hits = emptyList(),
+                            pagesScanned = 0,
+                            totalLinesIndexed = 0,
+                            lastError = "${t.javaClass.simpleName}: ${t.message ?: "OCR error"}",
+                        )
+                    }
                 } else {
-                    emptyList()
+                    HandwritingOcrEngine.HandwritingSearchReport(emptyList(), pagesScanned = 0, totalLinesIndexed = 0)
                 }
-                val combined = ArrayList<PdfTextSearchEngine.SearchHit>(pdfAndMetaHits.size + handwritingHits.size)
+                val combined = ArrayList<PdfTextSearchEngine.SearchHit>(pdfAndMetaHits.size + hwReport.hits.size)
                 combined += pdfAndMetaHits
-                combined += handwritingHits
+                combined += hwReport.hits
 
                 mainHandler.post {
                     if (isFinishing || isDestroyed || searchGeneration.get() != gen) return@post
                     handwritingModelStatus = hwStatus
+                    lastHandwritingOcrError = hwReport.lastError
+                    lastHandwritingIndexedLines = hwReport.totalLinesIndexed
                     searchInFlight = false
                     searchResults = combined
                     syncTabsAndContent(invalidateEink = true)
+                    if (!hwReport.lastError.isNullOrBlank()) {
+                        Toast.makeText(
+                            this,
+                            "Handwriting OCR: ${hwReport.lastError}",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
                 }
             } catch (t: Throwable) {
                 t.printStackTrace()
@@ -630,8 +655,15 @@ class PageOverviewActivity : AppCompatActivity() {
                 binding.btnHandwritingOcrAction.isEnabled = true
             }
             else -> {
-                binding.txtHandwritingOcrStatus.text =
-                    "Handwriting OCR: Offline ready (${status.shortLabel()})"
+                val err = lastHandwritingOcrError
+                binding.txtHandwritingOcrStatus.text = when {
+                    !err.isNullOrBlank() ->
+                        "OCR error: $err"
+                    lastHandwritingIndexedLines > 0 ->
+                        "Handwriting OCR: Offline (${status.shortLabel()})  •  $lastHandwritingIndexedLines lines indexed"
+                    else ->
+                        "Handwriting OCR: Offline ready (${status.shortLabel()})"
+                }
                 binding.btnHandwritingOcrAction.text = "Models"
                 binding.btnHandwritingOcrAction.setBackgroundResource(R.drawable.bg_editorial_pill_btn)
                 binding.btnHandwritingOcrAction.setTextColor(black)
@@ -648,6 +680,14 @@ class PageOverviewActivity : AppCompatActivity() {
             return
         }
         val items = mutableListOf<EditorialSheetHelper.SheetAction>()
+        val curIdx = currentPageIndex()
+        if (curIdx in pages.indices) {
+            items += EditorialSheetHelper.SheetAction(
+                title = "View Recognized Text (Page ${curIdx + 1})",
+                subtitle = "Inspect & copy what offline OCR reads on the current page",
+                onClick = { showRecognizedTextForCurrentPage(pages[curIdx], status.installedTags()) },
+            )
+        }
         if (!status.hebrewDownloaded) {
             items += EditorialSheetHelper.SheetAction(
                 title = "Download Hebrew Model (~20 MB)",
@@ -671,9 +711,14 @@ class PageOverviewActivity : AppCompatActivity() {
                     repository.clearNotebookOcrCache(nbId)
                     mainHandler.post {
                         if (isFinishing || isDestroyed) return@post
+                        lastHandwritingOcrError = null
+                        lastHandwritingIndexedLines = 0
                         Toast.makeText(this, "Handwriting index cleared — searching fresh...", Toast.LENGTH_SHORT).show()
                         if (lastSearchQuery.isNotBlank()) {
                             triggerNotebookSearch()
+                        } else {
+                            syncHandwritingOcrBarUi()
+                            refreshScreenOnEink()
                         }
                     }
                 }
@@ -689,6 +734,8 @@ class PageOverviewActivity : AppCompatActivity() {
                     mainHandler.post {
                         if (isFinishing || isDestroyed) return@post
                         handwritingModelStatus = updated
+                        lastHandwritingOcrError = null
+                        lastHandwritingIndexedLines = 0
                         syncTabsAndContent(invalidateEink = true)
                         Toast.makeText(this, "Offline handwriting models removed", Toast.LENGTH_SHORT).show()
                     }
@@ -700,6 +747,169 @@ class PageOverviewActivity : AppCompatActivity() {
             title = "Offline Handwriting OCR (${status.shortLabel()})",
             actions = items,
         ).show()
+    }
+
+    private fun showRecognizedTextForCurrentPage(page: PageRecord, languageTags: List<String>) {
+        Toast.makeText(this, "Reading handwriting on Page ${page.pageIndex + 1}...", Toast.LENGTH_SHORT).show()
+        ioExecutor.execute {
+            val inspection = try {
+                HandwritingOcrEngine.inspectPageHandwritingOcr(repository, page, languageTags)
+            } catch (t: Throwable) {
+                HandwritingOcrEngine.PageOcrInspection(
+                    pageIndex = page.pageIndex,
+                    pageWidthPx = page.widthPx.toFloat(),
+                    pageHeightPx = page.heightPx.toFloat(),
+                    rawStrokeCount = 0,
+                    textChunkCount = 0,
+                    linesByLanguage = emptyMap(),
+                    errorsByLanguage = mapOf("OCR" to "${t.javaClass.simpleName}: ${t.message ?: "Error"}"),
+                )
+            }
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                presentPageOcrInspectionDialog(inspection)
+            }
+        }
+    }
+
+    private fun presentPageOcrInspectionDialog(inspection: HandwritingOcrEngine.PageOcrInspection) {
+        val dp = resources.displayMetrics.density
+        val black = ContextCompat.getColor(this, R.color.black)
+        val white = ContextCompat.getColor(this, R.color.white)
+        val muted = ContextCompat.getColor(this, R.color.eink_muted)
+
+        val sb = StringBuilder()
+        val copyLines = ArrayList<String>()
+        sb.append("Canvas: ${inspection.pageWidthPx.toInt()}x${inspection.pageHeightPx.toInt()} px")
+            .append("  •  Strokes: ${inspection.rawStrokeCount}")
+            .append("  •  Detected text lines: ${inspection.textChunkCount}\n")
+
+        if (inspection.rawStrokeCount == 0) {
+            sb.append("\nNo handwritten strokes are saved on this page.")
+        } else {
+            val allLangs = (inspection.linesByLanguage.keys + inspection.errorsByLanguage.keys).distinct()
+            for (lang in allLangs) {
+                val label = when (lang) {
+                    HandwritingOcrEngine.LANG_HE -> "Hebrew (he)"
+                    HandwritingOcrEngine.LANG_EN -> "English (en-US)"
+                    else -> lang
+                }
+                sb.append("\n[$label]\n")
+                val err = inspection.errorsByLanguage[lang]
+                if (!err.isNullOrBlank()) {
+                    sb.append("Error: $err\n")
+                }
+                val lines = inspection.linesByLanguage[lang].orEmpty()
+                if (lines.isEmpty()) {
+                    if (err.isNullOrBlank()) {
+                        sb.append("(No text recognized)\n")
+                    }
+                } else {
+                    lines.forEachIndexed { idx, line ->
+                        val top = line.candidates.firstOrNull().orEmpty()
+                        val alts = line.candidates.drop(1).take(2)
+                        sb.append("${idx + 1}. $top")
+                        if (alts.isNotEmpty()) {
+                            sb.append("  [alt: ${alts.joinToString(" | ")}]")
+                        }
+                        sb.append("\n")
+                        if (top.isNotEmpty()) copyLines += top
+                    }
+                }
+            }
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_editorial_sheet)
+        }
+        val dialogHolder = arrayOfNulls<AlertDialog>(1)
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((20 * dp).toInt(), (16 * dp).toInt(), (16 * dp).toInt(), (14 * dp).toInt())
+        }
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titleCol.addView(TextView(this).apply {
+            text = "Recognized Text  •  Page ${inspection.pageIndex + 1}"
+            textSize = 16f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+        })
+        titleCol.addView(TextView(this).apply {
+            text = "100% offline ML Kit Digital Ink readout"
+            textSize = 12f
+            setTextColor(muted)
+        })
+        header.addView(titleCol)
+        header.addView(TextView(this).apply {
+            text = "Close"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+            setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+            setPadding((14 * dp).toInt(), (7 * dp).toInt(), (14 * dp).toInt(), (7 * dp).toInt())
+            setOnClickListener { dialogHolder[0]?.dismiss() }
+        })
+        root.addView(header)
+
+        root.addView(View(this).apply {
+            setBackgroundColor(0xFFCCCCCC.toInt())
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (1 * dp).toInt().coerceAtLeast(1))
+        })
+
+        val scroll = ScrollView(this).apply {
+            overScrollMode = View.OVER_SCROLL_NEVER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f,
+            )
+        }
+        val bodyText = TextView(this).apply {
+            text = sb.toString().trim()
+            textSize = 13.5f
+            setTextColor(black)
+            setLineSpacing(4 * dp, 1f)
+            setTextIsSelectable(true)
+            setPadding((20 * dp).toInt(), (14 * dp).toInt(), (20 * dp).toInt(), (16 * dp).toInt())
+        }
+        scroll.addView(bodyText)
+        root.addView(scroll)
+
+        if (copyLines.isNotEmpty()) {
+            root.addView(View(this).apply {
+                setBackgroundColor(0xFFCCCCCC.toInt())
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (1 * dp).toInt().coerceAtLeast(1))
+            })
+            val footer = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+                setPadding((20 * dp).toInt(), (12 * dp).toInt(), (20 * dp).toInt(), (14 * dp).toInt())
+            }
+            footer.addView(TextView(this).apply {
+                text = "Copy Text"
+                textSize = 13f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(white)
+                setBackgroundResource(R.drawable.bg_island_active)
+                setPadding((18 * dp).toInt(), (9 * dp).toInt(), (18 * dp).toInt(), (9 * dp).toInt())
+                setOnClickListener {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("Recognized Handwriting", copyLines.joinToString("\n")))
+                    Toast.makeText(this@PageOverviewActivity, "Recognized text copied", Toast.LENGTH_SHORT).show()
+                }
+            })
+            root.addView(footer)
+        }
+
+        val dialog = EditorialSheetHelper.createSheetDialog(this, root, maxWidthDp = 560, widthFraction = 0.88f)
+        dialogHolder[0] = dialog
+        dialog.show()
     }
 
     private fun startDownloadHandwritingModels(tags: List<String>) {

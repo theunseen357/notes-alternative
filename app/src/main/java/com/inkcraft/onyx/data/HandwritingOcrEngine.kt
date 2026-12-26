@@ -14,6 +14,7 @@ import com.google.mlkit.vision.digitalink.recognition.WritingArea
 import com.inkcraft.onyx.model.PageRecord
 import com.inkcraft.onyx.pen.data.ShapeFactory
 import com.inkcraft.onyx.pen.shape.Shape
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.max
@@ -24,8 +25,14 @@ import kotlin.math.min
  * Digital Ink Recognition (`he` Hebrew + `en-US` English), backed by a persistent per-page
  * SQLite cache (`page_ocr_index`) invalidated automatically whenever `page.updatedAt` changes.
  *
- * All line-segmentation, candidate-matching, fuzzy search, sub-line word highlight estimation,
- * and cache serialization helpers are pure Kotlin with zero Android dependencies for JUnit testing.
+ * Key recognition accuracy & reliability safeguards:
+ *  - Uses ML Kit's canonical `WritingArea(0, 0)` auto-normalization (`recognizer.recognize(ink)`)
+ *    instead of tight ink bounding boxes so letter scale and aspect ratio are never distorted.
+ *  - Re-normalizes per-chunk stroke timestamps to clean monotonic milliseconds starting at 0 ms,
+ *    preventing Unix-epoch / multi-minute-pause float spikes from confusing ML Kit's RNN.
+ *  - Dynamically scales line-band height for both dense lecture notes and large headings/test words.
+ *  - Never poisons SQLite cache rows when recognition throws an error, and surfaces concise
+ *    diagnostics + per-page recognized-text inspection directly to the Search UI.
  */
 object HandwritingOcrEngine {
 
@@ -33,10 +40,15 @@ object HandwritingOcrEngine {
     const val LANG_EN = "en-US"
     val SUPPORTED_LANGUAGES = listOf(LANG_HE, LANG_EN)
 
-    private const val MAX_CANDIDATES_PER_LINE = 4
+    private const val CACHE_FORMAT_VERSION = "v2"
+    private const val MAX_CANDIDATES_PER_LINE = 6
     private const val MAX_CHUNKS_PER_PAGE = 96
     private const val MAX_BOXES_PER_PAGE = 14
-    private const val MIN_POINT_STEP_SQ = 6.25f // 2.5 px decimation for fast ML Kit inference
+    private const val MIN_POINT_STEP_SQ = 4.0f // 2.0 px decimation keeps Hebrew & cursive loops crisp
+    private const val FIRST_CALL_TIMEOUT_SECONDS = 35L
+    private const val CHUNK_TIMEOUT_SECONDS = 15L
+    private const val DEFAULT_POINT_STEP_MS = 12L
+    private const val DEFAULT_STROKE_GAP_MS = 160L
 
     data class RawInkPoint(
         val x: Float,
@@ -80,6 +92,29 @@ object HandwritingOcrEngine {
         val matchBoxes: List<PdfTextSearchEngine.MatchBox>,
     )
 
+    data class HandwritingSearchReport(
+        val hits: List<PdfTextSearchEngine.SearchHit>,
+        val pagesScanned: Int,
+        val totalLinesIndexed: Int,
+        val lastError: String? = null,
+    )
+
+    data class PageOcrInspection(
+        val pageIndex: Int,
+        val pageWidthPx: Float,
+        val pageHeightPx: Float,
+        val rawStrokeCount: Int,
+        val textChunkCount: Int,
+        val linesByLanguage: Map<String, List<IndexedOcrLine>>,
+        val errorsByLanguage: Map<String, String>,
+    )
+
+    private data class ChunkRecognitionOutcome(
+        val lines: List<IndexedOcrLine>,
+        val firstError: String?,
+        val fatalInitError: Boolean = false,
+    )
+
     data class ModelStatus(
         val hebrewDownloaded: Boolean,
         val englishDownloaded: Boolean,
@@ -99,6 +134,8 @@ object HandwritingOcrEngine {
             else -> "Not downloaded"
         }
     }
+
+    internal fun cacheKeyForLanguage(languageTag: String): String = "$languageTag:$CACHE_FORMAT_VERSION"
 
     // ---- Offline ML Kit Model Management ----
 
@@ -186,24 +223,49 @@ object HandwritingOcrEngine {
         onProgress: ((indexedNow: Int, totalToIndex: Int) -> Unit)? = null,
         isCancelled: (() -> Boolean)? = null,
     ): List<PdfTextSearchEngine.SearchHit> {
+        return searchNotebookHandwritingDetailed(
+            repository = repository,
+            notebookId = notebookId,
+            pages = pages,
+            query = query,
+            onProgress = onProgress,
+            isCancelled = isCancelled,
+        ).hits
+    }
+
+    fun searchNotebookHandwritingDetailed(
+        repository: NoteRepository,
+        notebookId: String,
+        pages: List<PageRecord>,
+        query: String,
+        onProgress: ((indexedNow: Int, totalToIndex: Int) -> Unit)? = null,
+        isCancelled: (() -> Boolean)? = null,
+    ): HandwritingSearchReport {
         val normQuery = PdfTextSearchEngine.normalizeForSearch(query)
-        if (normQuery.isEmpty() || pages.isEmpty()) return emptyList()
+        if (normQuery.isEmpty() || pages.isEmpty()) {
+            return HandwritingSearchReport(emptyList(), pagesScanned = 0, totalLinesIndexed = 0)
+        }
 
         val status = queryModelStatus()
-        if (!status.anyDownloaded) return emptyList()
+        if (!status.anyDownloaded) {
+            return HandwritingSearchReport(emptyList(), pagesScanned = 0, totalLinesIndexed = 0)
+        }
 
         val targetLangs = chooseLanguagesForQuery(normQuery, status.installedTags())
-        if (targetLangs.isEmpty()) return emptyList()
+        if (targetLangs.isEmpty()) {
+            return HandwritingSearchReport(emptyList(), pagesScanned = 0, totalLinesIndexed = 0)
+        }
 
         val inkLengths = repository.listNotebookPageInkLengths(notebookId)
         val sortedPages = pages.sortedBy { it.pageIndex }
 
-        // Load SQLite caches per target language & determine which pages still need one-time OCR
+        // Load SQLite caches per versioned language key & determine which pages still need one-time OCR
         val cachesByLang = LinkedHashMap<String, MutableMap<String, List<IndexedOcrLine>>>()
         val unindexedTasks = ArrayList<Pair<PageRecord, String>>()
 
         for (lang in targetLangs) {
-            val cachedRows = repository.loadNotebookOcrCache(notebookId, lang)
+            val cacheKey = cacheKeyForLanguage(lang)
+            val cachedRows = repository.loadNotebookOcrCache(notebookId, cacheKey)
             val parsedMap = HashMap<String, List<IndexedOcrLine>>(cachedRows.size)
             for (page in sortedPages) {
                 val blobLen = inkLengths[page.id] ?: 0
@@ -221,45 +283,97 @@ object HandwritingOcrEngine {
             cachesByLang[lang] = parsedMap
         }
 
-        // Index only uncached / newly edited handwritten pages once, persisting immediately to SQLite
+        var lastError: String? = null
+
+        // Index only uncached / newly edited handwritten pages once, persisting ONLY error-free results
         if (unindexedTasks.isNotEmpty()) {
             val totalToIndex = unindexedTasks.size
             var done = 0
             val byLang = unindexedTasks.groupBy({ it.second }, { it.first })
             for ((lang, langPages) in byLang) {
-                if (isCancelled?.invoke() == true) return emptyList()
-                val model = buildModel(lang) ?: continue
-                val recognizer = runCatching {
+                if (isCancelled?.invoke() == true) {
+                    return HandwritingSearchReport(emptyList(), pagesScanned = done, totalLinesIndexed = 0)
+                }
+                val model = buildModel(lang)
+                if (model == null) {
+                    if (lastError == null) lastError = "Unavailable handwriting model ($lang)"
+                    done += langPages.size
+                    continue
+                }
+                val recognizerRes = runCatching {
                     DigitalInkRecognition.getClient(
                         DigitalInkRecognizerOptions.builder(model)
                             .setMaxResultCount(MAX_CANDIDATES_PER_LINE)
                             .build(),
                     )
-                }.getOrNull() ?: continue
+                }
+                val recognizer = recognizerRes.getOrNull()
+                if (recognizer == null) {
+                    if (lastError == null) {
+                        lastError = describeThrowable(recognizerRes.exceptionOrNull(), "Client init failed ($lang)")
+                    }
+                    done += langPages.size
+                    continue
+                }
+
+                val isRtlLang = (lang == LANG_HE)
+                val cacheKey = cacheKeyForLanguage(lang)
+                var isFirstCallForClient = true
                 try {
                     val langCache = cachesByLang.getOrPut(lang) { HashMap() }
                     for (page in langPages) {
-                        if (isCancelled?.invoke() == true) return emptyList()
+                        if (isCancelled?.invoke() == true) {
+                            return HandwritingSearchReport(emptyList(), pagesScanned = done, totalLinesIndexed = 0)
+                        }
                         done++
                         onProgress?.invoke(done, totalToIndex)
 
-                        val lines = runCatching {
+                        val outcome = try {
                             val shapes = repository.loadPageShapes(page.id)
-                            val pageW = page.widthPx.takeIf { it > 0 }?.toFloat() ?: 1754f
-                            val pageH = page.heightPx.takeIf { it > 0 }?.toFloat() ?: 2480f
                             val rawStrokes = extractRawInkStrokes(shapes)
+                            val (pageW, pageH) = resolveEffectivePageDimensions(page, rawStrokes)
                             val chunks = groupStrokesIntoLineChunks(rawStrokes, pageW, pageH)
-                            recognizeChunksWithClient(recognizer, chunks, isCancelled)
-                        }.getOrDefault(emptyList())
-                        if (isCancelled?.invoke() == true) return emptyList()
+                            val rec = recognizeChunksWithClient(
+                                recognizer = recognizer,
+                                chunks = chunks,
+                                isRtlLanguage = isRtlLang,
+                                firstCallPending = isFirstCallForClient,
+                                isCancelled = isCancelled,
+                            )
+                            if (chunks.isNotEmpty()) {
+                                isFirstCallForClient = false
+                            }
+                            rec
+                        } catch (t: Throwable) {
+                            ChunkRecognitionOutcome(
+                                lines = emptyList(),
+                                firstError = describeThrowable(t, "Page OCR failed"),
+                            )
+                        }
 
-                        langCache[page.id] = lines
-                        repository.savePageOcrCache(
-                            pageId = page.id,
-                            languageTag = lang,
-                            pageUpdatedAt = page.updatedAt,
-                            linesJson = serializeLinesJson(lines),
-                        )
+                        if (isCancelled?.invoke() == true) {
+                            return HandwritingSearchReport(emptyList(), pagesScanned = done, totalLinesIndexed = 0)
+                        }
+
+                        if (outcome.firstError != null && lastError == null) {
+                            lastError = outcome.firstError
+                        }
+
+                        langCache[page.id] = outcome.lines
+                        // Never poison the persistent cache with an empty row when recognition threw an error
+                        if (outcome.firstError == null) {
+                            repository.savePageOcrCache(
+                                pageId = page.id,
+                                languageTag = cacheKey,
+                                pageUpdatedAt = page.updatedAt,
+                                linesJson = serializeLinesJson(outcome.lines),
+                            )
+                        }
+
+                        if (outcome.fatalInitError) {
+                            // Avoid repeating the same model-initialization failure on every remaining page
+                            break
+                        }
                     }
                 } finally {
                     runCatching { recognizer.close() }
@@ -269,14 +383,18 @@ object HandwritingOcrEngine {
 
         // Match normalized query across cached lines for every page
         val hits = ArrayList<PdfTextSearchEngine.SearchHit>()
+        var totalLinesIndexed = 0
         for (page in sortedPages) {
-            if (isCancelled?.invoke() == true) return emptyList()
+            if (isCancelled?.invoke() == true) {
+                return HandwritingSearchReport(emptyList(), pagesScanned = sortedPages.size, totalLinesIndexed = totalLinesIndexed)
+            }
             val combinedBoxes = ArrayList<PdfTextSearchEngine.MatchBox>()
             var totalCount = 0
             var bestSnippet = ""
 
             for (lang in targetLangs) {
                 val lines = cachesByLang[lang]?.get(page.id).orEmpty()
+                totalLinesIndexed += lines.size
                 if (lines.isEmpty()) continue
                 val matched = matchIndexedLines(lines, normQuery) ?: continue
                 if (bestSnippet.isEmpty()) bestSnippet = matched.snippet
@@ -302,7 +420,102 @@ object HandwritingOcrEngine {
                 )
             }
         }
-        return hits
+        return HandwritingSearchReport(
+            hits = hits,
+            pagesScanned = sortedPages.size,
+            totalLinesIndexed = totalLinesIndexed,
+            lastError = lastError,
+        )
+    }
+
+    /**
+     * Runs a fresh (uncached) offline OCR pass on a single [page] for all requested [languageTags]
+     * so the user can inspect or copy the exact text recognized on their current page and see any
+     * recognizer error immediately without guesswork.
+     */
+    fun inspectPageHandwritingOcr(
+        repository: NoteRepository,
+        page: PageRecord,
+        languageTags: List<String>,
+    ): PageOcrInspection {
+        val shapes = repository.loadPageShapes(page.id)
+        val rawStrokes = extractRawInkStrokes(shapes)
+        val (pageW, pageH) = resolveEffectivePageDimensions(page, rawStrokes)
+        val chunks = groupStrokesIntoLineChunks(rawStrokes, pageW, pageH)
+
+        val linesByLang = LinkedHashMap<String, List<IndexedOcrLine>>()
+        val errorsByLang = LinkedHashMap<String, String>()
+
+        for (lang in languageTags) {
+            val model = buildModel(lang)
+            if (model == null) {
+                errorsByLang[lang] = "Model identifier unavailable ($lang)"
+                continue
+            }
+            val recognizerRes = runCatching {
+                DigitalInkRecognition.getClient(
+                    DigitalInkRecognizerOptions.builder(model)
+                        .setMaxResultCount(MAX_CANDIDATES_PER_LINE)
+                        .build(),
+                )
+            }
+            val recognizer = recognizerRes.getOrNull()
+            if (recognizer == null) {
+                errorsByLang[lang] = describeThrowable(recognizerRes.exceptionOrNull(), "Client init failed")
+                continue
+            }
+            try {
+                val outcome = recognizeChunksWithClient(
+                    recognizer = recognizer,
+                    chunks = chunks,
+                    isRtlLanguage = (lang == LANG_HE),
+                    firstCallPending = true,
+                    isCancelled = null,
+                )
+                linesByLang[lang] = outcome.lines
+                if (outcome.firstError != null) {
+                    errorsByLang[lang] = outcome.firstError
+                } else {
+                    repository.savePageOcrCache(
+                        pageId = page.id,
+                        languageTag = cacheKeyForLanguage(lang),
+                        pageUpdatedAt = page.updatedAt,
+                        linesJson = serializeLinesJson(outcome.lines),
+                    )
+                }
+            } finally {
+                runCatching { recognizer.close() }
+            }
+        }
+
+        return PageOcrInspection(
+            pageIndex = page.pageIndex,
+            pageWidthPx = pageW,
+            pageHeightPx = pageH,
+            rawStrokeCount = rawStrokes.size,
+            textChunkCount = chunks.size,
+            linesByLanguage = linesByLang,
+            errorsByLanguage = errorsByLang,
+        )
+    }
+
+    private fun resolveEffectivePageDimensions(
+        page: PageRecord,
+        strokes: List<RawInkStroke>,
+    ): Pair<Float, Float> {
+        var pageW = page.widthPx.takeIf { it > 0 }?.toFloat() ?: 1754f
+        var pageH = page.heightPx.takeIf { it > 0 }?.toFloat() ?: 2480f
+        if (strokes.isNotEmpty()) {
+            var maxX = 0f
+            var maxY = 0f
+            for (s in strokes) {
+                if (s.right > maxX) maxX = s.right
+                if (s.bottom > maxY) maxY = s.bottom
+            }
+            if (maxX > pageW * 1.05f) pageW = maxX
+            if (maxY > pageH * 1.05f) pageH = maxY
+        }
+        return pageW to pageH
     }
 
     private fun extractRawInkStrokes(shapes: List<Shape>): List<RawInkStroke> {
@@ -322,6 +535,7 @@ object HandwritingOcrEngine {
 
             for (i in pts.indices) {
                 val p = pts[i] ?: continue
+                if (!p.x.isFinite() || !p.y.isFinite()) continue
                 if (p.x < minX) minX = p.x
                 if (p.y < minY) minY = p.y
                 if (p.x > maxX) maxX = p.x
@@ -357,19 +571,36 @@ object HandwritingOcrEngine {
     private fun recognizeChunksWithClient(
         recognizer: DigitalInkRecognizer,
         chunks: List<StrokeLineChunk>,
+        isRtlLanguage: Boolean,
+        firstCallPending: Boolean,
         isCancelled: (() -> Boolean)?,
-    ): List<IndexedOcrLine> {
-        if (chunks.isEmpty()) return emptyList()
+    ): ChunkRecognitionOutcome {
+        if (chunks.isEmpty()) return ChunkRecognitionOutcome(emptyList(), firstError = null)
         val results = ArrayList<IndexedOcrLine>(chunks.size)
+        var firstError: String? = null
+        var isFirst = firstCallPending
+
         for (chunk in chunks) {
-            if (isCancelled?.invoke() == true) return emptyList()
-            val ink = buildMlKitInk(chunk) ?: continue
-            val w = (chunk.rawRight - chunk.rawLeft).coerceAtLeast(16f)
-            val h = (chunk.rawBottom - chunk.rawTop).coerceAtLeast(16f)
-            val recResult = runCatching {
-                val ctx = buildRecognitionContext(w, h)
-                Tasks.await(recognizer.recognize(ink, ctx), 10, TimeUnit.SECONDS)
-            }.getOrNull() ?: continue
+            if (isCancelled?.invoke() == true) {
+                return ChunkRecognitionOutcome(emptyList(), firstError = firstError)
+            }
+            val ink = buildMlKitInk(chunk, isRtlLanguage = isRtlLanguage) ?: continue
+            val timeoutSec = if (isFirst) FIRST_CALL_TIMEOUT_SECONDS else CHUNK_TIMEOUT_SECONDS
+            val recResult = try {
+                // Single-arg recognize(ink) uses ML Kit's canonical WritingArea(0, 0) + preContext("")
+                // so the native preprocessor auto-scales the ink without tight-box height distortion.
+                Tasks.await(recognizer.recognize(ink), timeoutSec, TimeUnit.SECONDS)
+            } catch (t: Throwable) {
+                val msg = describeThrowable(t, "Recognition failed")
+                if (firstError == null) firstError = msg
+                val fatal = isFirst && isFatalInitFailure(t)
+                if (fatal) {
+                    return ChunkRecognitionOutcome(results, firstError = firstError, fatalInitError = true)
+                }
+                isFirst = false
+                continue
+            }
+            isFirst = false
 
             val candidates = recResult.candidates
                 .mapNotNull { it.text?.trim()?.takeIf { t -> t.isNotEmpty() } }
@@ -385,45 +616,116 @@ object HandwritingOcrEngine {
                 )
             }
         }
-        return results
+        return ChunkRecognitionOutcome(results, firstError = firstError)
     }
 
-    private fun buildMlKitInk(chunk: StrokeLineChunk): Ink? {
-        if (chunk.strokes.isEmpty()) return null
+    private fun isFatalInitFailure(t: Throwable): Boolean {
+        var cur: Throwable? = t
+        while (cur != null) {
+            if (cur is UnsatisfiedLinkError) return true
+            val msg = cur.message.orEmpty()
+            if (msg.contains("initialization", ignoreCase = true) ||
+                msg.contains("model files", ignoreCase = true) ||
+                msg.contains("not downloaded", ignoreCase = true) ||
+                msg.contains("not been initialized", ignoreCase = true)
+            ) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
+    }
+
+    private fun describeThrowable(t: Throwable?, fallback: String): String {
+        if (t == null) return fallback
+        val unwrapped = if (t is ExecutionException && t.cause != null) t.cause!! else t
+        val root = generateSequence(unwrapped) { it.cause }.last()
+        val msg = unwrapped.message?.trim().orEmpty()
+        val rootMsg = root.message?.trim().orEmpty()
+        return when {
+            root !== unwrapped && rootMsg.isNotEmpty() ->
+                "${unwrapped.javaClass.simpleName}: $msg (${root.javaClass.simpleName}: $rootMsg)"
+            msg.isNotEmpty() -> "${unwrapped.javaClass.simpleName}: $msg"
+            else -> unwrapped.javaClass.simpleName
+        }.take(180)
+    }
+
+    private fun buildMlKitInk(chunk: StrokeLineChunk, isRtlLanguage: Boolean): Ink? {
+        val normalizedStrokes = normalizeChunkStrokePoints(chunk, isRtlLanguage = isRtlLanguage)
+        if (normalizedStrokes.isEmpty()) return null
         val inkBuilder = Ink.builder()
+        for (pts in normalizedStrokes) {
+            val sb = Ink.Stroke.builder()
+            for (pt in pts) {
+                sb.addPoint(Ink.Point.create(pt.x, pt.y, pt.t))
+            }
+            inkBuilder.addStroke(sb.build())
+        }
+        return inkBuilder.build()
+    }
+
+    /**
+     * Pure JVM-testable stroke normalizer for ML Kit Digital Ink:
+     *  - Preserves exact chronological writing order when distinct stroke timestamps exist;
+     *    falls back to RTL (right-to-left) for Hebrew or LTR (left-to-right) for English when
+     *    timestamps are missing (e.g. imported geometric/legacy strokes).
+     *  - Translates chunk coordinates cleanly to `(0, 0)`.
+     *  - Re-indexes timestamps to smooth, strictly-increasing relative milliseconds starting at `0L`
+     *    so Unix-epoch values, missing timestamps, or multi-minute pauses never corrupt temporal RNN features.
+     */
+    internal fun normalizeChunkStrokePoints(
+        chunk: StrokeLineChunk,
+        isRtlLanguage: Boolean,
+    ): List<List<RawInkPoint>> {
+        if (chunk.strokes.isEmpty()) return emptyList()
+
+        val hasMeaningfulTimes = chunk.strokes.any { it.startTimeMs > 0L } &&
+            chunk.strokes.map { it.startTimeMs }.distinct().size > 1
+        val orderedStrokes = when {
+            hasMeaningfulTimes -> chunk.strokes.sortedBy { it.startTimeMs }
+            isRtlLanguage -> chunk.strokes.sortedByDescending { it.right }
+            else -> chunk.strokes.sortedBy { it.left }
+        }
+
         val ox = chunk.rawLeft
         val oy = chunk.rawTop
+        val out = ArrayList<List<RawInkPoint>>(orderedStrokes.size)
+        var curNormT = 0L
+        var prevStrokeEndRawT = Long.MIN_VALUE
 
-        // Synthesize clean strictly-increasing timestamps if imported strokes lack valid timestamps
-        var synthT = 1000L
-        var strokeCount = 0
-        for (stroke in chunk.strokes) {
+        for (stroke in orderedStrokes) {
             if (stroke.points.isEmpty()) continue
-            val sb = Ink.Stroke.builder()
-            var prevT = -1L
-            var addedPts = 0
+            val firstRawT = stroke.points.firstOrNull { it.t > 0L }?.t ?: 0L
+            if (out.isNotEmpty()) {
+                val rawGap = if (firstRawT > 0L && prevStrokeEndRawT > 0L) {
+                    firstRawT - prevStrokeEndRawT
+                } else {
+                    -1L
+                }
+                val gapMs = if (rawGap in 20L..600L) rawGap else DEFAULT_STROKE_GAP_MS
+                curNormT += gapMs
+            }
+
+            val normPts = ArrayList<RawInkPoint>(stroke.points.size)
+            var prevRawT = Long.MIN_VALUE
             for (pt in stroke.points) {
                 val lx = pt.x - ox
                 val ly = pt.y - oy
                 if (!lx.isFinite() || !ly.isFinite()) continue
-                val t = if (pt.t > 0L && pt.t >= prevT && pt.t >= synthT - 60_000L) {
-                    if (pt.t > prevT) pt.t else prevT + 4L
-                } else {
-                    synthT += 10L
-                    synthT
+                if (normPts.isNotEmpty()) {
+                    val rawStep = if (pt.t > 0L && prevRawT > 0L) pt.t - prevRawT else -1L
+                    val stepMs = if (rawStep in 1L..60L) rawStep else DEFAULT_POINT_STEP_MS
+                    curNormT += stepMs
                 }
-                prevT = t
-                if (t > synthT) synthT = t
-                sb.addPoint(Ink.Point.create(lx, ly, t))
-                addedPts++
+                normPts += RawInkPoint(lx, ly, curNormT)
+                if (pt.t > 0L) prevRawT = pt.t
             }
-            if (addedPts > 0) {
-                inkBuilder.addStroke(sb.build())
-                synthT += 120L
-                strokeCount++
+            if (normPts.isNotEmpty()) {
+                out += normPts
+                if (prevRawT > 0L) prevStrokeEndRawT = prevRawT
             }
         }
-        return if (strokeCount > 0) inkBuilder.build() else null
+        return out
     }
 
     // ---- Pure JVM-Testable Segmentation, Matching & Serialization ----
@@ -456,7 +758,8 @@ object HandwritingOcrEngine {
 
     /**
      * Segments full-page strokes into clean horizontal text-line chunks suitable for ML Kit Digital Ink,
-     * ignoring highlighters and large rule/border dividers and splitting multi-column layouts.
+     * ignoring highlighters and giant structural dividers/frames, scaling smoothly from dense lecture
+     * writing up to large handwritten headings/test words without shattering tall ascenders/descenders.
      */
     fun groupStrokesIntoLineChunks(
         strokes: List<RawInkStroke>,
@@ -477,14 +780,14 @@ object HandwritingOcrEngine {
         }
         if (textStrokes.isEmpty()) return emptyList()
 
-        // 2. Estimate typical character height from normalized stroke heights
+        // 2. Estimate typical character height from normalized stroke heights (handles dense notes & large headings)
         val normHeights = textStrokes
             .map { ((it.bottom - it.top) / pageHeightPx).coerceAtLeast(0.004f) }
             .sorted()
-        val medianH = normHeights[normHeights.size / 2].coerceIn(0.014f, 0.062f)
-        val lineCenterTol = max(medianH * 0.85f, 0.017f)
-        val maxLineSpan = max(medianH * 3.0f, 0.095f).coerceAtMost(0.12f)
-        val colGapThreshold = max(medianH * 3.8f, 0.14f)
+        val medianH = normHeights[normHeights.size / 2].coerceIn(0.014f, 0.22f)
+        val lineCenterTol = max(medianH * 0.90f, 0.018f)
+        val maxLineSpan = max(medianH * 3.2f, 0.11f).coerceAtMost(0.38f)
+        val colGapThreshold = max(medianH * 3.8f, 0.14f).coerceAtMost(0.42f)
 
         // 3. Cluster into vertical lines
         data class LineBand(
@@ -505,14 +808,16 @@ object HandwritingOcrEngine {
             var bestBand: LineBand? = null
             var bestDist = Float.MAX_VALUE
             for (b in bands) {
+                val bH = (b.bottom - b.top).coerceAtLeast(0.004f)
                 val bCy = (b.top + b.bottom) * 0.5f
                 val overlap = min(b.bottom, sBot) - max(b.top, sTop)
-                val minH = min(sH, (b.bottom - b.top).coerceAtLeast(0.004f))
+                val minH = min(sH, bH)
                 val mergedTop = min(b.top, sTop)
                 val mergedBot = max(b.bottom, sBot)
-                val spanOk = (mergedBot - mergedTop) <= maxLineSpan
+                val allowedSpan = max(maxLineSpan, max(sH, bH) * 1.75f).coerceAtMost(0.42f)
+                val spanOk = (mergedBot - mergedTop) <= allowedSpan
                 val dist = abs(sCy - bCy)
-                val sameBand = spanOk && (overlap >= minH * 0.32f || dist <= lineCenterTol)
+                val sameBand = spanOk && (overlap >= minH * 0.28f || dist <= lineCenterTol)
                 if (sameBand && dist < bestDist) {
                     bestDist = dist
                     bestBand = b
@@ -585,13 +890,18 @@ object HandwritingOcrEngine {
     }
 
     /**
-     * Matches [rawQuery] against a page's [IndexedOcrLine] list using exact candidate matching plus
-     * 1-character Levenshtein fuzzy tolerance (for queries >= 4 chars), projecting the matched word
-     * onto a tight sub-line [PdfTextSearchEngine.MatchBox] (respecting RTL Hebrew vs LTR English).
+     * Matches [rawQuery] against a page's [IndexedOcrLine] list using:
+     *  1. Exact normalized substring across all top-K candidates
+     *  2. Hebrew final/non-final letter folding (kaf, mem, nun, pe, tsadi)
+     *  3. Space-collapsed matching for single-word queries (>= 3 chars) split by OCR spacing
+     *  4. 1-character Levenshtein fuzzy token tolerance (for queries >= 4 chars)
      */
     fun matchIndexedLines(lines: List<IndexedOcrLine>, rawQuery: String): LineMatchResult? {
         val normQuery = PdfTextSearchEngine.normalizeForSearch(rawQuery)
         if (normQuery.isEmpty() || lines.isEmpty()) return null
+        val queryIsRtl = containsRtl(normQuery)
+        val foldedQuery = if (queryIsRtl) foldHebrewFinals(normQuery) else normQuery
+        val singleWord = !normQuery.contains(' ')
 
         val boxes = ArrayList<PdfTextSearchEngine.MatchBox>()
         var totalMatches = 0
@@ -613,8 +923,35 @@ object HandwritingOcrEngine {
                 }
             }
 
+            // Pass 1.5: Hebrew final-letter tolerant exact match (e.g. final mem vs mem)
+            if (matchedSpan == null && queryIsRtl) {
+                for (cand in line.candidates) {
+                    val normCand = PdfTextSearchEngine.normalizeForSearch(cand)
+                    val foldedCand = foldHebrewFinals(normCand)
+                    val idx = foldedCand.indexOf(foldedQuery)
+                    if (idx >= 0) {
+                        matchedSpan = idx to (idx + foldedQuery.length)
+                        matchedNormCand = normCand
+                        break
+                    }
+                }
+            }
+
+            // Pass 1.75: Space-collapsed match when OCR splits one handwritten word with a space
+            if (matchedSpan == null && singleWord && normQuery.length >= 3) {
+                for (cand in line.candidates) {
+                    val normCand = PdfTextSearchEngine.normalizeForSearch(cand)
+                    val span = findSpaceCollapsedSpan(normCand, foldedQuery, foldFinals = queryIsRtl)
+                    if (span != null) {
+                        matchedSpan = span
+                        matchedNormCand = normCand
+                        break
+                    }
+                }
+            }
+
             // Pass 2: 1-character fuzzy word match for messy handwriting (queries >= 4 chars)
-            if (matchedSpan == null && normQuery.length >= 4 && !normQuery.contains(' ')) {
+            if (matchedSpan == null && normQuery.length >= 4 && singleWord) {
                 outer@ for (cand in line.candidates) {
                     val normCand = PdfTextSearchEngine.normalizeForSearch(cand)
                     var pos = 0
@@ -624,8 +961,9 @@ object HandwritingOcrEngine {
                         while (pos < normCand.length && normCand[pos].isLetterOrDigit()) pos++
                         if (pos > start) {
                             val token = normCand.substring(start, pos)
-                            if (abs(token.length - normQuery.length) <= 1 &&
-                                isWithinEditDistanceOne(token, normQuery)
+                            val cmpToken = if (queryIsRtl) foldHebrewFinals(token) else token
+                            if (abs(cmpToken.length - foldedQuery.length) <= 1 &&
+                                isWithinEditDistanceOne(cmpToken, foldedQuery)
                             ) {
                                 matchedSpan = start to pos
                                 matchedNormCand = normCand
@@ -655,6 +993,57 @@ object HandwritingOcrEngine {
             snippet = firstSnippet,
             matchBoxes = boxes,
         )
+    }
+
+    internal fun foldHebrewFinals(s: String): String {
+        val sb = StringBuilder(s.length)
+        for (ch in s) {
+            sb.append(
+                when (ch) {
+                    '\u05DA' -> '\u05DB' // final kaf -> kaf
+                    '\u05DD' -> '\u05DE' // final mem -> mem
+                    '\u05DF' -> '\u05E0' // final nun -> nun
+                    '\u05E3' -> '\u05E4' // final pe -> pe
+                    '\u05E5' -> '\u05E6' // final tsadi -> tsadi
+                    else -> ch
+                },
+            )
+        }
+        return sb.toString()
+    }
+
+    private fun findSpaceCollapsedSpan(
+        normCand: String,
+        targetNeedle: String,
+        foldFinals: Boolean,
+    ): Pair<Int, Int>? {
+        if (normCand.length < targetNeedle.length) return null
+        val compact = StringBuilder(normCand.length)
+        val origIndex = IntArray(normCand.length)
+        var n = 0
+        for (i in normCand.indices) {
+            val ch = normCand[i]
+            if (ch == ' ') continue
+            val mapped = if (foldFinals) {
+                when (ch) {
+                    '\u05DA' -> '\u05DB'
+                    '\u05DD' -> '\u05DE'
+                    '\u05DF' -> '\u05E0'
+                    '\u05E3' -> '\u05E4'
+                    '\u05E5' -> '\u05E6'
+                    else -> ch
+                }
+            } else {
+                ch
+            }
+            compact.append(mapped)
+            origIndex[n++] = i
+        }
+        val idx = compact.indexOf(targetNeedle)
+        if (idx < 0) return null
+        val startOrig = origIndex[idx]
+        val endOrig = origIndex[idx + targetNeedle.length - 1] + 1
+        return startOrig to endOrig
     }
 
     internal fun projectWordSpanToLineBox(

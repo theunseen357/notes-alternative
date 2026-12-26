@@ -457,6 +457,100 @@ class V054FeaturesTest {
         assertTrue(safeCtx.writingArea!!.height >= 16f)
     }
 
+    // ---- v0.63: Large-Word Chunking, Normalized Relative Timestamps, RTL Ordering & Hebrew Finals ----
+
+    @Test
+    fun handwritingOcr_keepsLargeHandwrittenWordsUnifiedAndNormalizesTimestampsAndFinals() {
+        val engine = com.inkcraft.onyx.data.HandwritingOcrEngine
+        val pageW = 1754f
+        val pageH = 2480f
+
+        fun rawStroke(l: Float, t: Float, r: Float, b: Float, t0: Long, t1: Long) =
+            com.inkcraft.onyx.data.HandwritingOcrEngine.RawInkStroke(
+                points = listOf(
+                    com.inkcraft.onyx.data.HandwritingOcrEngine.RawInkPoint(l, t, t0),
+                    com.inkcraft.onyx.data.HandwritingOcrEngine.RawInkPoint(r, b, t1),
+                ),
+                shapeType = com.inkcraft.onyx.pen.data.ShapeFactory.SHAPE_PENCIL_SCRIBBLE,
+                left = l,
+                top = t,
+                right = r,
+                bottom = b,
+                startTimeMs = t0,
+            )
+
+        // Large test word "test" (~14.5% of page height = 360px tall, matching real Boox test note)
+        // plus a 5-minute pause and mixed epoch/zero timestamps to verify timestamp sanitization!
+        val epochBase = 1_798_300_000_000L
+        val bigWordStrokes = listOf(
+            rawStroke(520f, 340f, 610f, 700f, 0L, 0L),                         // tall 't' stem (missing ts)
+            rawStroke(480f, 520f, 640f, 540f, epochBase, epochBase + 15L),     // 't' crossbar (epoch ts)
+            rawStroke(660f, 510f, 760f, 670f, epochBase + 300_000L, epochBase + 300_020L), // 'e' after 5-min pause
+            rawStroke(790f, 505f, 890f, 675f, epochBase + 300_200L, epochBase + 300_218L), // 's'
+            rawStroke(920f, 350f, 1020f, 695f, epochBase + 300_400L, epochBase + 300_416L), // tall 't'
+        )
+        val chunks = engine.groupStrokesIntoLineChunks(bigWordStrokes, pageW, pageH)
+        assertEquals("Large 14.5%-tall handwritten word must stay unified in 1 chunk", 1, chunks.size)
+        assertEquals(5, chunks[0].strokes.size)
+
+        // Normalized timestamps must start at 0ms, be strictly increasing, and never spike to epoch or 5-min gaps
+        val normPts = engine.normalizeChunkStrokePoints(chunks[0], isRtlLanguage = false)
+        assertEquals(5, normPts.size)
+        assertEquals(0L, normPts[0][0].t)
+        var prevT = -1L
+        for (st in normPts) {
+            for (pt in st) {
+                assertTrue("Timestamps must be strictly increasing (prev=$prevT, cur=${pt.t})", pt.t > prevT)
+                assertTrue("Normalized timestamps must stay compact (< 5000ms), got ${pt.t}", pt.t < 5_000L)
+                prevT = pt.t
+            }
+        }
+
+        // Missing timestamps: Hebrew (RTL) orders strokes right-to-left, English (LTR) left-to-right
+        val untimedChunk = com.inkcraft.onyx.data.HandwritingOcrEngine.StrokeLineChunk(
+            strokes = listOf(
+                rawStroke(100f, 200f, 160f, 280f, 0L, 0L),
+                rawStroke(300f, 200f, 360f, 280f, 0L, 0L),
+            ),
+            normLeft = 0.05f, normTop = 0.08f, normRight = 0.21f, normBottom = 0.11f,
+            rawLeft = 100f, rawTop = 200f, rawRight = 360f, rawBottom = 280f,
+        )
+        val rtlOrdered = engine.normalizeChunkStrokePoints(untimedChunk, isRtlLanguage = true)
+        val ltrOrdered = engine.normalizeChunkStrokePoints(untimedChunk, isRtlLanguage = false)
+        assertTrue("RTL fallback must feed rightmost stroke first", rtlOrdered[0][0].x > rtlOrdered[1][0].x)
+        assertTrue("LTR fallback must feed leftmost stroke first", ltrOrdered[0][0].x < ltrOrdered[1][0].x)
+
+        // Hebrew final-letter folding (\u05E9\u05DC\u05D5\u05DE vs \u05E9\u05DC\u05D5\u05DD) + space-collapsed matching
+        val heFinalQuery = "\u05E9\u05DC\u05D5\u05DD" // shalom with final mem
+        val heNonFinalOcr = "\u05E9\u05DC\u05D5\u05DE" // OCR emitted regular mem
+        val heSplitOcr = "\u05E9 \u05DC\u05D5\u05DD"   // OCR inserted a space inside the word
+        assertNotNull(
+            "Should match Hebrew final vs non-final letter confusion",
+            engine.matchIndexedLines(
+                listOf(com.inkcraft.onyx.data.HandwritingOcrEngine.IndexedOcrLine(0.2f, 0.2f, 0.6f, 0.25f, listOf(heNonFinalOcr))),
+                heFinalQuery,
+            ),
+        )
+        assertNotNull(
+            "Should match Hebrew word split by accidental OCR space",
+            engine.matchIndexedLines(
+                listOf(com.inkcraft.onyx.data.HandwritingOcrEngine.IndexedOcrLine(0.2f, 0.3f, 0.6f, 0.35f, listOf(heSplitOcr))),
+                heFinalQuery,
+            ),
+        )
+        assertNotNull(
+            "Should match English word split by accidental OCR space",
+            engine.matchIndexedLines(
+                listOf(com.inkcraft.onyx.data.HandwritingOcrEngine.IndexedOcrLine(0.2f, 0.4f, 0.6f, 0.45f, listOf("te st"))),
+                "test",
+            ),
+        )
+
+        // Versioned cache keys cleanly bypass stale v0.62 empty rows
+        assertEquals("he:v2", engine.cacheKeyForLanguage(engine.LANG_HE))
+        assertEquals("en-US:v2", engine.cacheKeyForLanguage(engine.LANG_EN))
+    }
+
     // ---- #22: Page Selection Picker Logic & Embedded PDF Bookmarks (/Outlines) ----
 
     @Test
