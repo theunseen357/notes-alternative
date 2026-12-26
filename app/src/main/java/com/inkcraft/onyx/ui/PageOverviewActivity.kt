@@ -5,7 +5,10 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Bundle
 import android.os.Handler
@@ -1098,6 +1101,33 @@ class PageOverviewActivity : AppCompatActivity() {
                 }
             }
 
+            val searchThumbFrame = FrameLayout(parent.context).apply {
+                setBackgroundResource(R.drawable.bg_editorial_thumb)
+                val p = (2 * dp).toInt()
+                setPadding(p, p, p, p)
+                visibility = View.GONE
+                layoutParams = LinearLayout.LayoutParams(
+                    (96 * dp).toInt(),
+                    (135 * dp).toInt(),
+                ).apply { marginEnd = (12 * dp).toInt() }
+            }
+            val searchThumbImg = ImageView(parent.context).apply {
+                scaleType = ImageView.ScaleType.FIT_XY
+                setBackgroundColor(Color.WHITE)
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+            }
+            val searchThumbOverlay = SearchMatchHighlightOverlayView(parent.context).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+            }
+            searchThumbFrame.addView(searchThumbImg)
+            searchThumbFrame.addView(searchThumbOverlay)
+
             val badgeView = TextView(parent.context).apply {
                 textSize = 10.5f
                 setTypeface(null, Typeface.BOLD)
@@ -1162,10 +1192,11 @@ class PageOverviewActivity : AppCompatActivity() {
                 setPadding((10 * dp).toInt(), (5 * dp).toInt(), (10 * dp).toInt(), (5 * dp).toInt())
             }
 
+            row.addView(searchThumbFrame)
             row.addView(badgeView)
             row.addView(textCol)
             row.addView(pagePill)
-            return VH(row, badgeView, titleView, previewImg, subtitleView, pagePill)
+            return VH(row, searchThumbFrame, searchThumbImg, searchThumbOverlay, badgeView, titleView, previewImg, subtitleView, pagePill)
         }
 
         override fun getItemCount(): Int = outlineRows.size
@@ -1182,6 +1213,10 @@ class PageOverviewActivity : AppCompatActivity() {
                     val indentPx = (e.level * 18 * dp).toInt()
                     rowLp.marginStart = indentPx
                     holder.root.layoutParams = rowLp
+                    holder.searchThumbFrame.visibility = View.GONE
+                    holder.searchThumbImg.setImageDrawable(null)
+                    holder.searchThumbImg.tag = null
+                    holder.title.maxLines = 2
 
                     val isPdf = e.source == PageOutlineHelper.OutlineSource.PDF_OUTLINE
                     val isInk = e.source == PageOutlineHelper.OutlineSource.HANDWRITTEN_HEADING
@@ -1241,6 +1276,10 @@ class PageOverviewActivity : AppCompatActivity() {
                     val p = item.page
                     rowLp.marginStart = 0
                     holder.root.layoutParams = rowLp
+                    holder.searchThumbFrame.visibility = View.GONE
+                    holder.searchThumbImg.setImageDrawable(null)
+                    holder.searchThumbImg.tag = null
+                    holder.title.maxLines = 2
 
                     holder.previewImg.setImageDrawable(null)
                     holder.previewImg.visibility = View.GONE
@@ -1283,6 +1322,41 @@ class PageOverviewActivity : AppCompatActivity() {
                     holder.previewImg.setImageDrawable(null)
                     holder.previewImg.visibility = View.GONE
                     holder.title.visibility = View.VISIBLE
+                    holder.title.maxLines = 3
+
+                    // Show visual miniature page preview with high-contrast match location highlights!
+                    val targetPage = pages.firstOrNull { it.id == hit.pageId }
+                        ?: pages.getOrNull(hit.pageIndex)
+                    val nb = notebook
+                    if (targetPage != null && nb != null) {
+                        holder.searchThumbFrame.visibility = View.VISIBLE
+                        holder.searchThumbOverlay.setMatchBoxes(hit.matchBoxes)
+                        val cacheKey = NotebookThumbnailCache.buildPageKey(targetPage, editorWidthPx, editorHeightPx)
+                        holder.searchThumbImg.tag = cacheKey
+                        val cached = NotebookThumbnailCache.getCached(cacheKey)
+                        if (cached != null) {
+                            holder.searchThumbImg.setImageBitmap(cached)
+                        } else {
+                            holder.searchThumbImg.setImageDrawable(null)
+                            NotebookThumbnailCache.loadPageThumbnailAsync(
+                                context = this@PageOverviewActivity,
+                                repository = repository,
+                                pdfPath = nb.pdfPath,
+                                page = targetPage,
+                                editorWidthPx = editorWidthPx,
+                                editorHeightPx = editorHeightPx,
+                                isStillNeeded = { holder.searchThumbImg.tag == cacheKey },
+                            ) { loadedKey, bmp ->
+                                if (holder.searchThumbImg.tag == loadedKey && bmp != null && !bmp.isRecycled) {
+                                    holder.searchThumbImg.setImageBitmap(bmp)
+                                }
+                            }
+                        }
+                    } else {
+                        holder.searchThumbFrame.visibility = View.GONE
+                        holder.searchThumbImg.setImageDrawable(null)
+                        holder.searchThumbImg.tag = null
+                    }
 
                     val isPdfHit = hit.source == PdfTextSearchEngine.MatchSource.PDF_TEXT
                     holder.badge.text = when (hit.source) {
@@ -1299,12 +1373,14 @@ class PageOverviewActivity : AppCompatActivity() {
 
                     holder.title.text = hit.snippet
                     val countLabel = if (hit.matchCount == 1) "1 match" else "${hit.matchCount} matches"
+                    val posLabel = PdfTextSearchEngine.describeVerticalPosition(hit.matchBoxes)
                     val isCur = hit.pageIndex == currentPageIndex()
-                    holder.subtitle.text = if (isCur) {
-                        "Current page  •  Page ${hit.pageIndex + 1}  •  $countLabel"
-                    } else {
-                        "Page ${hit.pageIndex + 1}  •  $countLabel"
-                    }
+                    val parts = mutableListOf<String>()
+                    if (isCur) parts += "Current"
+                    parts += "Page ${hit.pageIndex + 1}"
+                    if (posLabel != null) parts += posLabel
+                    parts += countLabel
+                    holder.subtitle.text = parts.joinToString("  •  ")
                     holder.pagePill.text = "p. ${hit.pageIndex + 1}"
 
                     holder.root.setOnClickListener {
@@ -1317,12 +1393,76 @@ class PageOverviewActivity : AppCompatActivity() {
 
         inner class VH(
             val root: LinearLayout,
+            val searchThumbFrame: FrameLayout,
+            val searchThumbImg: ImageView,
+            val searchThumbOverlay: SearchMatchHighlightOverlayView,
             val badge: TextView,
             val title: TextView,
             val previewImg: ImageView,
             val subtitle: TextView,
             val pagePill: TextView,
         ) : RecyclerView.ViewHolder(root)
+    }
+
+    /**
+     * Crisp monochrome E-Ink overlay rendered on top of Search Result page thumbnails,
+     * highlighting the exact coordinates where the search query appears on that page.
+     */
+    private class SearchMatchHighlightOverlayView(context: Context) : View(context) {
+        private var boxes: List<PdfTextSearchEngine.MatchBox> = emptyList()
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x48000000
+            style = Paint.Style.FILL
+        }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            style = Paint.Style.STROKE
+            strokeWidth = (1.8f * resources.displayMetrics.density).coerceAtLeast(2f)
+        }
+        private val drawRect = RectF()
+
+        fun setMatchBoxes(newBoxes: List<PdfTextSearchEngine.MatchBox>) {
+            boxes = newBoxes
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            if (boxes.isEmpty() || width <= 0 || height <= 0) return
+            val dp = resources.displayMetrics.density
+            val pad = 2.5f * dp
+            val minW = 14f * dp
+            val minH = 8f * dp
+            val radius = 2f * dp
+            val wf = width.toFloat()
+            val hf = height.toFloat()
+
+            for (box in boxes) {
+                val p = PdfTextSearchEngine.projectBoxToCanvas(box, wf, hf)
+                var l = p[0] - pad
+                var t = p[1] - pad
+                var r = p[2] + pad
+                var b = p[3] + pad
+                if (r - l < minW) {
+                    val cx = (l + r) * 0.5f
+                    l = cx - minW * 0.5f
+                    r = cx + minW * 0.5f
+                }
+                if (b - t < minH) {
+                    val cy = (t + b) * 0.5f
+                    t = cy - minH * 0.5f
+                    b = cy + minH * 0.5f
+                }
+                drawRect.set(
+                    l.coerceIn(1f, wf - 2f),
+                    t.coerceIn(1f, hf - 2f),
+                    r.coerceIn(2f, wf - 1f),
+                    b.coerceIn(2f, hf - 1f),
+                )
+                canvas.drawRoundRect(drawRect, radius, radius, fillPaint)
+                canvas.drawRoundRect(drawRect, radius, radius, strokePaint)
+            }
+        }
     }
 
     companion object {

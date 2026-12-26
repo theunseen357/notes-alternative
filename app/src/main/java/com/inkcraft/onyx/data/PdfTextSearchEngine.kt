@@ -5,19 +5,25 @@ import com.inkcraft.onyx.model.PageRecord
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
+import com.tom_roush.pdfbox.text.TextPosition
 import java.io.File
-import java.util.Locale
+import java.io.StringWriter
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Full-text PDF search engine supporting both English and Hebrew (RTL) PDFs via `PDFTextStripper`,
- * plus unified matching across user page titles and Lasso handwritten headings.
+ * plus unified matching across user page titles and Lasso handwritten headings — WITH exact
+ * normalized bounding boxes (`MatchBox`) so the Search tab renders crisp highlight overlays
+ * directly on each page preview showing WHERE every match sits on the page.
  *
  * Key Hebrew/RTL reliability features:
  *  - Strips invisible Unicode BiDi directional control marks and Hebrew niqqud/cantillation marks.
  *  - Matches BOTH logical order and visual-reversed RTL order produced
  *    by many university Word/LaTeX/Moodle PDF generators, automatically restoring readable snippets.
- *  - Caches extracted per-page text per `(pdfPath, lastModified, length)` in a bounded LRU map so
- *    subsequent queries in 150+ page PDFs run in < 5 ms.
+ *  - Two-phase caching: caches lightweight per-page text in an LRU map for < 5 ms queries across
+ *    150+ page PDFs, and runs glyph-position extraction ONLY on matching pages.
  */
 object PdfTextSearchEngine {
 
@@ -27,6 +33,29 @@ object PdfTextSearchEngine {
         HEADING,
     }
 
+    /**
+     * Normalized match rectangle in `[0f..1f]` coordinates.
+     * When [pageAspect] > 0 (width / height of the source PDF page), consumers map into an
+     * aspect-fitted A4 canvas/thumbnail rect so even landscape slides highlight pixel-accurately.
+     * When [pageAspect] <= 0, coordinates are already in target canvas/thumbnail space.
+     */
+    data class MatchBox(
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float,
+        val pageAspect: Float = 0f,
+    )
+
+    /** Lightweight normalized glyph bounding box extracted from PDFBox `TextPosition`. */
+    data class GlyphBox(
+        val text: String,
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float,
+    )
+
     data class SearchHit(
         val pageIndex: Int,
         val pageId: String,
@@ -34,6 +63,7 @@ object PdfTextSearchEngine {
         val snippet: String,
         val source: MatchSource,
         val anchorY: Float = -1f,
+        val matchBoxes: List<MatchBox> = emptyList(),
     )
 
     private data class CachedPdfText(
@@ -42,8 +72,14 @@ object PdfTextSearchEngine {
         val pageTexts: List<String>,
     )
 
+    private data class ExtractedPageGlyphs(
+        val pageAspect: Float,
+        val glyphs: List<GlyphBox>,
+    )
+
     private const val MAX_CACHED_PDFS = 3
     private const val MAX_PDF_MEMORY_BYTES = 16L * 1024L * 1024L
+    private const val MAX_BOXES_PER_PAGE = 14
 
     private val cacheLock = Any()
     private val textCache = LinkedHashMap<String, CachedPdfText>(4, 0.75f, true)
@@ -52,6 +88,52 @@ object PdfTextSearchEngine {
         if (pdfPath.isNullOrBlank()) return
         synchronized(cacheLock) {
             textCache.remove(pdfPath)
+        }
+    }
+
+    /**
+     * Maps a [MatchBox] into target canvas/thumbnail pixel coordinates `[left, top, right, bottom]`
+     * accounting for aspect-fit centering when the source PDF page aspect differs from A4.
+     */
+    fun projectBoxToCanvas(
+        box: MatchBox,
+        canvasWidth: Float,
+        canvasHeight: Float,
+    ): FloatArray {
+        val safeW = canvasWidth.coerceAtLeast(1f)
+        val safeH = canvasHeight.coerceAtLeast(1f)
+        val drawW: Float
+        val drawH: Float
+        val ox: Float
+        val oy: Float
+        if (box.pageAspect > 0.01f) {
+            val scale = min(safeW / box.pageAspect, safeH)
+            drawW = box.pageAspect * scale
+            drawH = scale
+            ox = (safeW - drawW) * 0.5f
+            oy = (safeH - drawH) * 0.5f
+        } else {
+            drawW = safeW
+            drawH = safeH
+            ox = 0f
+            oy = 0f
+        }
+        return floatArrayOf(
+            (ox + box.left * drawW).coerceIn(0f, safeW),
+            (oy + box.top * drawH).coerceIn(0f, safeH),
+            (ox + box.right * drawW).coerceIn(0f, safeW),
+            (oy + box.bottom * drawH).coerceIn(0f, safeH),
+        )
+    }
+
+    /** Human-readable vertical location tag (`"Top"`, `"Middle"`, `"Bottom"`) for the first match. */
+    fun describeVerticalPosition(boxes: List<MatchBox>): String? {
+        val first = boxes.firstOrNull() ?: return null
+        val cy = (first.top + first.bottom) * 0.5f
+        return when {
+            cy < 0.34f -> "Top"
+            cy < 0.67f -> "Middle"
+            else -> "Bottom"
         }
     }
 
@@ -108,7 +190,7 @@ object PdfTextSearchEngine {
 
     /**
      * Searches across all notebook pages: user page titles, handwritten Lasso headings, AND
-     * extracted PDF body text (if [pdfFile] is present).
+     * extracted PDF body text (with exact normalized highlight bounding boxes on matching PDF pages).
      */
     fun searchNotebook(
         pages: List<PageRecord>,
@@ -126,13 +208,48 @@ object PdfTextSearchEngine {
             emptyList()
         }
         if (isCancelled?.invoke() == true) return emptyList()
-        return searchNotebookPages(
+
+        val baseHits = searchNotebookPages(
             pages = pages,
             headings = headings,
             pdfPageTexts = pdfTexts,
             query = cleanQuery,
             isCancelled = isCancelled,
         )
+        if (baseHits.isEmpty() || pdfFile == null || !pdfFile.exists() || isCancelled?.invoke() == true) {
+            return baseHits
+        }
+
+        // Phase 2: extract exact glyph coordinates ONLY for matching PDF pages!
+        val pageById = pages.associateBy { it.id }
+        val matchingPdfIndices = baseHits
+            .filter { it.source == MatchSource.PDF_TEXT }
+            .mapNotNull { pageById[it.pageId]?.pdfPageIndex?.takeIf { idx -> idx >= 0 } }
+            .toCollection(LinkedHashSet())
+        if (matchingPdfIndices.isEmpty()) return baseHits
+
+        val boxesByPdfPage = runCatching {
+            extractMatchBoxesForPdfPages(pdfFile, matchingPdfIndices, cleanQuery, isCancelled)
+        }.getOrDefault(emptyMap())
+        if (isCancelled?.invoke() == true) return emptyList()
+
+        return baseHits.map { hit ->
+            if (hit.source != MatchSource.PDF_TEXT) {
+                hit
+            } else {
+                val pdfIdx = pageById[hit.pageId]?.pdfPageIndex ?: -1
+                val boxes = boxesByPdfPage[pdfIdx].orEmpty()
+                val pageRec = pageById[hit.pageId]
+                val pageW = (pageRec?.widthPx?.takeIf { it > 0 } ?: 1754).toFloat()
+                val pageH = (pageRec?.heightPx?.takeIf { it > 0 } ?: 2480).toFloat()
+                val firstAnchorY = if (boxes.isNotEmpty()) {
+                    projectBoxToCanvas(boxes.first(), pageW, pageH)[1].coerceAtLeast(0f)
+                } else {
+                    hit.anchorY
+                }
+                hit.copy(matchBoxes = boxes, anchorY = firstAnchorY)
+            }
+        }
     }
 
     /**
@@ -155,6 +272,7 @@ object PdfTextSearchEngine {
 
         for (page in pages.sortedBy { it.pageIndex }) {
             if (isCancelled?.invoke() == true) return emptyList()
+            val effPageH = page.heightPx.takeIf { it > 0 }?.toFloat() ?: 2480f
 
             // 1. Check user page title
             if (page.title.isNotBlank()) {
@@ -166,6 +284,7 @@ object PdfTextSearchEngine {
                         matchCount = titleMatch.count,
                         snippet = titleMatch.snippet,
                         source = MatchSource.PAGE_TITLE,
+                        matchBoxes = listOf(MatchBox(0.06f, 0.02f, 0.94f, 0.08f, pageAspect = 0f)),
                     )
                 }
             }
@@ -175,6 +294,14 @@ object PdfTextSearchEngine {
             for (h in pageHeadings) {
                 val hMatch = matchText(h.title, cleanQuery)
                 if (hMatch != null) {
+                    val yFrac = (h.anchorY / effPageH).coerceIn(0.04f, 0.94f)
+                    val box = MatchBox(
+                        left = 0.06f,
+                        top = (yFrac - 0.028f).coerceAtLeast(0.01f),
+                        right = 0.94f,
+                        bottom = (yFrac + 0.036f).coerceAtMost(0.99f),
+                        pageAspect = 0f,
+                    )
                     results += SearchHit(
                         pageIndex = page.pageIndex,
                         pageId = page.id,
@@ -182,6 +309,7 @@ object PdfTextSearchEngine {
                         snippet = hMatch.snippet,
                         source = MatchSource.HEADING,
                         anchorY = h.anchorY,
+                        matchBoxes = listOf(box),
                     )
                 }
             }
@@ -202,6 +330,217 @@ object PdfTextSearchEngine {
             }
         }
         return results
+    }
+
+    private fun extractMatchBoxesForPdfPages(
+        pdfFile: File,
+        pdfPageIndices: Set<Int>,
+        normQuery: String,
+        isCancelled: (() -> Boolean)?,
+    ): Map<Int, List<MatchBox>> {
+        val out = HashMap<Int, List<MatchBox>>(pdfPageIndices.size)
+        val mem = MemoryUsageSetting.setupMixed(MAX_PDF_MEMORY_BYTES)
+        PDDocument.load(pdfFile, "", mem).use { doc ->
+            if (doc.isEncrypted) {
+                doc.isAllSecurityToBeRemoved = true
+            }
+            val totalPages = doc.numberOfPages
+            for (pdfIdx in pdfPageIndices) {
+                if (isCancelled?.invoke() == true) break
+                if (pdfIdx !in 0 until totalPages) continue
+                val extracted = extractPageGlyphs(doc, pdfIdx)
+                if (extracted.glyphs.isNotEmpty()) {
+                    val boxes = computeMatchBoxesFromGlyphs(extracted.glyphs, extracted.pageAspect, normQuery)
+                    if (boxes.isNotEmpty()) {
+                        out[pdfIdx] = boxes
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private fun extractPageGlyphs(doc: PDDocument, pdfPageIndex0: Int): ExtractedPageGlyphs {
+        val glyphs = ArrayList<GlyphBox>(256)
+        var detectedAspect = 595f / 842f
+        val page = doc.getPage(pdfPageIndex0)
+        val box = page.cropBox ?: page.mediaBox
+        if (box != null && box.width > 0f && box.height > 0f) {
+            val rot = ((page.rotation % 360) + 360) % 360
+            detectedAspect = if (rot == 90 || rot == 270) box.height / box.width else box.width / box.height
+        }
+
+        val stripper = object : PDFTextStripper() {
+            init {
+                sortByPosition = true
+                startPage = pdfPageIndex0 + 1
+                endPage = pdfPageIndex0 + 1
+            }
+
+            override fun writeString(text: String?, textPositions: MutableList<TextPosition>?) {
+                if (!textPositions.isNullOrEmpty()) {
+                    for (tp in textPositions) {
+                        val u = tp.unicode ?: continue
+                        val pw = tp.pageWidth.takeIf { it > 0f } ?: continue
+                        val ph = tp.pageHeight.takeIf { it > 0f } ?: continue
+                        detectedAspect = pw / ph
+                        val h = tp.heightDir.takeIf { it > 0.5f } ?: (tp.fontSizeInPt.takeIf { it > 1f } ?: 10f)
+                        val w = tp.widthDirAdj.coerceAtLeast(1f)
+                        val dir = tp.dir
+                        val l: Float
+                        val r: Float
+                        val t: Float
+                        val b: Float
+                        if (dir == 90f || dir == 270f) {
+                            val gx = tp.x
+                            val gy = tp.y
+                            l = ((gx - h * 0.6f) / pw).coerceIn(0f, 1f)
+                            r = ((gx + h * 0.6f) / pw).coerceIn(l, 1f)
+                            t = ((gy - w * 0.5f) / ph).coerceIn(0f, 1f)
+                            b = ((gy + w * 0.5f) / ph).coerceIn(t, 1f)
+                        } else {
+                            val gx = tp.x
+                            val gy = tp.y
+                            l = (gx / pw).coerceIn(0f, 1f)
+                            r = ((gx + w) / pw).coerceIn(l, 1f)
+                            t = ((gy - h * 1.15f) / ph).coerceIn(0f, 1f)
+                            b = ((gy + h * 0.25f) / ph).coerceIn(t, 1f)
+                        }
+                        glyphs += GlyphBox(u, l, t, r, b)
+                    }
+                }
+            }
+
+            override fun writeLineSeparator() {
+                glyphs += GlyphBox(" ", -1f, -1f, -1f, -1f)
+            }
+
+            override fun writeWordSeparator() {
+                glyphs += GlyphBox(" ", -1f, -1f, -1f, -1f)
+            }
+        }
+        runCatching { stripper.writeText(doc, StringWriter()) }
+        return ExtractedPageGlyphs(detectedAspect, glyphs)
+    }
+
+    /**
+     * Pure JVM-testable engine mapping normalized query matches (English, logical Hebrew,
+     * visual-reversed Hebrew, and per-word-reversed Hebrew) onto tight per-line [MatchBox]es.
+     */
+    fun computeMatchBoxesFromGlyphs(
+        glyphs: List<GlyphBox>,
+        pageAspect: Float,
+        rawQuery: String,
+    ): List<MatchBox> {
+        val normQuery = normalizeForSearch(rawQuery)
+        if (normQuery.isEmpty() || glyphs.isEmpty()) return emptyList()
+
+        // Build normalized text stream with parallel character -> glyph index mapping
+        val totalChars = glyphs.sumOf { it.text.length } + 16
+        val sb = StringBuilder(totalChars)
+        val charToGlyph = IntArray(totalChars)
+        var outLen = 0
+        var prevSpace = true
+
+        fun appendMapped(ch: Char, glyphIdx: Int) {
+            if (outLen >= charToGlyph.size) return
+            sb.append(ch)
+            charToGlyph[outLen] = glyphIdx
+            outLen++
+        }
+
+        for (gIdx in glyphs.indices) {
+            val txt = glyphs[gIdx].text
+            for (ch in txt) {
+                val code = ch.code
+                if (code in 0x0591..0x05C7 ||
+                    code == 0x200E || code == 0x200F ||
+                    code in 0x202A..0x202E ||
+                    code in 0x2066..0x2069 ||
+                    code == 0xFEFF
+                ) {
+                    continue
+                }
+                if (ch.isWhitespace() || code == 0x00A0) {
+                    if (!prevSpace) {
+                        appendMapped(' ', -1)
+                        prevSpace = true
+                    }
+                } else {
+                    appendMapped(ch.lowercaseChar(), gIdx)
+                    prevSpace = false
+                }
+            }
+        }
+        val normText = sb.toString()
+        if (normText.isEmpty()) return emptyList()
+
+        // Build candidate search needles (direct logical + RTL visual-reversed fallbacks)
+        val needles = ArrayList<String>(3)
+        needles += normQuery
+        if (containsRtlChars(normQuery)) {
+            val revFull = normQuery.reversed()
+            if (revFull != normQuery) needles += revFull
+            val perWordRev = normQuery.split(' ').joinToString(" ") { w ->
+                if (containsRtlChars(w)) w.reversed() else w
+            }
+            if (perWordRev != normQuery && perWordRev != revFull) needles += perWordRev
+        }
+
+        val resultBoxes = ArrayList<MatchBox>()
+        for (needle in needles) {
+            var idx = normText.indexOf(needle)
+            if (idx < 0) continue
+            while (idx >= 0 && resultBoxes.size < MAX_BOXES_PER_PAGE) {
+                val matchedGlyphs = ArrayList<GlyphBox>(needle.length)
+                for (pos in idx until min(idx + needle.length, outLen)) {
+                    val gi = charToGlyph[pos]
+                    if (gi in glyphs.indices) {
+                        val g = glyphs[gi]
+                        if (g.left >= 0f && g.top >= 0f) {
+                            matchedGlyphs += g
+                        }
+                    }
+                }
+                if (matchedGlyphs.isNotEmpty()) {
+                    resultBoxes += mergeGlyphsIntoLineBoxes(matchedGlyphs, pageAspect)
+                }
+                idx = normText.indexOf(needle, idx + needle.length)
+            }
+            if (resultBoxes.isNotEmpty()) break
+        }
+        return resultBoxes.take(MAX_BOXES_PER_PAGE)
+    }
+
+    private fun mergeGlyphsIntoLineBoxes(
+        matchedGlyphs: List<GlyphBox>,
+        pageAspect: Float,
+    ): List<MatchBox> {
+        val boxes = ArrayList<MatchBox>(2)
+        var curL = matchedGlyphs[0].left
+        var curT = matchedGlyphs[0].top
+        var curR = matchedGlyphs[0].right
+        var curB = matchedGlyphs[0].bottom
+
+        for (i in 1 until matchedGlyphs.size) {
+            val g = matchedGlyphs[i]
+            val lineH = max(curB - curT, g.bottom - g.top).coerceAtLeast(0.01f)
+            val sameLine = abs(((curT + curB) * 0.5f) - ((g.top + g.bottom) * 0.5f)) <= lineH * 0.9f
+            if (sameLine) {
+                curL = min(curL, g.left)
+                curT = min(curT, g.top)
+                curR = max(curR, g.right)
+                curB = max(curB, g.bottom)
+            } else {
+                boxes += MatchBox(curL, curT, curR, curB, pageAspect)
+                curL = g.left
+                curT = g.top
+                curR = g.right
+                curB = g.bottom
+            }
+        }
+        boxes += MatchBox(curL, curT, curR, curB, pageAspect)
+        return boxes
     }
 
     data class TextMatch(

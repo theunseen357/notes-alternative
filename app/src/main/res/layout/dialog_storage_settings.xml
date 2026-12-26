@@ -406,10 +406,9 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:letterSpacing="0.05"
-                            android:text="GOOGLE DRIVE CLOUD SYNC"
-                            android:textColor="@color/eink_muted"
-                            android:textSize="9.5sp"
+                            android:text="Google Drive Cloud Sync"
+                            android:textColor="@color/black"
+                            android:textSize="12.5sp"
                             android:textStyle="bold" />
 
                         <TextView
@@ -420,9 +419,8 @@
                             android:ellipsize="end"
                             android:maxLines="2"
                             android:text="Mirror folder tree (.notesalt + Vector PDF)"
-                            android:textColor="@color/black"
-                            android:textSize="12sp"
-                            android:textStyle="bold" />
+                            android:textColor="@color/eink_muted"
+                            android:textSize="10.5sp" />
                     </LinearLayout>
 
                     <TextView

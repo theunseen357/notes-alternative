@@ -175,11 +175,81 @@ class V054FeaturesTest {
         assertEquals(3, hits.size)
         assertEquals(PdfTextSearchEngine.MatchSource.PAGE_TITLE, hits[0].source)
         assertEquals(0, hits[0].pageIndex)
+        assertEquals(1, hits[0].matchBoxes.size)
+        assertEquals("Top", PdfTextSearchEngine.describeVerticalPosition(hits[0].matchBoxes))
         assertEquals(PdfTextSearchEngine.MatchSource.HEADING, hits[1].source)
         assertEquals(1, hits[1].pageIndex)
         assertEquals(420f, hits[1].anchorY, 0.01f)
+        assertEquals(1, hits[1].matchBoxes.size)
         assertEquals(PdfTextSearchEngine.MatchSource.PDF_TEXT, hits[2].source)
         assertEquals(1, hits[2].pageIndex)
+    }
+
+    // ---- v0.57: Visual Match Location Highlight Boxes & Aspect Projection ----
+
+    @Test
+    fun pdfTextSearch_computesPerLineMatchBoxesForEnglishAndHebrewGlyphs() {
+        fun makeWordGlyphs(word: String, startX: Float, yTop: Float, stepX: Float = 0.03f): List<PdfTextSearchEngine.GlyphBox> =
+            word.mapIndexed { i, ch ->
+                val l = startX + i * stepX
+                PdfTextSearchEngine.GlyphBox(ch.toString(), l, yTop, l + stepX * 0.9f, yTop + 0.025f)
+            }
+
+        val a4Aspect = 595f / 842f
+        val glyphs = ArrayList<PdfTextSearchEngine.GlyphBox>()
+        // Line 1 (Top): "gain stage"
+        glyphs += makeWordGlyphs("Gain", 0.10f, 0.12f)
+        glyphs += PdfTextSearchEngine.GlyphBox(" ", -1f, -1f, -1f, -1f)
+        glyphs += makeWordGlyphs("stage", 0.25f, 0.12f)
+        glyphs += PdfTextSearchEngine.GlyphBox(" ", -1f, -1f, -1f, -1f)
+        // Line 2 (Bottom): "max gain"
+        glyphs += makeWordGlyphs("max", 0.10f, 0.80f)
+        glyphs += PdfTextSearchEngine.GlyphBox(" ", -1f, -1f, -1f, -1f)
+        glyphs += makeWordGlyphs("gain", 0.55f, 0.80f)
+
+        val enBoxes = PdfTextSearchEngine.computeMatchBoxesFromGlyphs(glyphs, a4Aspect, "GAIN")
+        assertEquals("Should produce two separate line boxes for two occurrences", 2, enBoxes.size)
+        assertEquals(0.10f, enBoxes[0].left, 0.005f)
+        assertEquals(0.12f, enBoxes[0].top, 0.005f)
+        assertEquals(0.55f, enBoxes[1].left, 0.005f)
+        assertEquals(0.80f, enBoxes[1].top, 0.005f)
+        assertEquals("Top", PdfTextSearchEngine.describeVerticalPosition(enBoxes))
+
+        // Visual-reversed Hebrew glyphs on Middle of page (\u05DE\u05D2\u05D1\u05E8 = "magber")
+        val hebrewWord = "\u05DE\u05D2\u05D1\u05E8"
+        val visualGlyphs = makeWordGlyphs(hebrewWord.reversed(), 0.62f, 0.48f)
+        val heBoxes = PdfTextSearchEngine.computeMatchBoxesFromGlyphs(visualGlyphs, a4Aspect, hebrewWord)
+        assertEquals("Should highlight visual-reversed Hebrew PDF glyphs", 1, heBoxes.size)
+        assertEquals(0.62f, heBoxes[0].left, 0.005f)
+        assertEquals("Middle", PdfTextSearchEngine.describeVerticalPosition(heBoxes))
+    }
+
+    @Test
+    fun pdfTextSearch_projectsMatchBoxesAcrossPortraitAndLandscapeAspects() {
+        // 16:9 slide rendered aspect-fitted inside A4 portrait thumbnail (100 x 141.4)
+        val slideBox = PdfTextSearchEngine.MatchBox(
+            left = 0.0f,
+            top = 0.0f,
+            right = 1.0f,
+            bottom = 1.0f,
+            pageAspect = 16f / 9f,
+        )
+        val projected = PdfTextSearchEngine.projectBoxToCanvas(slideBox, 160f, 226f)
+        // Full width 160px, height = 160 / (16/9) = 90px, vertically centered at (226 - 90) / 2 = 68px
+        assertEquals(0f, projected[0], 0.5f)
+        assertEquals(68f, projected[1], 0.5f)
+        assertEquals(160f, projected[2], 0.5f)
+        assertEquals(158f, projected[3], 0.5f)
+
+        // Direct canvas coordinates (pageAspect = 0f)
+        val directBox = PdfTextSearchEngine.MatchBox(0.1f, 0.8f, 0.9f, 0.9f, pageAspect = 0f)
+        val directProj = PdfTextSearchEngine.projectBoxToCanvas(directBox, 100f, 200f)
+        assertEquals(10f, directProj[0], 0.01f)
+        assertEquals(160f, directProj[1], 0.01f)
+        assertEquals(90f, directProj[2], 0.01f)
+        assertEquals(180f, directProj[3], 0.01f)
+        assertEquals("Bottom", PdfTextSearchEngine.describeVerticalPosition(listOf(directBox)))
+        assertNull(PdfTextSearchEngine.describeVerticalPosition(emptyList()))
     }
 
     // ---- #22: Page Selection Picker Logic & Embedded PDF Bookmarks (/Outlines) ----
