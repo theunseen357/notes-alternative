@@ -1,30 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:pathData="M31,63.928c0,0 6.4,-11 12.1,-13.1c7.2,-2.6 26,-1.4 26,-1.4l38.1,38.1L107,108.928l-32,-1L31,63.928z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:endX="85.84757"
-                android:endY="92.4963"
-                android:startX="42.9492"
-                android:startY="49.59793"
-                android:type="linear">
-                <item
-                    android:color="#44000000"
-                    android:offset="0.0" />
-                <item
-                    android:color="#00000000"
-                    android:offset="1.0" />
-            </gradient>
-        </aapt:attr>
-    </path>
+    <!-- Paper Editorial A4 sheet with subtle engineering grid & folded corner -->
     <path
-        android:fillColor="#FFFFFF"
-        android:fillType="nonZero"
-        android:pathData="M65.3,45.828l3.8,-6.6c0.2,-0.4 0.1,-0.9 -0.3,-1.1c-0.4,-0.2 -0.9,-0.1 -1.1,0.3l-3.9,6.7c-6.3,-2.8 -13.4,-2.8 -19.7,0l-3.9,-6.7c-0.2,-0.4 -0.7,-0.5 -1.1,-0.3C38.8,38.328 38.7,38.828 38.9,39.228l3.8,6.6C36.2,49.428 31.7,56.028 31,63.928h46C76.3,56.028 71.8,49.428 65.3,45.828zM43.4,57.328c-0.8,0 -1.5,-0.5 -1.8,-1.2c-0.3,-0.7 -0.1,-1.5 0.4,-2.1c0.5,-0.5 1.4,-0.7 2.1,-0.4c0.7,0.3 1.2,1 1.2,1.8C45.3,56.528 44.5,57.328 43.4,57.328L43.4,57.328zM64.6,57.328c-0.8,0 -1.5,-0.5 -1.8,-1.2s-0.1,-1.5 0.4,-2.1c0.5,-0.5 1.4,-0.7 2.1,-0.4c0.7,0.3 1.2,1 1.2,1.8C66.5,56.528 65.6,57.328 64.6,57.328L64.6,57.328z"
-        android:strokeWidth="1"
-        android:strokeColor="#00000000" />
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 30.50,29.00 L 57.30,29.00 L 66.50,38.20 L 66.50,79.00 L 30.50,79.00 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M 34.10,29.00 L 34.10,79.00 M 37.70,29.00 L 37.70,79.00 M 41.30,29.00 L 41.30,79.00 M 44.90,29.00 L 44.90,79.00 M 48.50,29.00 L 48.50,79.00 M 52.10,29.00 L 52.10,79.00 M 55.70,29.00 L 55.70,79.00 M 59.30,31.00 L 59.30,79.00 M 62.90,34.60 L 62.90,79.00 M 30.50,32.60 L 60.90,32.60 M 30.50,36.20 L 64.50,36.20 M 30.50,39.80 L 66.50,39.80 M 30.50,43.40 L 66.50,43.40 M 30.50,47.00 L 66.50,47.00 M 30.50,50.60 L 66.50,50.60 M 30.50,54.20 L 66.50,54.20 M 30.50,57.80 L 66.50,57.80 M 30.50,61.40 L 66.50,61.40 M 30.50,65.00 L 66.50,65.00 M 30.50,68.60 L 66.50,68.60 M 30.50,72.20 L 66.50,72.20 M 30.50,75.80 L 66.50,75.80"
+        android:strokeColor="#FFCCCCCC"
+        android:strokeLineCap="butt"
+        android:strokeWidth="0.45" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M 30.50,29.00 L 57.30,29.00 L 66.50,38.20 L 66.50,79.00 L 30.50,79.00 Z"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.65" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 57.30,29.00 L 57.30,38.20 L 66.50,38.20 Z"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.65" />
+    <!-- Crisp white separation halo where the LAMY pen crosses the page edge -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 56.07,68.51 L 58.04,63.32 L 62.71,56.09 L 62.94,55.29 L 68.42,47.16 L 68.47,46.47 L 73.78,38.60 L 75.06,38.13 L 78.41,40.39 L 78.46,41.75 L 73.15,49.63 L 72.53,49.93 L 67.05,58.06 L 66.39,58.58 L 61.44,65.61 L 57.37,69.38 Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.2" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M 77.45,42.76 L 79.28,43.99 Q 79.61,44.21 78.88,45.29 L 73.96,52.59 Q 72.90,54.16 71.82,53.44 Q 70.99,52.88 71.77,51.72"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.7" />
+    <!-- Smooth black ink flourish meeting the fine EMR nib tip -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M 36.20,64.20 C 43.40,56.00 53.60,52.40 53.00,56.80 C 52.30,61.60 42.10,67.80 45.10,72.30 C 47.20,75.40 52.50,73.40 55.60,70.60"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.75" />
+    <!-- LAMY AL-star EMR Pen: fine nib, cone, ergonomic grip with side button, barrel, cap & wire clip -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M 55.60,70.60 L 56.04,68.97 L 56.13,68.42 L 57.93,63.48 L 61.33,65.78 L 57.42,69.30 L 56.95,69.58 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M 56.07,68.44 L 57.43,69.36"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="butt"
+        android:strokeWidth="0.52" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M 58.22,62.96 L 62.69,56.08 L 66.40,58.59 L 61.70,65.31 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 59.60,60.45 L 60.89,58.54 Q 61.42,57.76 62.20,58.29 L 62.29,58.34 Q 63.07,58.88 62.54,59.66 L 61.26,61.57 Q 60.73,62.36 59.94,61.83 L 59.86,61.77 Q 59.07,61.24 59.60,60.45 Z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M 60.03,60.71 L 61.28,58.85 Q 61.55,58.45 61.95,58.72 L 61.98,58.74 Q 62.38,59.01 62.11,59.41 L 60.86,61.26 Q 60.59,61.66 60.19,61.39 L 60.16,61.37 Q 59.76,61.10 60.03,60.71 Z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M 62.88,55.37 L 68.36,47.24 L 72.47,50.02 L 66.99,58.14 Z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M 68.47,46.47 L 73.78,38.60 L 75.08,38.14 L 78.40,40.38 L 78.46,41.75 L 73.15,49.63 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M 73.59,39.19 L 77.98,42.15"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="butt"
+        android:strokeWidth="0.48" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M 77.45,42.76 L 79.28,43.99 Q 79.61,44.21 78.88,45.29 L 73.96,52.59 Q 72.90,54.16 71.82,53.44 Q 70.99,52.88 71.77,51.72"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.32" />
 </vector>

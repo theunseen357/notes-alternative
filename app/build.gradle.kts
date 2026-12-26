@@ -24,8 +24,8 @@ android {
         targetSdk = 34
         // 0.X versioning scheme: 0.1 -> versionCode 101, 0.4 -> 104, 0.11 -> 111, 0.103 -> 203
         // (always > 10 so in-place upgrades over earlier builds work seamlessly without uninstalling)
-        versionCode = 158
-        versionName = "0.58"
+        versionCode = 159
+        versionName = "0.59"
 
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a")
