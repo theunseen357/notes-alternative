@@ -4,12 +4,13 @@ import android.content.Context
 import android.graphics.Canvas
 import android.util.AttributeSet
 import android.view.View
+import com.inkcraft.onyx.data.CustomTemplateStore
 import com.inkcraft.onyx.data.NotebookThumbnailCache
 import com.inkcraft.onyx.model.PageTemplate
 
 /**
  * Lightweight monochrome View that renders a crisp miniature paper template preview
- * (Blank, Ruled, Wide Ruled, Grid, Dot Grid, Cornell) inside Paper Editorial sheets.
+ * (built-in templates OR imported Custom User Templates) inside Paper Editorial sheets.
  */
 class TemplatePreviewView @JvmOverloads constructor(
     context: Context,
@@ -19,6 +20,15 @@ class TemplatePreviewView @JvmOverloads constructor(
 
     var template: PageTemplate = PageTemplate.BLANK
         set(value) {
+            if (field != value || customTemplateId != null) {
+                field = value
+                customTemplateId = null
+                invalidate()
+            }
+        }
+
+    var customTemplateId: String? = null
+        set(value) {
             if (field != value) {
                 field = value
                 invalidate()
@@ -27,6 +37,10 @@ class TemplatePreviewView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        val cid = customTemplateId
+        if (!cid.isNullOrBlank() && CustomTemplateStore.drawMiniPreview(context, canvas, width, height, cid)) {
+            return
+        }
         NotebookThumbnailCache.drawMiniTemplate(canvas, width, height, template)
     }
 }

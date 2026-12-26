@@ -31,6 +31,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.inkcraft.onyx.R
 import com.inkcraft.onyx.data.AppUiPrefs
+import com.inkcraft.onyx.data.CustomTemplateStore
 import com.inkcraft.onyx.data.NoteRepository
 import com.inkcraft.onyx.data.NotebookThumbnailCache
 import com.inkcraft.onyx.data.PdfTextSearchEngine
@@ -709,8 +710,13 @@ class PageOverviewActivity : AppCompatActivity() {
         } else {
             pages.lastOrNull()?.template ?: nb.defaultTemplate
         }
+        val customTplId = if (nb.isPdfNotebook) {
+            null
+        } else {
+            pages.lastOrNull()?.customTemplateId ?: nb.defaultCustomTemplateId
+        }
         ioExecutor.execute {
-            val created = repository.addPage(nb.id, template)
+            val created = repository.addPage(nb.id, template, customTplId)
             NotebookThumbnailCache.invalidateNotebook(this, nb.id)
             mainHandler.post {
                 pages += created
@@ -748,10 +754,11 @@ class PageOverviewActivity : AppCompatActivity() {
             ) { confirmDeletePages(setOf(page.id)) }
         }
 
+        val tplLabel = if (page.isPdfPage) "PDF Page" else CustomTemplateStore.getDisplayLabel(this, page.template, page.customTemplateId)
         EditorialSheetHelper.buildActionSheetDialog(
             activity = this,
             title = "Page ${position + 1}",
-            subtitle = "${page.template.label}  •  ${pages.size} pages total",
+            subtitle = "$tplLabel  •  ${pages.size} pages total",
             actions = actions,
             closeText = "Close",
         ).show()
@@ -760,8 +767,9 @@ class PageOverviewActivity : AppCompatActivity() {
     private fun insertPageAtIndex(insertIndex: Int) {
         val nb = notebook ?: return
         val template = if (nb.isPdfNotebook) PageTemplate.LINED else nb.defaultTemplate
+        val customTplId = if (nb.isPdfNotebook) null else nb.defaultCustomTemplateId
         ioExecutor.execute {
-            repository.insertPageAt(nb.id, insertIndex, template)
+            repository.insertPageAt(nb.id, insertIndex, template, customTplId)
             val refreshed = repository.listPages(nb.id)
             NotebookThumbnailCache.invalidateNotebook(this, nb.id)
             mainHandler.post {

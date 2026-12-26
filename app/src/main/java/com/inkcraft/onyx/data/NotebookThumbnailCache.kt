@@ -101,7 +101,8 @@ object NotebookThumbnailCache {
 
     fun buildNotebookKey(notebook: NotebookRecord): String {
         val hl = StrokeColor.getHighlighterDarknessLevel()
-        return "nb${THUMB_RENDER_VERSION}_${notebook.id}_${notebook.updatedAt}_${notebook.defaultTemplate.id}_h$hl"
+        val tplTag = notebook.defaultTemplateRef.replace(':', '_')
+        return "nb${THUMB_RENDER_VERSION}_${notebook.id}_${notebook.updatedAt}_${tplTag}_h$hl"
     }
 
     fun buildPageKey(
@@ -115,7 +116,8 @@ object NotebookThumbnailCache {
         } else {
             "${page.widthPx}x${page.heightPx}"
         }
-        return "pg${THUMB_RENDER_VERSION}_${page.id}_${page.updatedAt}_${page.template.id}_${page.pdfPageIndex}_${dimTag}_h$hl"
+        val tplTag = page.templateRef.replace(':', '_')
+        return "pg${THUMB_RENDER_VERSION}_${page.id}_${page.updatedAt}_${tplTag}_${page.pdfPageIndex}_${dimTag}_h$hl"
     }
 
     fun getCached(key: String): Bitmap? {
@@ -316,7 +318,7 @@ object NotebookThumbnailCache {
             val bmp = if (firstPage != null) {
                 renderPageThumbnailBitmap(context, repository, notebook.pdfPath, firstPage, 0, 0)
             } else {
-                renderTemplateOnlyBitmap(context, notebook.defaultTemplate)
+                renderTemplateOnlyBitmap(context, notebook.defaultTemplate, notebook.defaultCustomTemplateId)
             }
             memoryCache.put(key, bmp)
             saveDiskAsync(dir, diskFile, bmp)
@@ -385,21 +387,29 @@ object NotebookThumbnailCache {
         }
     }
 
-    private fun renderTemplateOnlyBitmap(context: Context, template: PageTemplate): Bitmap {
+    private fun renderTemplateOnlyBitmap(
+        context: Context,
+        template: PageTemplate,
+        customTemplateId: String? = null,
+    ): Bitmap {
         val (measuredW, measuredH) = AppUiPrefs.getLastMeasuredCanvasSizePx(context)
         val effW = if (measuredW > 0) measuredW else DEFAULT_PAGE_W.toInt()
         val effH = if (measuredH > 0) measuredH else DEFAULT_PAGE_H.toInt()
         val (thumbW, thumbH) = PagePreviewGeometry.computeThumbnailPixelSize(effW, effH, THUMB_W)
         val bmp = Bitmap.createBitmap(thumbW, thumbH, Bitmap.Config.RGB_565)
         val canvas = Canvas(bmp)
-        TemplateRenderer.drawScaledThumbnailTemplate(
-            canvas,
-            thumbW,
-            thumbH,
-            effW,
-            effH,
-            template,
-        )
+        val drewCustom = !customTemplateId.isNullOrBlank() &&
+            CustomTemplateStore.drawCustomTemplateOnCanvas(context, canvas, customTemplateId, thumbW, thumbH)
+        if (!drewCustom) {
+            TemplateRenderer.drawScaledThumbnailTemplate(
+                canvas,
+                thumbW,
+                thumbH,
+                effW,
+                effH,
+                template,
+            )
+        }
         return bmp
     }
 
@@ -435,7 +445,12 @@ object NotebookThumbnailCache {
         } else {
             false
         }
-        if (!drewPdf) {
+        val drewCustom = if (!drewPdf && !page.customTemplateId.isNullOrBlank()) {
+            CustomTemplateStore.drawCustomTemplateOnCanvas(context, canvas, page.customTemplateId, thumbW, thumbH)
+        } else {
+            false
+        }
+        if (!drewPdf && !drewCustom) {
             TemplateRenderer.drawScaledThumbnailTemplate(
                 canvas,
                 thumbW,

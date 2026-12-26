@@ -5,6 +5,7 @@ import android.content.Context;
 import android.os.Build;
 
 import com.inkcraft.onyx.data.AppUiPrefs;
+import com.inkcraft.onyx.data.CustomTemplateStore;
 import com.inkcraft.onyx.data.NotebookThumbnailCache;
 import com.inkcraft.onyx.data.PdfPageRenderer;
 import com.inkcraft.onyx.pen.data.StrokeColor;
@@ -48,6 +49,7 @@ public class InkCraftApplication extends Application {
         if (level >= TRIM_MEMORY_UI_HIDDEN) {
             NotebookThumbnailCache.INSTANCE.clearMemoryCache();
             PdfPageRenderer.INSTANCE.clearMemoryCache();
+            CustomTemplateStore.INSTANCE.clearMemoryCache();
         }
     }
 

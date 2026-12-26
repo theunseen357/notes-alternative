@@ -33,6 +33,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.inkcraft.onyx.R
 import com.inkcraft.onyx.data.AppUiPrefs
+import com.inkcraft.onyx.data.CustomTemplateStore
 import com.inkcraft.onyx.data.LassoClipboard
 import com.inkcraft.onyx.data.NoteExporter
 import com.inkcraft.onyx.data.NoteRepository
@@ -289,6 +290,31 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
     private var pendingExportQuality: PdfExportQuality = PdfExportQuality.STANDARD
     private var pendingExportSelectedPages: Set<Int>? = null
+    private var onCustomTemplateImportedCallback: ((CustomTemplateStore.CustomTemplateRecord) -> Unit)? = null
+
+    private val importCustomTemplateLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        launchingExternalActivity = false
+        val cb = onCustomTemplateImportedCallback
+        onCustomTemplateImportedCallback = null
+        if (uri != null) {
+            EditorialSheetHelper.showImportCustomTemplateDialog(
+                activity = this,
+                sourceUri = uri,
+                onShowDialog = { showCustomDialogPausingRawDrawing(it) },
+            ) { record ->
+                cb?.invoke(record)
+            }
+        }
+    }
+
+    private fun launchImportCustomTemplate(onImported: (CustomTemplateStore.CustomTemplateRecord) -> Unit) {
+        onCustomTemplateImportedCallback = onImported
+        launchingExternalActivity = true
+        penManager.setRawDrawingRenderEnabled(false)
+        importCustomTemplateLauncher.launch(arrayOf("application/pdf", "image/*"))
+    }
 
     private val savePdfDocumentLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/pdf"),
@@ -412,7 +438,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         notebook = loadedNb
         pages = repository.listPages(loadedNb.id).toMutableList()
         if (pages.isEmpty()) {
-            pages += repository.addPage(loadedNb.id, loadedNb.defaultTemplate)
+            pages += repository.addPage(loadedNb.id, loadedNb.defaultTemplate, loadedNb.defaultCustomTemplateId)
         }
         val requestedPageIdx = if (intent.hasExtra(EXTRA_PAGE_INDEX)) {
             intent.getIntExtra(EXTRA_PAGE_INDEX, 0)
@@ -3181,7 +3207,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             val tapes = repository.listPageTapes(page.id)
             penManager.createObservable()
                 .map { pm ->
-                    pm.loadPageContent(shapes, page.template, pdfPath, page.pdfPageIndex, images, tapes)
+                    pm.loadPageContent(shapes, page.template, page.customTemplateId, pdfPath, page.pdfPageIndex, images, tapes)
                     pm.applyCurrentPenState()
                     pm
                 }
@@ -3231,8 +3257,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             // Ensure non-PDF Continuous A4 notebooks always have >= 2 pages so users can
             // scroll smoothly down past Page 1 immediately without hitting minOy = 0.
             if (!nb.isPdfNotebook && pagesSnapshot.size == 1) {
-                val tpl = pagesSnapshot.last().template
-                val extra = repository.addPage(nb.id, tpl)
+                val lastP = pagesSnapshot.last()
+                val extra = repository.addPage(nb.id, lastP.template, lastP.customTemplateId)
                 pagesSnapshot += extra
                 appendedPage = extra
             }
@@ -3243,7 +3269,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
             pagesSnapshot.forEachIndexed { idx, p ->
                 val offsetY = idx * a4H.toFloat()
-                metas += PenManager.ContinuousPageMeta(p.id, idx, p.template, pdfPath, p.pdfPageIndex)
+                metas += PenManager.ContinuousPageMeta(p.id, idx, p.template, p.customTemplateId, pdfPath, p.pdfPageIndex)
                 for (s in repository.loadPageShapes(p.id)) {
                     allVirtualShapes += shiftShapeY(s, offsetY)
                 }
@@ -3320,8 +3346,9 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         if (!nb.isContinuousScroll || nb.isPdfNotebook || autoAppendInFlight) return
         autoAppendInFlight = true
         val template = pages.lastOrNull()?.template ?: nb.defaultTemplate
+        val customTplId = pages.lastOrNull()?.customTemplateId ?: nb.defaultCustomTemplateId
         ioExecutor.execute {
-            val created = repository.addPage(nb.id, template)
+            val created = repository.addPage(nb.id, template, customTplId)
             mainHandler.post {
                 if (notebook?.id != nb.id || !isContinuousNotebook) {
                     autoAppendInFlight = false
@@ -3329,7 +3356,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 }
                 val newIdx = pages.size
                 pages += created
-                val meta = PenManager.ContinuousPageMeta(created.id, newIdx, created.template, nb.pdfPath, created.pdfPageIndex)
+                val meta = PenManager.ContinuousPageMeta(created.id, newIdx, created.template, created.customTemplateId, nb.pdfPath, created.pdfPageIndex)
                 syncPageHeaderUi()
                 penManager.createObservable()
                     .map { pm ->
@@ -3397,9 +3424,14 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         } else {
             pages.getOrNull(currentPageIdx)?.template ?: nb.defaultTemplate
         }
+        val customTplId = if (nb.isPdfNotebook) {
+            null
+        } else {
+            pages.getOrNull(currentPageIdx)?.customTemplateId ?: nb.defaultCustomTemplateId
+        }
         saveCurrentPageAsync {
             ioExecutor.execute {
-                val created = repository.addPage(nb.id, template)
+                val created = repository.addPage(nb.id, template, customTplId)
                 mainHandler.post {
                     pages += created
                     currentPageIdx = pages.lastIndex
@@ -3408,7 +3440,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                     }
                     syncPageHeaderUi()
                     if (isContinuousNotebook) {
-                        val meta = PenManager.ContinuousPageMeta(created.id, currentPageIdx, created.template, nb.pdfPath, created.pdfPageIndex)
+                        val meta = PenManager.ContinuousPageMeta(created.id, currentPageIdx, created.template, created.customTemplateId, nb.pdfPath, created.pdfPageIndex)
                         val a4H = penManager.continuousA4PageHeight
                         val targetVp = ViewportState(1f, 0f, -(currentPageIdx * a4H).toFloat())
                         penManager.createObservable()
@@ -3471,13 +3503,27 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     }
 
     private fun showChooseTemplateAndInsertDialog(insertBefore: Boolean, defaultTpl: PageTemplate) {
-        val actions = PageTemplate.values().map { tpl ->
-            EditorialSheetHelper.SheetAction(
+        val curCustomId = pages.getOrNull(currentPageIdx)?.customTemplateId
+        val actions = mutableListOf<EditorialSheetHelper.SheetAction>()
+        for (tpl in PageTemplate.values()) {
+            val isCur = curCustomId == null && tpl == defaultTpl
+            actions += EditorialSheetHelper.SheetAction(
                 title = tpl.label,
-                selected = tpl == defaultTpl,
-                badge = if (tpl == defaultTpl) "CURRENT" else null,
+                selected = isCur,
+                badge = if (isCur) "CURRENT" else null,
             ) {
-                insertNewPageRelative(insertBefore = insertBefore, template = tpl)
+                insertNewPageRelative(insertBefore = insertBefore, template = tpl, customTemplateId = null)
+            }
+        }
+        for (rec in CustomTemplateStore.listTemplates(this)) {
+            val isCur = curCustomId == rec.id
+            actions += EditorialSheetHelper.SheetAction(
+                title = rec.name,
+                subtitle = if (rec.isPdf) "Custom Vector PDF Template" else "Custom Image Template",
+                selected = isCur,
+                badge = if (isCur) "CURRENT" else if (rec.isPdf) "PDF" else "IMG",
+            ) {
+                insertNewPageRelative(insertBefore = insertBefore, template = PageTemplate.BLANK, customTemplateId = rec.id)
             }
         }
         showCustomDialogPausingRawDrawing(
@@ -3491,7 +3537,11 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         )
     }
 
-    private fun insertNewPageRelative(insertBefore: Boolean, template: PageTemplate) {
+    private fun insertNewPageRelative(
+        insertBefore: Boolean,
+        template: PageTemplate,
+        customTemplateId: String? = null,
+    ) {
         val nb = notebook ?: return
         if (lassoMode) exitLassoMode()
         val targetIdx = if (insertBefore) {
@@ -3501,7 +3551,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         }
         saveCurrentPageAsync {
             ioExecutor.execute {
-                repository.insertPageAt(nb.id, targetIdx, template)
+                repository.insertPageAt(nb.id, targetIdx, template, customTemplateId)
                 val refreshed = repository.listPages(nb.id).toMutableList()
                 NotebookThumbnailCache.invalidateNotebook(this, nb.id)
                 mainHandler.post {
@@ -3755,7 +3805,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         val pageMeta = if (activePage?.isPdfPage == true) {
             "Page ${currentPageIdx + 1} of ${pages.size.coerceAtLeast(1)}  •  PDF p.${activePage.pdfPageIndex + 1}"
         } else {
-            "Page ${currentPageIdx + 1} of ${pages.size.coerceAtLeast(1)}  •  ${activePage?.template?.label ?: "Blank"}"
+            val tplLabel = CustomTemplateStore.getDisplayLabel(this, activePage?.template, activePage?.customTemplateId)
+            "Page ${currentPageIdx + 1} of ${pages.size.coerceAtLeast(1)}  •  $tplLabel"
         }
         sheetBinding.txtSettingsSubtitle.text = pageMeta
 
@@ -3935,54 +3986,96 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             sheetBinding.sectionPageTemplate.visibility = View.VISIBLE
             var applyTemplateToAllPages = false
             var selectedTemplate = activePage.template
+            var selectedCustomTemplateId = activePage.customTemplateId
+
+            fun currentTemplateLabel(): String =
+                CustomTemplateStore.getDisplayLabel(this, selectedTemplate, selectedCustomTemplateId)
 
             fun syncTemplateScopeUi() {
                 EditorialSheetHelper.styleSegment(sheetBinding.segTemplateScopePage, !applyTemplateToAllPages)
                 EditorialSheetHelper.styleSegment(sheetBinding.segTemplateScopeAll, applyTemplateToAllPages)
                 val nonPdfCount = pages.count { !it.isPdfPage }.coerceAtLeast(1)
+                val lbl = currentTemplateLabel()
                 sheetBinding.btnApplyTemplateAllPages.text = if (nonPdfCount > 1) {
-                    "Apply \"${selectedTemplate.label}\" to All $nonPdfCount Pages"
+                    "Apply \"$lbl\" to All $nonPdfCount Pages"
                 } else {
-                    "Set \"${selectedTemplate.label}\" as Notebook Default"
+                    "Set \"$lbl\" as Notebook Default"
                 }
             }
 
-            fun applyTemplateToEntireNotebook(chosen: PageTemplate) {
+            fun applyTemplateToEntireNotebook(chosen: PageTemplate, chosenCustomId: String?) {
                 val currentNb = notebook ?: nb
                 val idx = currentPageIdx
                 val now = System.currentTimeMillis()
                 var changedCount = 0
                 for (i in pages.indices) {
                     if (!pages[i].isPdfPage) {
-                        pages[i] = pages[i].copy(template = chosen, updatedAt = now)
+                        pages[i] = pages[i].copy(template = chosen, customTemplateId = chosenCustomId, updatedAt = now)
                         changedCount++
                     }
                 }
-                notebook = currentNb.copy(defaultTemplate = chosen, updatedAt = now)
+                notebook = currentNb.copy(
+                    defaultTemplate = chosen,
+                    defaultCustomTemplateId = chosenCustomId,
+                    updatedAt = now,
+                )
                 selectedTemplate = chosen
+                selectedCustomTemplateId = chosenCustomId
+                val lbl = currentTemplateLabel()
                 sheetBinding.txtSettingsSubtitle.text =
-                    "Page ${idx + 1} of ${pages.size.coerceAtLeast(1)}  •  ${chosen.label} (All Pages)"
+                    "Page ${idx + 1} of ${pages.size.coerceAtLeast(1)}  •  $lbl (All Pages)"
                 syncTemplateScopeUi()
                 ioExecutor.execute {
-                    repository.updateAllPagesTemplate(currentNb.id, chosen)
+                    repository.updateAllPagesTemplate(currentNb.id, chosen, chosenCustomId)
                     NotebookThumbnailCache.invalidateNotebook(this, currentNb.id)
                 }
                 penManager.createObservable()
                     .map { pm ->
                         if (isContinuousNotebook) {
-                            pm.updateAllContinuousPageTemplates(chosen)
+                            pm.updateAllContinuousPageTemplates(chosen, chosenCustomId)
                         } else {
-                            pm.applyTemplateAndRender(chosen)
+                            pm.applyTemplateAndRender(chosen, chosenCustomId)
                         }
                         pm
                     }
                     .subscribe({}, { it.printStackTrace() })
                 val msg = if (changedCount > 1) {
-                    "Applied \"${chosen.label}\" to all $changedCount pages"
+                    "Applied \"$lbl\" to all $changedCount pages"
                 } else {
-                    "Applied \"${chosen.label}\" to notebook"
+                    "Applied \"$lbl\" to notebook"
                 }
                 Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+            }
+
+            fun applyTemplateChoice(chosen: PageTemplate, chosenCustomId: String?) {
+                selectedTemplate = chosen
+                selectedCustomTemplateId = chosenCustomId
+                if (applyTemplateToAllPages) {
+                    applyTemplateToEntireNotebook(chosen, chosenCustomId)
+                    return
+                }
+                val idx = currentPageIdx
+                val page = pages.getOrNull(idx) ?: return
+                val now = System.currentTimeMillis()
+                pages[idx] = page.copy(template = chosen, customTemplateId = chosenCustomId, updatedAt = now)
+                sheetBinding.txtSettingsSubtitle.text =
+                    "Page ${idx + 1} of ${pages.size.coerceAtLeast(1)}  •  ${currentTemplateLabel()}"
+                syncTemplateScopeUi()
+                ioExecutor.execute {
+                    repository.updatePageTemplate(nb.id, page.id, chosen, chosenCustomId)
+                    NotebookThumbnailCache.invalidateNotebook(this, nb.id)
+                }
+                penManager.createObservable()
+                    .map { pm ->
+                        if (isContinuousNotebook) {
+                            pm.updateContinuousPageTemplate(idx, chosen, chosenCustomId)
+                        } else {
+                            pm.applyTemplateAndRender(chosen, chosenCustomId)
+                        }
+                        pm
+                    }
+                    .subscribe({}, { it.printStackTrace() })
                 EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
             }
 
@@ -3997,43 +4090,43 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
             }
             sheetBinding.btnApplyTemplateAllPages.setOnClickListener {
-                applyTemplateToEntireNotebook(selectedTemplate)
+                applyTemplateToEntireNotebook(selectedTemplate, selectedCustomTemplateId)
             }
             syncTemplateScopeUi()
 
-            EditorialSheetHelper.populateTemplatePicker(
-                inflater = layoutInflater,
-                container = sheetBinding.templateCardsContainer,
-                initialSelection = activePage.template,
-            ) { chosen ->
-                selectedTemplate = chosen
-                if (applyTemplateToAllPages) {
-                    applyTemplateToEntireNotebook(chosen)
-                    return@populateTemplatePicker
-                }
-                val idx = currentPageIdx
-                val page = pages.getOrNull(idx) ?: return@populateTemplatePicker
-                val now = System.currentTimeMillis()
-                pages[idx] = page.copy(template = chosen, updatedAt = now)
-                sheetBinding.txtSettingsSubtitle.text =
-                    "Page ${idx + 1} of ${pages.size.coerceAtLeast(1)}  •  ${chosen.label}"
-                syncTemplateScopeUi()
-                ioExecutor.execute {
-                    repository.updatePageTemplate(nb.id, page.id, chosen)
-                    NotebookThumbnailCache.invalidateNotebook(this, nb.id)
-                }
-                penManager.createObservable()
-                    .map { pm ->
-                        if (isContinuousNotebook) {
-                            pm.updateContinuousPageTemplate(idx, chosen)
-                        } else {
-                            pm.applyTemplateAndRender(chosen)
+            fun rebuildEditorTemplates() {
+                EditorialSheetHelper.populateTemplatePicker(
+                    inflater = layoutInflater,
+                    container = sheetBinding.templateCardsContainer,
+                    initialSelection = selectedTemplate,
+                    initialCustomTemplateId = selectedCustomTemplateId,
+                    onCustomSelected = { rec ->
+                        applyTemplateChoice(PageTemplate.BLANK, rec.id)
+                    },
+                    onImportRequested = {
+                        launchImportCustomTemplate { rec ->
+                            applyTemplateChoice(PageTemplate.BLANK, rec.id)
+                            rebuildEditorTemplates()
                         }
-                        pm
-                    }
-                    .subscribe({}, { it.printStackTrace() })
-                EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+                    },
+                    onCustomLongPress = { rec ->
+                        EditorialSheetHelper.showCustomTemplateCardMenu(
+                            activity = this,
+                            record = rec,
+                            onChanged = {
+                                if (selectedCustomTemplateId == rec.id && CustomTemplateStore.getTemplate(this, rec.id) == null) {
+                                    applyTemplateChoice(PageTemplate.BLANK, null)
+                                }
+                                rebuildEditorTemplates()
+                            },
+                            onShowDialog = { showCustomDialogPausingRawDrawing(it) },
+                        )
+                    },
+                ) { chosen ->
+                    applyTemplateChoice(chosen, null)
+                }
             }
+            rebuildEditorTemplates()
         } else {
             sheetBinding.sectionPageTemplate.visibility = View.GONE
         }
@@ -4599,7 +4692,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             item.sidebarItemIcon.setImageResource(if (nb.isPdfNotebook) R.drawable.ic_pdf else R.drawable.ic_note)
             item.sidebarItemIcon.setColorFilter(black)
             item.sidebarItemTitle.text = nb.title
-            val kind = if (nb.isPdfNotebook) "PDF" else nb.defaultTemplate.label
+            val kind = if (nb.isPdfNotebook) "PDF" else CustomTemplateStore.getDisplayLabel(this, nb.defaultTemplate, nb.defaultCustomTemplateId)
             val statusTag = when {
                 isTopSplit -> "  •  Top Split"
                 alreadyOpen -> "  •  Open"
@@ -4646,7 +4739,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             val targetNb = repository.getNotebook(targetNotebookId) ?: return@saveCurrentPageAsync
             val targetPages = repository.listPages(targetNb.id).toMutableList()
             if (targetPages.isEmpty()) {
-                targetPages += repository.addPage(targetNb.id, targetNb.defaultTemplate)
+                targetPages += repository.addPage(targetNb.id, targetNb.defaultTemplate, targetNb.defaultCustomTemplateId)
             }
             val restoredIdx = OpenNotebooksManager.getSavedPageIndex(targetNb.id)
                 .coerceIn(0, targetPages.lastIndex)
@@ -4666,6 +4759,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
     private fun showCreateNotebookFromSidebarDialog() {
         var chosenTemplate = AppUiPrefs.getDefaultTemplate(this)
+        var chosenCustomTemplateId = AppUiPrefs.getDefaultCustomTemplateId(this)
         var chosenScrollMode = NotebookScrollMode.PAGED
         val sheetBinding = DialogNewNotebookBinding.inflate(layoutInflater)
         val dialog = EditorialSheetHelper.createSheetDialog(this, sheetBinding.root, maxWidthDp = 520)
@@ -4686,19 +4780,41 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         }
         syncSidebarFlowSegments()
 
-        EditorialSheetHelper.populateTemplatePicker(
-            inflater = layoutInflater,
-            container = sheetBinding.templateCardsContainer,
-            initialSelection = chosenTemplate,
-        ) { tpl ->
-            chosenTemplate = tpl
-            EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+        fun rebuildSidebarTemplates() {
+            EditorialSheetHelper.populateTemplatePicker(
+                inflater = layoutInflater,
+                container = sheetBinding.templateCardsContainer,
+                initialSelection = chosenTemplate,
+                initialCustomTemplateId = chosenCustomTemplateId,
+                onCustomSelected = { rec ->
+                    chosenCustomTemplateId = rec.id
+                    EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+                },
+                onImportRequested = {
+                    launchImportCustomTemplate { rec ->
+                        chosenCustomTemplateId = rec.id
+                        rebuildSidebarTemplates()
+                        EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+                    }
+                },
+            ) { tpl ->
+                chosenTemplate = tpl
+                chosenCustomTemplateId = null
+                EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+            }
         }
+        rebuildSidebarTemplates()
 
         sheetBinding.btnCancelNewNb.setOnClickListener { dialog.dismiss() }
         sheetBinding.btnCreateNewNb.setOnClickListener {
             val title = sheetBinding.editNotebookTitle.text.toString().trim().ifEmpty { "Untitled Notebook" }
-            val created = repository.createNotebook(title, sidebarActiveFolder?.id, chosenTemplate, chosenScrollMode)
+            val created = repository.createNotebook(
+                title = title,
+                folderId = sidebarActiveFolder?.id,
+                template = chosenTemplate,
+                scrollMode = chosenScrollMode,
+                customTemplateId = chosenCustomTemplateId,
+            )
             dialog.dismiss()
             switchOpenNotebookInPlace(created.id)
         }
@@ -4879,6 +4995,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                             pm.openSplitPaneContent(
                                 shapes,
                                 page.template,
+                                page.customTemplateId,
                                 pdfPath,
                                 page.pdfPageIndex,
                                 images,
@@ -4920,9 +5037,14 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             } else {
                 splitPages.getOrNull(splitPageIdx)?.template ?: topNb.defaultTemplate
             }
+            val customTplId = if (topNb.isPdfNotebook) {
+                AppUiPrefs.getDefaultCustomTemplateId(this)
+            } else {
+                splitPages.getOrNull(splitPageIdx)?.customTemplateId ?: topNb.defaultCustomTemplateId
+            }
             saveSplitPageAsync {
                 ioExecutor.execute {
-                    val created = repository.addPage(topNb.id, tpl)
+                    val created = repository.addPage(topNb.id, tpl, customTplId)
                     mainHandler.post {
                         splitPages += created
                         splitPageIdx = splitPages.lastIndex

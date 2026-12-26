@@ -393,6 +393,9 @@ object NoteExporter {
         val srcPdfFile = if (!pdfPath.isNullOrBlank()) File(pdfPath) else null
         val hasVectorPdfBackground =
             srcPdfFile != null && srcPdfFile.exists() && pages.any { it.pdfPageIndex >= 0 }
+        val hasCustomPdfTemplate = pages.any { p ->
+            !p.isPdfPage && CustomTemplateStore.getTemplate(context, p.customTemplateId)?.isPdf == true
+        }
 
         // Build clickable PDF Bookmarks (/Outlines) from page titles, handwritten headings, bookmarks & source PDF TOC
         val headings = runCatching { repository.listNotebookHeadings(notebookId) }.getOrDefault(emptyList())
@@ -403,7 +406,7 @@ object NoteExporter {
         }
         val exportBookmarks = PdfExportPageSelection.buildExportBookmarks(pages, pdfOutlineRaw, headings)
 
-        if (srcPdfFile != null && hasVectorPdfBackground) {
+        if ((srcPdfFile != null && hasVectorPdfBackground) || hasCustomPdfTemplate) {
             ensurePdfBoxInitialized(context)
             var bytesWrittenToOutput = 0L
             val trackingOut = object : OutputStream() {
@@ -421,7 +424,7 @@ object NoteExporter {
             }
             try {
                 PdfBoxVectorExporter.exportPdfBackedNotebook(
-                    sourcePdfFile = srcPdfFile,
+                    sourcePdfFile = if (hasVectorPdfBackground) srcPdfFile else null,
                     totalPages = pages.size,
                     outputStream = trackingOut,
                     simplificationPt = quality.vectorSimplificationPt,
@@ -436,16 +439,32 @@ object NoteExporter {
                     val shapes = repository.loadPageShapes(page.id)
                     val images = repository.listPageImages(page.id)
                     val tapes = repository.listPageTapes(page.id)
+                    val customRec = if (!page.isPdfPage) CustomTemplateStore.getTemplate(context, page.customTemplateId) else null
+                    val customPdfFile = if (customRec != null && customRec.isPdf) {
+                        CustomTemplateStore.getTemplateFile(context, customRec).takeIf { it.exists() }
+                    } else {
+                        null
+                    }
+                    val placedImages = ArrayList<PdfBoxVectorExporter.PlacedJpegImage>(images.size + 1)
+                    var hasCustomImageBg = false
+                    if (customRec != null && !customRec.isPdf) {
+                        encodeCustomImageTemplateAsBackground(context, customRec, w, h, quality)?.let {
+                            placedImages += it
+                            hasCustomImageBg = true
+                        }
+                    }
+                    placedImages += encodePlacedImagesForPdfBox(images, quality)
                     PdfBoxVectorExporter.PageExportSpec(
                         pageWidthPx = w,
                         pageHeightPx = h,
                         pageWidthPt = pdfW,
                         pageHeightPt = pdfH,
-                        template = page.template,
+                        template = if (customPdfFile != null || hasCustomImageBg) null else page.template,
                         pdfPageIndex = page.pdfPageIndex,
                         strokes = convertShapesToVectorStrokes(shapes),
-                        images = encodePlacedImagesForPdfBox(images, quality),
+                        images = placedImages,
                         tapes = convertTapesToVector(tapes),
+                        customTemplatePdfFile = customPdfFile,
                     )
                 }
                 return
@@ -458,6 +477,7 @@ object NoteExporter {
                 }
                 // Corrupt/unsupported source PDF failed before emitting bytes: safely fall back to raster
                 writeNotebookPdfRasterFallback(
+                    context = context,
                     repository = repository,
                     pdfPath = pdfPath,
                     pages = pages,
@@ -473,9 +493,10 @@ object NoteExporter {
             }
         }
 
-        // Pure notebook (Blank / Grid / Lined / Dotted / Cornell / Boox .note imports):
+        // Pure notebook (Blank / Grid / Lined / Dotted / Cornell / Custom Image Template / Boox .note):
         // stream razor-sharp FlateDecode vector pages directly to disk with constant ~2 MB RAM!
         writeNotebookPdfPureVectorStreaming(
+            context = context,
             repository = repository,
             pages = pages,
             fallbackWidthPx = fallbackWidthPx,
@@ -489,6 +510,7 @@ object NoteExporter {
     }
 
     private fun writeNotebookPdfPureVectorStreaming(
+        context: Context,
         repository: NoteRepository,
         pages: List<PageRecord>,
         fallbackWidthPx: Int,
@@ -514,8 +536,28 @@ object NoteExporter {
             val images = repository.listPageImages(page.id)
             val tapes = repository.listPageTapes(page.id)
 
-            val embeddedImages = ArrayList<StreamingPdfWriter.EmbeddedJpegImage>(images.size)
-            val placements = ArrayList<PdfVectorPathBuilder.VectorImagePlacement>(images.size)
+            val embeddedImages = ArrayList<StreamingPdfWriter.EmbeddedJpegImage>(images.size + 1)
+            val placements = ArrayList<PdfVectorPathBuilder.VectorImagePlacement>(images.size + 1)
+            var hasCustomImageBg = false
+            val customRec = CustomTemplateStore.getTemplate(context, page.customTemplateId)
+            if (customRec != null && !customRec.isPdf) {
+                encodeCustomImageTemplateAsBackground(context, customRec, w, h, quality)?.let { bg ->
+                    embeddedImages += StreamingPdfWriter.EmbeddedJpegImage(
+                        resourceName = "ImBg",
+                        widthPx = bg.imageWidthPx,
+                        heightPx = bg.imageHeightPx,
+                        jpegBytes = bg.jpegBytes,
+                    )
+                    placements += PdfVectorPathBuilder.VectorImagePlacement(
+                        resourceName = "ImBg",
+                        xPx = bg.xPx,
+                        yPx = bg.yPx,
+                        widthPx = bg.widthPx,
+                        heightPx = bg.heightPx,
+                    )
+                    hasCustomImageBg = true
+                }
+            }
             images.forEachIndexed { imgIdx, img ->
                 val encoded = encodePageImageToJpeg(img, quality) ?: return@forEachIndexed
                 val resName = "Im$imgIdx"
@@ -539,7 +581,7 @@ object NoteExporter {
                 pageHeightPx = h,
                 pageWidthPt = pdfW,
                 pageHeightPt = pdfH,
-                template = page.template,
+                template = if (hasCustomImageBg) null else page.template,
                 backgroundFormName = null,
                 backgroundTransform = null,
                 images = placements,
@@ -561,6 +603,7 @@ object NoteExporter {
     }
 
     private fun writeNotebookPdfRasterFallback(
+        context: Context,
         repository: NoteRepository,
         pdfPath: String?,
         pages: List<PageRecord>,
@@ -598,6 +641,8 @@ object NoteExporter {
                 images,
                 shapes,
                 tapes = tapes,
+                context = context,
+                customTemplateId = page.customTemplateId,
             )
             val exportBitmap = if (renderW != fullBitmap.width || renderH != fullBitmap.height) {
                 try {
@@ -771,6 +816,36 @@ object NoteExporter {
         }
     }
 
+    private fun encodeCustomImageTemplateAsBackground(
+        context: Context,
+        rec: CustomTemplateStore.CustomTemplateRecord,
+        pageWidthPx: Int,
+        pageHeightPx: Int,
+        quality: PdfExportQuality,
+    ): PdfBoxVectorExporter.PlacedJpegImage? {
+        val file = CustomTemplateStore.getTemplateFile(context, rec)
+        if (!file.exists()) return null
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+        val bw = boundsOpts.outWidth.coerceAtLeast(1).toFloat()
+        val bh = boundsOpts.outHeight.coerceAtLeast(1).toFloat()
+        val scale = minOf(pageWidthPx / bw, pageHeightPx / bh)
+        val dw = bw * scale
+        val dh = bh * scale
+        val dx = (pageWidthPx - dw) * 0.5f
+        val dy = (pageHeightPx - dh) * 0.5f
+        val pseudoImg = PageImage(
+            id = "tpl_${rec.id}",
+            pageId = "",
+            filePath = file.absolutePath,
+            x = dx,
+            y = dy,
+            width = dw,
+            height = dh,
+        )
+        return encodePageImageToJpeg(pseudoImg, quality)
+    }
+
     internal fun renderPageBitmap(
         width: Int,
         height: Int,
@@ -781,6 +856,8 @@ object NoteExporter {
         shapes: List<Shape>,
         colorExport: Boolean = true,
         tapes: List<com.inkcraft.onyx.model.StudyTape> = emptyList(),
+        context: Context? = null,
+        customTemplateId: String? = null,
     ): Bitmap {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         bitmap.density = Bitmap.DENSITY_NONE
@@ -791,7 +868,12 @@ object NoteExporter {
         } else {
             false
         }
-        if (!drewPdf) {
+        val drewCustom = if (!drewPdf && context != null && !customTemplateId.isNullOrBlank()) {
+            CustomTemplateStore.drawCustomTemplateOnCanvas(context, canvas, customTemplateId, width, height)
+        } else {
+            false
+        }
+        if (!drewPdf && !drewCustom) {
             TemplateRenderer.drawTemplate(canvas, width, height, template, null)
         }
 

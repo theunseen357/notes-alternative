@@ -43,6 +43,7 @@ import com.inkcraft.onyx.R
 import com.inkcraft.onyx.data.AppUiPrefs
 import com.inkcraft.onyx.data.AppUpdateManager
 import com.inkcraft.onyx.data.BooxNoteImporter
+import com.inkcraft.onyx.data.CustomTemplateStore
 import com.inkcraft.onyx.data.GoogleDriveSyncManager
 import com.inkcraft.onyx.data.LibraryBackupManager
 import com.inkcraft.onyx.data.NoteExporter
@@ -187,6 +188,28 @@ class LibraryActivity : AppCompatActivity() {
         if (uri != null) {
             confirmAndRestoreZipBackup(uri)
         }
+    }
+
+    private var onCustomTemplateImportedCallback: ((CustomTemplateStore.CustomTemplateRecord) -> Unit)? = null
+
+    private val importCustomTemplateLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        val cb = onCustomTemplateImportedCallback
+        onCustomTemplateImportedCallback = null
+        if (uri != null) {
+            EditorialSheetHelper.showImportCustomTemplateDialog(
+                activity = this,
+                sourceUri = uri,
+            ) { record ->
+                cb?.invoke(record)
+            }
+        }
+    }
+
+    private fun launchImportCustomTemplate(onImported: (CustomTemplateStore.CustomTemplateRecord) -> Unit) {
+        onCustomTemplateImportedCallback = onImported
+        importCustomTemplateLauncher.launch(arrayOf("application/pdf", "image/*"))
     }
 
     private var pendingExportNotebook: NotebookRecord? = null
@@ -1022,7 +1045,7 @@ class LibraryActivity : AppCompatActivity() {
         }
         for (nb in trashedNotebooks) {
             val daysLeft = computeDaysLeftInTrash(nb.deletedAt, now)
-            val kind = if (nb.isPdfNotebook) "PDF" else nb.defaultTemplate.label
+            val kind = if (nb.isPdfNotebook) "PDF" else CustomTemplateStore.getDisplayLabel(this, nb.defaultTemplate, nb.defaultCustomTemplateId)
             actions += EditorialSheetHelper.SheetAction(
                 title = nb.title,
                 subtitle = "$kind  •  ${nb.pageCount}p  •  ${daysLeft}d left",
@@ -1696,6 +1719,7 @@ class LibraryActivity : AppCompatActivity() {
 
     private fun showCreateNotebookDialog() {
         var chosenTemplate = AppUiPrefs.getDefaultTemplate(this)
+        var chosenCustomTemplateId = AppUiPrefs.getDefaultCustomTemplateId(this)
         var chosenScrollMode = NotebookScrollMode.PAGED
         val sheetBinding = DialogNewNotebookBinding.inflate(layoutInflater)
         val dialog = EditorialSheetHelper.createSheetDialog(this, sheetBinding.root, maxWidthDp = 560)
@@ -1722,19 +1746,50 @@ class LibraryActivity : AppCompatActivity() {
         }
         syncFlowSegments()
 
-        EditorialSheetHelper.populateTemplatePicker(
-            inflater = layoutInflater,
-            container = sheetBinding.templateCardsContainer,
-            initialSelection = chosenTemplate,
-        ) { tpl ->
-            chosenTemplate = tpl
-            EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+        fun rebuildNewNbTemplates() {
+            EditorialSheetHelper.populateTemplatePicker(
+                inflater = layoutInflater,
+                container = sheetBinding.templateCardsContainer,
+                initialSelection = chosenTemplate,
+                initialCustomTemplateId = chosenCustomTemplateId,
+                onCustomSelected = { rec ->
+                    chosenCustomTemplateId = rec.id
+                    EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+                },
+                onImportRequested = {
+                    launchImportCustomTemplate { rec ->
+                        chosenCustomTemplateId = rec.id
+                        rebuildNewNbTemplates()
+                        EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+                    }
+                },
+                onCustomLongPress = { rec ->
+                    EditorialSheetHelper.showCustomTemplateCardMenu(this, rec, onChanged = {
+                        if (chosenCustomTemplateId == rec.id && CustomTemplateStore.getTemplate(this, rec.id) == null) {
+                            chosenCustomTemplateId = null
+                        }
+                        rebuildNewNbTemplates()
+                        EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+                    })
+                },
+            ) { tpl ->
+                chosenTemplate = tpl
+                chosenCustomTemplateId = null
+                EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+            }
         }
+        rebuildNewNbTemplates()
 
         sheetBinding.btnCancelNewNb.setOnClickListener { dialog.dismiss() }
         sheetBinding.btnCreateNewNb.setOnClickListener {
             val title = sheetBinding.editNotebookTitle.text.toString().trim().ifEmpty { "Untitled Notebook" }
-            val created = repository.createNotebook(title, activeFolder?.id, chosenTemplate, chosenScrollMode)
+            val created = repository.createNotebook(
+                title = title,
+                folderId = activeFolder?.id,
+                template = chosenTemplate,
+                scrollMode = chosenScrollMode,
+                customTemplateId = chosenCustomTemplateId,
+            )
             dialog.dismiss()
             reloadData()
             openNotebook(created)
@@ -1743,7 +1798,7 @@ class LibraryActivity : AppCompatActivity() {
     }
 
     private fun showNotebookMenu(notebook: NotebookRecord) {
-        val kind = if (notebook.isPdfNotebook) "PDF" else notebook.defaultTemplate.label
+        val kind = if (notebook.isPdfNotebook) "PDF" else CustomTemplateStore.getDisplayLabel(this, notebook.defaultTemplate, notebook.defaultCustomTemplateId)
         EditorialSheetHelper.buildActionSheetDialog(
             activity = this,
             title = notebook.title,
@@ -1824,14 +1879,54 @@ class LibraryActivity : AppCompatActivity() {
             EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
         }
 
-        EditorialSheetHelper.populateTemplatePicker(
-            inflater = layoutInflater,
-            container = sheetBinding.defaultTemplateCardsContainer,
-            initialSelection = AppUiPrefs.getDefaultTemplate(this),
-        ) { chosen ->
-            AppUiPrefs.setDefaultTemplate(this, chosen)
-            Toast.makeText(this, "Default notebook template: ${chosen.label}", Toast.LENGTH_SHORT).show()
-            EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+        fun rebuildDefaultTemplatePicker() {
+            EditorialSheetHelper.populateTemplatePicker(
+                inflater = layoutInflater,
+                container = sheetBinding.defaultTemplateCardsContainer,
+                initialSelection = AppUiPrefs.getDefaultTemplate(this),
+                initialCustomTemplateId = AppUiPrefs.getDefaultCustomTemplateId(this),
+                onCustomSelected = { rec ->
+                    AppUiPrefs.setDefaultTemplate(this, PageTemplate.BLANK, rec.id)
+                    Toast.makeText(this, "Default notebook template: ${rec.name}", Toast.LENGTH_SHORT).show()
+                    EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+                },
+                onImportRequested = {
+                    launchImportCustomTemplate { rec ->
+                        AppUiPrefs.setDefaultTemplate(this, PageTemplate.BLANK, rec.id)
+                        rebuildDefaultTemplatePicker()
+                        EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+                    }
+                },
+                onCustomLongPress = { rec ->
+                    EditorialSheetHelper.showCustomTemplateCardMenu(this, rec, onChanged = {
+                        rebuildDefaultTemplatePicker()
+                        reloadData()
+                        EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+                    })
+                },
+            ) { chosen ->
+                AppUiPrefs.setDefaultTemplate(this, chosen, null)
+                Toast.makeText(this, "Default notebook template: ${chosen.label}", Toast.LENGTH_SHORT).show()
+                EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+            }
+        }
+        rebuildDefaultTemplatePicker()
+
+        sheetBinding.btnManageCustomTemplates.setOnClickListener {
+            EditorialSheetHelper.showManageCustomTemplatesDialog(
+                activity = this,
+                onImportNew = {
+                    launchImportCustomTemplate {
+                        rebuildDefaultTemplatePicker()
+                        EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+                    }
+                },
+                onChanged = {
+                    rebuildDefaultTemplatePicker()
+                    reloadData()
+                    EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+                },
+            )
         }
 
         fun applyUiScale(next: AppUiPrefs.UiScale) {
@@ -3839,7 +3934,7 @@ class LibraryActivity : AppCompatActivity() {
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                 })
-                val kind = if (nb.isPdfNotebook) "PDF" else nb.defaultTemplate.label
+                val kind = if (nb.isPdfNotebook) "PDF" else CustomTemplateStore.getDisplayLabel(this, nb.defaultTemplate, nb.defaultCustomTemplateId)
                 infoCol.addView(TextView(this).apply {
                     text = "${nb.pageCount} page(s)  •  $kind"
                     textSize = 11f
@@ -4512,22 +4607,48 @@ class LibraryActivity : AppCompatActivity() {
         footer.addView(btnApply)
         root.addView(footer)
 
-        EditorialSheetHelper.populateTemplatePicker(
-            inflater = layoutInflater,
-            container = cardsRow,
-            initialSelection = chosenTemplate,
-        ) { tpl ->
-            chosenTemplate = tpl
-            btnApply.text = "Apply \"${tpl.label}\""
-            EditorialSheetHelper.invalidateSheetOnEink(root)
+        var chosenCustomTemplateId: String? = null
+        var chosenDisplayLabel = chosenTemplate.label
+
+        fun rebuildBulkTemplates() {
+            EditorialSheetHelper.populateTemplatePicker(
+                inflater = layoutInflater,
+                container = cardsRow,
+                initialSelection = chosenTemplate,
+                initialCustomTemplateId = chosenCustomTemplateId,
+                onCustomSelected = { rec ->
+                    chosenCustomTemplateId = rec.id
+                    chosenDisplayLabel = rec.name
+                    btnApply.text = "Apply \"${rec.name}\""
+                    EditorialSheetHelper.invalidateSheetOnEink(root)
+                },
+                onImportRequested = {
+                    launchImportCustomTemplate { rec ->
+                        chosenCustomTemplateId = rec.id
+                        chosenDisplayLabel = rec.name
+                        btnApply.text = "Apply \"${rec.name}\""
+                        rebuildBulkTemplates()
+                        EditorialSheetHelper.invalidateSheetOnEink(root)
+                    }
+                },
+            ) { tpl ->
+                chosenTemplate = tpl
+                chosenCustomTemplateId = null
+                chosenDisplayLabel = tpl.label
+                btnApply.text = "Apply \"${tpl.label}\""
+                EditorialSheetHelper.invalidateSheetOnEink(root)
+            }
         }
+        rebuildBulkTemplates()
 
         val dialog = EditorialSheetHelper.createSheetDialog(this, root, maxWidthDp = 540, widthFraction = 0.88f)
         btnCancel.setOnClickListener { dialog.dismiss() }
         btnApply.setOnClickListener {
             dialog.dismiss()
+            val applyCustomId = chosenCustomTemplateId
+            val applyLabel = chosenDisplayLabel
             ioExecutor.execute {
-                val updatedPages = repository.updateTemplateForNotebooks(ids, chosenTemplate)
+                val updatedPages = repository.updateTemplateForNotebooks(ids, chosenTemplate, applyCustomId)
                 for (id in ids) {
                     NotebookThumbnailCache.invalidateNotebook(this, id)
                 }
@@ -4536,7 +4657,7 @@ class LibraryActivity : AppCompatActivity() {
                     reloadData()
                     Toast.makeText(
                         this,
-                        "Applied \"${chosenTemplate.label}\" to $updatedPages page(s)!",
+                        "Applied \"$applyLabel\" to $updatedPages page(s)!",
                         Toast.LENGTH_LONG,
                     ).show()
                 }
@@ -4706,7 +4827,7 @@ class LibraryActivity : AppCompatActivity() {
                     h.title.text = nb.title
                     h.pdfBadge.visibility = if (nb.isPdfNotebook) View.VISIBLE else View.GONE
                     h.pageBadge.text = if (nb.isContinuousScroll) "${nb.pageCount}p ∞" else "${nb.pageCount}p"
-                    val kind = if (nb.isPdfNotebook) "PDF" else nb.defaultTemplate.label
+                    val kind = if (nb.isPdfNotebook) "PDF" else CustomTemplateStore.getDisplayLabel(this@LibraryActivity, nb.defaultTemplate, nb.defaultCustomTemplateId)
                     h.meta.text = "$kind  •  ${dateFormat.format(Date(nb.updatedAt))}"
 
                     h.coverFrame.clipToOutline = true

@@ -50,6 +50,7 @@ object PdfBoxVectorExporter {
         val strokes: List<PdfVectorPathBuilder.VectorStroke>,
         val images: List<PlacedJpegImage>,
         val tapes: List<PdfVectorPathBuilder.VectorTape>,
+        val customTemplatePdfFile: File? = null,
     )
 
     data class PlacedJpegImage(
@@ -83,7 +84,7 @@ object PdfBoxVectorExporter {
      * embedding clickable PDF Bookmarks (`/Outlines`) from [bookmarks].
      */
     fun exportPdfBackedNotebook(
-        sourcePdfFile: File,
+        sourcePdfFile: File?,
         totalPages: Int,
         outputStream: OutputStream,
         simplificationPt: Float = 0.16f,
@@ -96,11 +97,17 @@ object PdfBoxVectorExporter {
         val srcMem = MemoryUsageSetting.setupMixed(MAX_MAIN_MEMORY_BYTES)
         val outMem = MemoryUsageSetting.setupMixed(MAX_MAIN_MEMORY_BYTES)
 
-        PDDocument.load(sourcePdfFile, "", srcMem).use { srcDoc ->
-            // Strip owner-only copy/print restrictions so cloned pages can be saved cleanly
-            if (srcDoc.isEncrypted) {
-                srcDoc.isAllSecurityToBeRemoved = true
+        val srcDoc: PDDocument? = if (sourcePdfFile != null && sourcePdfFile.exists()) {
+            PDDocument.load(sourcePdfFile, "", srcMem).also { d ->
+                if (d.isEncrypted) d.isAllSecurityToBeRemoved = true
             }
+        } else {
+            null
+        }
+        val openCustomDocs = LinkedHashMap<String, Pair<PDDocument, PDFCloneUtility>>()
+        val cachedCustomForms = HashMap<String, CachedSourceForm>()
+
+        try {
             PDDocument(outMem).use { outDoc ->
                 val cloner = PDFCloneUtility(outDoc)
                 val sharedExtGStates = HashMap<String, COSDictionary>()
@@ -116,16 +123,43 @@ object PdfBoxVectorExporter {
                     val resources = COSDictionary()
                     val xObjects = COSDictionary()
 
-                    // 1. Background PDF page imported as a reusable vector Form XObject (deduplicating fonts!)
+                    // 1. Background PDF page OR Vector Custom PDF Template imported as a reusable vector Form XObject
                     var bgFormName: String? = null
                     var bgTransform: PdfVectorPathBuilder.PdfBackgroundTransform? = null
-                    if (spec.pdfPageIndex in 0 until srcDoc.numberOfPages) {
+                    if (srcDoc != null && spec.pdfPageIndex in 0 until srcDoc.numberOfPages) {
                         val cached = cachedSourceForms.getOrPut(spec.pdfPageIndex) {
                             importSourcePageAsForm(
                                 srcDoc = srcDoc,
                                 srcPageIndex = spec.pdfPageIndex,
                                 outDoc = outDoc,
                                 cloner = cloner,
+                                copyBuf = copyBuf,
+                            )
+                        }
+                        bgTransform = PdfVectorPathBuilder.computePdfBackgroundTransform(
+                            llx = cached.llx,
+                            lly = cached.lly,
+                            urx = cached.urx,
+                            ury = cached.ury,
+                            rotationDeg = cached.rotationDeg,
+                            outWidthPt = spec.pageWidthPt,
+                            outHeightPt = spec.pageHeightPt,
+                        )
+                        bgFormName = "BgPdf"
+                        xObjects.setItem(COSName.getPDFName(bgFormName), cached.formStream)
+                    } else if (spec.customTemplatePdfFile != null && spec.customTemplatePdfFile.exists()) {
+                        val tplPath = spec.customTemplatePdfFile.absolutePath
+                        val cached = cachedCustomForms.getOrPut(tplPath) {
+                            val (tplDoc, tplCloner) = openCustomDocs.getOrPut(tplPath) {
+                                val d = PDDocument.load(spec.customTemplatePdfFile, "", MemoryUsageSetting.setupMixed(8L * 1024L * 1024L))
+                                if (d.isEncrypted) d.isAllSecurityToBeRemoved = true
+                                d to PDFCloneUtility(outDoc)
+                            }
+                            importSourcePageAsForm(
+                                srcDoc = tplDoc,
+                                srcPageIndex = 0,
+                                outDoc = outDoc,
+                                cloner = tplCloner,
                                 copyBuf = copyBuf,
                             )
                         }
@@ -208,6 +242,11 @@ object PdfBoxVectorExporter {
                 }
                 outDoc.save(outputStream)
                 outputStream.flush()
+            }
+        } finally {
+            runCatching { srcDoc?.close() }
+            for ((doc, _) in openCustomDocs.values) {
+                runCatching { doc.close() }
             }
         }
     }

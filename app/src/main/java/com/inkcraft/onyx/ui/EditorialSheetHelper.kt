@@ -2,8 +2,11 @@ package com.inkcraft.onyx.ui
 
 import android.app.Activity
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
@@ -18,6 +21,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.GridLayoutManager
@@ -25,8 +29,10 @@ import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.inkcraft.onyx.R
+import com.inkcraft.onyx.data.CustomTemplateStore
 import com.inkcraft.onyx.data.NoteRepository
 import com.inkcraft.onyx.data.NotebookThumbnailCache
+import com.inkcraft.onyx.data.PdfPageRenderer
 import com.inkcraft.onyx.databinding.ItemTemplateOptionBinding
 import com.inkcraft.onyx.model.AppStorageSummary
 import com.inkcraft.onyx.model.PageRecord
@@ -2471,26 +2477,46 @@ object EditorialSheetHelper {
     }
 
     /**
-     * Populates a horizontal container with miniature monochrome paper preview cards for every [PageTemplate].
+     * Populates a horizontal container with miniature monochrome paper preview cards for every
+     * built-in [PageTemplate], all user-imported Custom Templates (with long-press management),
+     * and an optional `+ Import` card for adding custom PDF/Image templates right in place.
      */
     fun populateTemplatePicker(
         inflater: LayoutInflater,
         container: LinearLayout,
         initialSelection: PageTemplate,
+        initialCustomTemplateId: String? = null,
+        onCustomSelected: ((CustomTemplateStore.CustomTemplateRecord) -> Unit)? = null,
+        onImportRequested: (() -> Unit)? = null,
+        onCustomLongPress: ((CustomTemplateStore.CustomTemplateRecord) -> Unit)? = null,
         onSelected: (PageTemplate) -> Unit,
     ) {
         container.removeAllViews()
+        val ctx = container.context
         val templates = PageTemplate.values()
-        var current = initialSelection
-        val bindings = mutableListOf<Pair<PageTemplate, ItemTemplateOptionBinding>>()
+        val customTemplates = CustomTemplateStore.listTemplates(ctx)
+        var currentBuiltIn = initialSelection
+        var currentCustomId: String? = initialCustomTemplateId?.takeIf { cid ->
+            customTemplates.any { it.id == cid }
+        }
+        val builtInBindings = mutableListOf<Pair<PageTemplate, ItemTemplateOptionBinding>>()
+        val customBindings = mutableListOf<Pair<CustomTemplateStore.CustomTemplateRecord, ItemTemplateOptionBinding>>()
 
         fun syncSelection() {
-            val ctx = container.context
             val black = ContextCompat.getColor(ctx, R.color.black)
             val muted = ContextCompat.getColor(ctx, R.color.eink_muted)
             val padPx = (3 * ctx.resources.displayMetrics.density).toInt()
-            for ((tpl, b) in bindings) {
-                val active = tpl == current
+            for ((tpl, b) in builtInBindings) {
+                val active = currentCustomId == null && tpl == currentBuiltIn
+                b.tplCardFrame.setBackgroundResource(
+                    if (active) R.drawable.bg_editorial_card_selected else R.drawable.bg_editorial_thumb,
+                )
+                b.tplCardFrame.setPadding(padPx, padPx, padPx, padPx)
+                b.tplLabel.setTextColor(if (active) black else muted)
+                b.tplLabel.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
+            }
+            for ((rec, b) in customBindings) {
+                val active = currentCustomId == rec.id
                 b.tplCardFrame.setBackgroundResource(
                     if (active) R.drawable.bg_editorial_card_selected else R.drawable.bg_editorial_thumb,
                 )
@@ -2500,19 +2526,637 @@ object EditorialSheetHelper {
             }
         }
 
+        // 1. Built-in templates
         for (tpl in templates) {
             val itemBinding = ItemTemplateOptionBinding.inflate(inflater, container, false)
             itemBinding.tplPreview.template = tpl
             itemBinding.tplLabel.text = tpl.label
             itemBinding.root.setOnClickListener {
-                current = tpl
+                currentBuiltIn = tpl
+                currentCustomId = null
                 syncSelection()
                 onSelected(tpl)
             }
-            bindings += tpl to itemBinding
+            builtInBindings += tpl to itemBinding
             container.addView(itemBinding.root)
         }
+
+        // 2. User-imported Custom Templates (PDF & Image)
+        if (onCustomSelected != null) {
+            for (rec in customTemplates) {
+                val itemBinding = ItemTemplateOptionBinding.inflate(inflater, container, false)
+                itemBinding.tplPreview.customTemplateId = rec.id
+                itemBinding.tplLabel.text = rec.name
+                itemBinding.root.setOnClickListener {
+                    currentCustomId = rec.id
+                    syncSelection()
+                    onCustomSelected(rec)
+                }
+                if (onCustomLongPress != null) {
+                    itemBinding.root.setOnLongClickListener {
+                        onCustomLongPress(rec)
+                        true
+                    }
+                }
+                customBindings += rec to itemBinding
+                container.addView(itemBinding.root)
+            }
+        }
+
+        // 3. Optional "+ Import" card at the end of the horizontal strip
+        if (onImportRequested != null) {
+            val dp = ctx.resources.displayMetrics.density
+            val black = ContextCompat.getColor(ctx, R.color.black)
+            val importCol = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    (64 * dp).toInt(),
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    marginEnd = (4 * dp).toInt()
+                }
+            }
+            val cardFrame = FrameLayout(ctx).apply {
+                setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+                layoutParams = LinearLayout.LayoutParams((58 * dp).toInt(), (72 * dp).toInt())
+            }
+            val plusText = TextView(ctx).apply {
+                text = "+"
+                textSize = 24f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(black)
+                gravity = Gravity.CENTER
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+            }
+            cardFrame.addView(plusText)
+            val label = TextView(ctx).apply {
+                text = "Import"
+                textSize = 10.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(black)
+                gravity = Gravity.CENTER
+                maxLines = 1
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = (3 * dp).toInt() }
+            }
+            importCol.addView(cardFrame)
+            importCol.addView(label)
+            importCol.setOnClickListener { onImportRequested() }
+            container.addView(importCol)
+        }
+
         syncSelection()
+    }
+
+    /**
+     * Opens a Paper Editorial preview & confirmation dialog for importing a PDF or Image URI
+     * as a reusable Custom User Template. If the picked file is a multi-page PDF, includes
+     * `- Prev` / `Page X / N` / `Next +` controls with a live monochrome page preview!
+     */
+    fun showImportCustomTemplateDialog(
+        activity: Activity,
+        sourceUri: Uri,
+        onShowDialog: (AlertDialog) -> Unit = { FullscreenHelper.showDialogImmersive(it) },
+        onImported: (CustomTemplateStore.CustomTemplateRecord) -> Unit,
+    ) {
+        val appCtx = activity.applicationContext
+        val mime = runCatching { appCtx.contentResolver.getType(sourceUri) }.getOrNull().orEmpty().lowercase()
+        val displayName = queryUriDisplayName(activity, sourceUri)
+        val isPdf = mime.contains("pdf") || displayName.endsWith(".pdf", ignoreCase = true)
+        val cleanDefaultName = CustomTemplateStore.sanitizeTemplateName(
+            displayName.substringBeforeLast('.').ifBlank { if (isPdf) "PDF Template" else "Image Template" },
+        )
+
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+        val dp = activity.resources.displayMetrics.density
+        val black = ContextCompat.getColor(activity, R.color.black)
+        val white = ContextCompat.getColor(activity, R.color.white)
+        val muted = ContextCompat.getColor(activity, R.color.eink_muted)
+
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_editorial_sheet)
+        }
+        val dlgHolder = arrayOfNulls<AlertDialog>(1)
+        val (header, _) = buildSheetHeader(
+            activity = activity,
+            title = "Import Custom Template",
+            subtitle = if (isPdf) "Vector PDF template — stays razor-sharp when zoomed & exported" else "High-resolution image paper template",
+            closeText = "Cancel",
+        ) { dlgHolder[0]?.dismiss() }
+        root.addView(header)
+        root.addView(buildDivider(activity))
+
+        val body = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((18 * dp).toInt(), (12 * dp).toInt(), (18 * dp).toInt(), (16 * dp).toInt())
+        }
+
+        // Live preview frame
+        val previewFrame = FrameLayout(activity).apply {
+            setBackgroundResource(R.drawable.bg_editorial_thumb)
+            val pad = (4 * dp).toInt()
+            setPadding(pad, pad, pad, pad)
+            layoutParams = LinearLayout.LayoutParams(
+                (176 * dp).toInt(),
+                (248 * dp).toInt(),
+            ).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+        }
+        val previewImage = ImageView(activity).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(white)
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
+        previewFrame.addView(previewImage)
+        body.addView(previewFrame)
+
+        // Optional PDF Page Picker Row (shown when PDF has > 1 page)
+        var selectedPdfPage = 0
+        var totalPdfPages = 1
+        var tempPdfCopy: java.io.File? = null
+
+        val pdfPageRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (10 * dp).toInt() }
+        }
+        val btnPrevPage = TextView(activity).apply {
+            text = "◀ Prev"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+            setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+            gravity = Gravity.CENTER
+            setPadding((12 * dp).toInt(), (7 * dp).toInt(), (12 * dp).toInt(), (7 * dp).toInt())
+        }
+        val txtPageIndicator = TextView(activity).apply {
+            text = "Page 1 of 1"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnNextPage = TextView(activity).apply {
+            text = "Next ▶"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(black)
+            setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+            gravity = Gravity.CENTER
+            setPadding((12 * dp).toInt(), (7 * dp).toInt(), (12 * dp).toInt(), (7 * dp).toInt())
+        }
+        pdfPageRow.addView(btnPrevPage)
+        pdfPageRow.addView(txtPageIndicator)
+        pdfPageRow.addView(btnNextPage)
+        body.addView(pdfPageRow)
+
+        // Editable Template Name
+        body.addView(TextView(activity).apply {
+            text = "TEMPLATE NAME"
+            textSize = 10f
+            setTypeface(null, Typeface.BOLD)
+            letterSpacing = 0.06f
+            setTextColor(muted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (12 * dp).toInt() }
+        })
+        val edtName = EditText(activity).apply {
+            setText(cleanDefaultName)
+            setSelection(cleanDefaultName.length)
+            hint = "e.g. Lab Report, Semi-Log Grid"
+            textSize = 14f
+            setTextColor(black)
+            setHintTextColor(muted)
+            setSingleLine(true)
+            setBackgroundResource(R.drawable.bg_editorial_tile)
+            setPadding((12 * dp).toInt(), (9 * dp).toInt(), (12 * dp).toInt(), (9 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (4 * dp).toInt() }
+        }
+        body.addView(edtName)
+
+        val btnSave = TextView(activity).apply {
+            text = "Save Custom Template"
+            textSize = 13.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(white)
+            setBackgroundResource(R.drawable.bg_island_active)
+            gravity = Gravity.CENTER
+            setPadding((16 * dp).toInt(), (11 * dp).toInt(), (16 * dp).toInt(), (11 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (14 * dp).toInt() }
+        }
+        body.addView(btnSave)
+        root.addView(body)
+
+        val dialog = createSheetDialog(activity, root, maxWidthDp = 460)
+        dlgHolder[0] = dialog
+
+        fun renderPreviewAsync() {
+            val pageToRender = selectedPdfPage
+            worker.execute {
+                val bmp: Bitmap? = if (isPdf) {
+                    val f = tempPdfCopy
+                    if (f != null && f.exists()) {
+                        val b = Bitmap.createBitmap(360, 508, Bitmap.Config.RGB_565)
+                        val c = android.graphics.Canvas(b)
+                        c.drawColor(android.graphics.Color.WHITE)
+                        if (PdfPageRenderer.drawPdfPageOnCanvas(c, f.absolutePath, pageToRender, 360, 508)) {
+                            b
+                        } else {
+                            b.recycle()
+                            null
+                        }
+                    } else {
+                        null
+                    }
+                } else {
+                    runCatching {
+                        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        appCtx.contentResolver.openInputStream(sourceUri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+                        var sample = 1
+                        while (opts.outWidth / (sample * 2) >= 360 && opts.outHeight / (sample * 2) >= 508) sample *= 2
+                        val decOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                        appCtx.contentResolver.openInputStream(sourceUri)?.use { BitmapFactory.decodeStream(it, null, decOpts) }
+                    }.getOrNull()
+                }
+                mainHandler.post {
+                    if (!dialog.isShowing) {
+                        bmp?.recycle()
+                        return@post
+                    }
+                    if (bmp != null) {
+                        previewImage.setImageBitmap(bmp)
+                    }
+                    txtPageIndicator.text = "Page ${selectedPdfPage + 1} of $totalPdfPages"
+                    btnPrevPage.alpha = if (selectedPdfPage > 0) 1f else 0.35f
+                    btnNextPage.alpha = if (selectedPdfPage < totalPdfPages - 1) 1f else 0.35f
+                    invalidateSheetOnEink(root)
+                }
+            }
+        }
+
+        btnPrevPage.setOnClickListener {
+            if (selectedPdfPage > 0) {
+                selectedPdfPage--
+                renderPreviewAsync()
+            }
+        }
+        btnNextPage.setOnClickListener {
+            if (selectedPdfPage < totalPdfPages - 1) {
+                selectedPdfPage++
+                renderPreviewAsync()
+            }
+        }
+
+        // Prepare initial preview (copy PDF once to temp for instant page previewing)
+        worker.execute {
+            if (isPdf) {
+                val tmp = java.io.File(appCtx.cacheDir, "tpl_preview_${java.util.UUID.randomUUID()}.pdf")
+                val copied = runCatching {
+                    appCtx.contentResolver.openInputStream(sourceUri)?.use { ins ->
+                        java.io.FileOutputStream(tmp).use { fos -> ins.copyTo(fos) }
+                    }
+                    tmp.exists() && tmp.length() > 0L
+                }.getOrDefault(false)
+                if (copied) {
+                    tempPdfCopy = tmp
+                    totalPdfPages = PdfPageRenderer.getPageCount(tmp.absolutePath).coerceAtLeast(1)
+                    mainHandler.post {
+                        if (dialog.isShowing) {
+                            pdfPageRow.visibility = if (totalPdfPages > 1) View.VISIBLE else View.GONE
+                            renderPreviewAsync()
+                        }
+                    }
+                }
+            } else {
+                renderPreviewAsync()
+            }
+        }
+
+        btnSave.setOnClickListener {
+            val chosenName = edtName.text?.toString().orEmpty().trim().ifEmpty { cleanDefaultName }
+            btnSave.isEnabled = false
+            btnSave.text = "Saving template..."
+            invalidateSheetOnEink(root)
+            worker.execute {
+                val result = runCatching {
+                    if (isPdf) {
+                        CustomTemplateStore.importFromPdfUri(appCtx, sourceUri, selectedPdfPage, chosenName)
+                    } else {
+                        CustomTemplateStore.importFromImageUri(appCtx, sourceUri, chosenName)
+                    }
+                }
+                mainHandler.post {
+                    if (activity.isFinishing || activity.isDestroyed) return@post
+                    result.onSuccess { rec ->
+                        runCatching { dialog.dismiss() }
+                        Toast.makeText(activity, "Saved template \"${rec.name}\"", Toast.LENGTH_SHORT).show()
+                        onImported(rec)
+                    }.onFailure { err ->
+                        btnSave.isEnabled = true
+                        btnSave.text = "Save Custom Template"
+                        Toast.makeText(activity, err.message ?: "Failed to import template", Toast.LENGTH_LONG).show()
+                        invalidateSheetOnEink(root)
+                    }
+                }
+            }
+        }
+
+        dialog.setOnDismissListener {
+            tempPdfCopy?.let { f -> runCatching { f.delete() } }
+            tempPdfCopy = null
+            worker.shutdown()
+        }
+
+        onShowDialog(dialog)
+    }
+
+    /**
+     * Paper Editorial Custom Template Manager sheet: inspect, rename, delete, or import new
+     * PDF / Image page templates.
+     */
+    fun showManageCustomTemplatesDialog(
+        activity: Activity,
+        onImportNew: () -> Unit,
+        onChanged: () -> Unit,
+        onShowDialog: (AlertDialog) -> Unit = { FullscreenHelper.showDialogImmersive(it) },
+    ) {
+        val dp = activity.resources.displayMetrics.density
+        val black = ContextCompat.getColor(activity, R.color.black)
+        val white = ContextCompat.getColor(activity, R.color.white)
+        val muted = ContextCompat.getColor(activity, R.color.eink_muted)
+
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_editorial_sheet)
+        }
+        val dlgHolder = arrayOfNulls<AlertDialog>(1)
+        val (header, _) = buildSheetHeader(
+            activity = activity,
+            title = "Custom Page Templates",
+            subtitle = "Import PDF forms, lab sheets, graph paper, or images",
+            closeText = "Done",
+        ) { dlgHolder[0]?.dismiss() }
+        root.addView(header)
+        root.addView(buildDivider(activity))
+
+        val listContainer = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((16 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt())
+        }
+        val scroll = ScrollView(activity).apply {
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(listContainer)
+        }
+        root.addView(
+            wrapScrollWithEinkRail(activity, scroll, root),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
+        )
+
+        root.addView(buildDivider(activity))
+        val footer = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((16 * dp).toInt(), (10 * dp).toInt(), (16 * dp).toInt(), (14 * dp).toInt())
+        }
+        val btnImport = TextView(activity).apply {
+            text = "+ Import PDF or Image Template"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(white)
+            setBackgroundResource(R.drawable.bg_island_active)
+            gravity = Gravity.CENTER
+            setPadding((14 * dp).toInt(), (10 * dp).toInt(), (14 * dp).toInt(), (10 * dp).toInt())
+        }
+        footer.addView(btnImport)
+        root.addView(footer)
+
+        val dialog = createSheetDialog(activity, root, maxWidthDp = 520)
+        dlgHolder[0] = dialog
+
+        fun rebuildRows() {
+            listContainer.removeAllViews()
+            val templates = CustomTemplateStore.listTemplates(activity)
+            if (templates.isEmpty()) {
+                listContainer.addView(TextView(activity).apply {
+                    text = "No custom templates imported yet.\nTap \"+ Import PDF or Image Template\" below to add lab report headers, Bode/log paper, or custom forms."
+                    textSize = 12.5f
+                    setTextColor(muted)
+                    gravity = Gravity.CENTER
+                    setPadding((14 * dp).toInt(), (24 * dp).toInt(), (14 * dp).toInt(), (24 * dp).toInt())
+                })
+                invalidateSheetOnEink(root)
+                return
+            }
+
+            for (rec in templates) {
+                val row = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundResource(R.drawable.bg_editorial_tile)
+                    setPadding((10 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt())
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { bottomMargin = (7 * dp).toInt() }
+                }
+                val thumbFrame = FrameLayout(activity).apply {
+                    setBackgroundResource(R.drawable.bg_editorial_thumb)
+                    val p = (2 * dp).toInt()
+                    setPadding(p, p, p, p)
+                    layoutParams = LinearLayout.LayoutParams((42 * dp).toInt(), (54 * dp).toInt()).apply {
+                        marginEnd = (10 * dp).toInt()
+                    }
+                }
+                thumbFrame.addView(TemplatePreviewView(activity).apply {
+                    customTemplateId = rec.id
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
+                })
+                row.addView(thumbFrame)
+
+                val infoCol = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = (8 * dp).toInt()
+                    }
+                }
+                infoCol.addView(TextView(activity).apply {
+                    text = rec.name
+                    textSize = 13.5f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(black)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                val kindTag = if (rec.isPdf) "Vector PDF" else "Image PNG"
+                val sizeStr = StorageStatsFormatter.formatBytes(CustomTemplateStore.getTemplateSizeBytes(activity, rec))
+                infoCol.addView(TextView(activity).apply {
+                    text = "$kindTag  •  $sizeStr"
+                    textSize = 11f
+                    setTextColor(muted)
+                })
+                row.addView(infoCol)
+
+                val btnRename = TextView(activity).apply {
+                    text = "Rename"
+                    textSize = 11.5f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(black)
+                    setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+                    gravity = Gravity.CENTER
+                    setPadding((10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { marginEnd = (6 * dp).toInt() }
+                }
+                val btnDelete = TextView(activity).apply {
+                    text = "Delete"
+                    textSize = 11.5f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(black)
+                    setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+                    gravity = Gravity.CENTER
+                    setPadding((10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
+                }
+                btnRename.setOnClickListener {
+                    onShowDialog(
+                        buildInputSheetDialog(
+                            activity = activity,
+                            title = "Rename Template",
+                            subtitle = null,
+                            initialText = rec.name,
+                            hint = "Template name",
+                            confirmText = "Save",
+                        ) { newName ->
+                            CustomTemplateStore.renameTemplate(activity, rec.id, newName)
+                            rebuildRows()
+                            onChanged()
+                        },
+                    )
+                }
+                btnDelete.setOnClickListener {
+                    onShowDialog(
+                        buildConfirmSheetDialog(
+                            activity = activity,
+                            title = "Delete \"${rec.name}\"?",
+                            message = "Removes this template from your template picker. Existing pages that used it will fall back cleanly to Blank.",
+                            confirmText = "Delete",
+                        ) {
+                            CustomTemplateStore.deleteTemplate(activity, rec.id)
+                            NotebookThumbnailCache.invalidateAll(activity)
+                            rebuildRows()
+                            onChanged()
+                        },
+                    )
+                }
+                row.addView(btnRename)
+                row.addView(btnDelete)
+                listContainer.addView(row)
+            }
+            invalidateSheetOnEink(root)
+        }
+
+        btnImport.setOnClickListener {
+            dialog.dismiss()
+            onImportNew()
+        }
+
+        rebuildRows()
+        onShowDialog(dialog)
+    }
+
+    /**
+     * Quick Rename / Delete menu shown when long-pressing a user custom template card in any picker.
+     */
+    fun showCustomTemplateCardMenu(
+        activity: Activity,
+        record: CustomTemplateStore.CustomTemplateRecord,
+        onChanged: () -> Unit,
+        onShowDialog: (AlertDialog) -> Unit = { FullscreenHelper.showDialogImmersive(it) },
+    ) {
+        val kindTag = if (record.isPdf) "Vector PDF Template" else "Image Template"
+        onShowDialog(
+            buildActionSheetDialog(
+                activity = activity,
+                title = record.name,
+                subtitle = kindTag,
+                actions = listOf(
+                    SheetAction(title = "Rename Template") {
+                        onShowDialog(
+                            buildInputSheetDialog(
+                                activity = activity,
+                                title = "Rename Template",
+                                subtitle = null,
+                                initialText = record.name,
+                                hint = "Template name",
+                                confirmText = "Save",
+                            ) { newName ->
+                                CustomTemplateStore.renameTemplate(activity, record.id, newName)
+                                onChanged()
+                            },
+                        )
+                    },
+                    SheetAction(title = "Delete Template", destructive = true) {
+                        onShowDialog(
+                            buildConfirmSheetDialog(
+                                activity = activity,
+                                title = "Delete \"${record.name}\"?",
+                                message = "Removes this template from your picker.",
+                                confirmText = "Delete",
+                            ) {
+                                CustomTemplateStore.deleteTemplate(activity, record.id)
+                                NotebookThumbnailCache.invalidateAll(activity)
+                                onChanged()
+                            },
+                        )
+                    },
+                ),
+                closeText = "Cancel",
+            ),
+        )
+    }
+
+    private fun queryUriDisplayName(activity: Activity, uri: Uri): String {
+        runCatching {
+            activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val n = c.getString(idx)
+                        if (!n.isNullOrBlank()) return n
+                    }
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "Template"
     }
 
     /**

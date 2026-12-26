@@ -144,15 +144,35 @@
                             android:textStyle="bold" />
                     </LinearLayout>
 
-                    <TextView
-                        android:layout_width="wrap_content"
+                    <LinearLayout
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
-                        android:letterSpacing="0.06"
-                        android:text="DEFAULT NOTEBOOK TEMPLATE"
-                        android:textColor="@color/eink_muted"
-                        android:textSize="10sp"
-                        android:textStyle="bold" />
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:letterSpacing="0.06"
+                            android:text="DEFAULT NOTEBOOK TEMPLATE"
+                            android:textColor="@color/eink_muted"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btn_manage_custom_templates"
+                            android:layout_width="wrap_content"
+                            android:layout_height="24dp"
+                            android:background="@drawable/bg_editorial_pill_btn"
+                            android:gravity="center"
+                            android:paddingHorizontal="10dp"
+                            android:text="Custom Templates"
+                            android:textColor="@color/black"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
 
                     <HorizontalScrollView
                         android:layout_width="match_parent"

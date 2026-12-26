@@ -76,10 +76,16 @@ object AppUiPrefs {
         return PageTemplate.fromId(raw)
     }
 
-    fun setDefaultTemplate(context: Context, template: PageTemplate) {
+    fun getDefaultCustomTemplateId(context: Context): String? {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_DEFAULT_TEMPLATE, PageTemplate.LINED.id)
+        return CustomTemplateStore.parseCustomTemplateId(raw)
+    }
+
+    fun setDefaultTemplate(context: Context, template: PageTemplate, customTemplateId: String? = null) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_DEFAULT_TEMPLATE, template.id)
+            .putString(KEY_DEFAULT_TEMPLATE, CustomTemplateStore.toTemplateRef(template, customTemplateId))
             .apply()
     }
 

@@ -16,6 +16,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.WorkerThread;
 
+import com.inkcraft.onyx.data.CustomTemplateStore;
 import com.inkcraft.onyx.data.PdfPageRenderer;
 import com.inkcraft.onyx.model.ContinuousPageMapper;
 import com.inkcraft.onyx.model.PageHistory;
@@ -84,6 +85,7 @@ public class PenManager {
     private List<Shape> drawShape = new ArrayList<>();
     private final PageHistory<Shape> pageHistory = new PageHistory<>();
     private volatile PageTemplate pageTemplate = PageTemplate.BLANK;
+    private volatile String pageCustomTemplateId = null;
     private volatile String currentPdfPath = null;
     private volatile int currentPdfPageIndex = -1;
     private final List<PageImage> pageImages = new ArrayList<>();
@@ -100,6 +102,8 @@ public class PenManager {
         @NonNull
         public PageTemplate template;
         @Nullable
+        public String customTemplateId;
+        @Nullable
         public final String pdfPath;
         public final int pdfPageIndex;
 
@@ -109,9 +113,20 @@ public class PenManager {
                 @NonNull PageTemplate template,
                 @Nullable String pdfPath,
                 int pdfPageIndex) {
+            this(pageId, pageIndex, template, null, pdfPath, pdfPageIndex);
+        }
+
+        public ContinuousPageMeta(
+                @NonNull String pageId,
+                int pageIndex,
+                @NonNull PageTemplate template,
+                @Nullable String customTemplateId,
+                @Nullable String pdfPath,
+                int pdfPageIndex) {
             this.pageId = pageId;
             this.pageIndex = pageIndex;
             this.template = template;
+            this.customTemplateId = customTemplateId;
             this.pdfPath = pdfPath;
             this.pdfPageIndex = pdfPageIndex;
         }
@@ -133,6 +148,7 @@ public class PenManager {
     private List<Shape> splitDrawShape = new ArrayList<>();
     private final PageHistory<Shape> splitPageHistory = new PageHistory<>();
     private volatile PageTemplate splitPageTemplate = PageTemplate.BLANK;
+    private volatile String splitPageCustomTemplateId = null;
     private volatile String splitPdfPath = null;
     private volatile int splitPdfPageIndex = -1;
     private final List<PageImage> splitPageImages = new ArrayList<>();
@@ -945,11 +961,26 @@ public class PenManager {
         boolean drewPdf = false;
         String pdfPath = currentPdfPath;
         int pdfIdx = currentPdfPageIndex;
+        String customTplId = pageCustomTemplateId;
+        android.content.Context ctx = surfaceView != null ? surfaceView.getContext() : null;
         if (vp.isScaled() && pdfPath != null && !pdfPath.isEmpty() && pdfIdx >= 0) {
             drewPdf = PdfPageRenderer.INSTANCE.drawPdfPageZoomedViewport(
                     canvas,
                     pdfPath,
                     pdfIdx,
+                    width,
+                    pageH,
+                    vp.getScale(),
+                    vp.getOffsetX(),
+                    vp.getOffsetY(),
+                    new Rect(0, 0, width, height),
+                    0f,
+                    null);
+        } else if (vp.isScaled() && ctx != null && customTplId != null && !customTplId.isEmpty()) {
+            drewPdf = CustomTemplateStore.drawCustomTemplateZoomedViewport(
+                    ctx,
+                    canvas,
+                    customTplId,
                     width,
                     pageH,
                     vp.getScale(),
@@ -967,6 +998,9 @@ public class PenManager {
 
         if (!drewPdf && pdfPath != null && !pdfPath.isEmpty() && pdfIdx >= 0) {
             drewPdf = PdfPageRenderer.INSTANCE.drawPdfPageOnCanvas(canvas, pdfPath, pdfIdx, width, pageH);
+        }
+        if (!drewPdf && ctx != null && customTplId != null && !customTplId.isEmpty()) {
+            drewPdf = CustomTemplateStore.drawCustomTemplateOnCanvas(ctx, canvas, customTplId, width, pageH);
         }
         if (!drewPdf) {
             TemplateRenderer.drawTemplate(canvas, width, pageH, pageTemplate, null);
@@ -1239,8 +1273,10 @@ public class PenManager {
         String pdfPath = targetTop ? splitPdfPath : currentPdfPath;
         int pdfIdx = targetTop ? splitPdfPageIndex : currentPdfPageIndex;
         PageTemplate tpl = targetTop ? splitPageTemplate : pageTemplate;
+        String customTplId = targetTop ? splitPageCustomTemplateId : pageCustomTemplateId;
         boolean hasPdfBackground = pdfPath != null && !pdfPath.isEmpty() && pdfIdx >= 0;
-        boolean needsBoldTemplate = !hasPdfBackground && tpl != null && tpl != PageTemplate.BLANK;
+        boolean hasCustomTpl = !hasPdfBackground && customTplId != null && !customTplId.isEmpty();
+        boolean needsBoldTemplate = !hasPdfBackground && !hasCustomTpl && tpl != null && tpl != PageTemplate.BLANK;
 
         Bitmap existing = getRenderContext().bitmap;
         if (!needsBoldTemplate
@@ -1262,6 +1298,8 @@ public class PenManager {
         boolean drewPdf = false;
         if (hasPdfBackground) {
             drewPdf = PdfPageRenderer.INSTANCE.drawPdfPageOnCanvas(c, pdfPath, pdfIdx, fullW, pageH);
+        } else if (hasCustomTpl && surfaceView != null) {
+            drewPdf = CustomTemplateStore.drawCustomTemplateOnCanvas(surfaceView.getContext(), c, customTplId, fullW, pageH);
         }
         if (!drewPdf) {
             TemplateRenderer.drawTemplate(c, fullW, pageH, tpl, null, true);
@@ -1501,9 +1539,23 @@ public class PenManager {
             @Nullable List<PageImage> images,
             int topBarHeightPx,
             @Nullable List<View> excludeViews) {
+        openSplitPaneContent(shapes, template, null, pdfPath, pdfPageIndex, images, topBarHeightPx, excludeViews);
+    }
+
+    @WorkerThread
+    public void openSplitPaneContent(
+            @Nullable List<Shape> shapes,
+            @Nullable PageTemplate template,
+            @Nullable String customTemplateId,
+            @Nullable String pdfPath,
+            int pdfPageIndex,
+            @Nullable List<PageImage> images,
+            int topBarHeightPx,
+            @Nullable List<View> excludeViews) {
         this.splitModeEnabled = true;
         this.splitTopBarHeightPx = Math.max(0, topBarHeightPx);
         this.splitPageTemplate = template != null ? template : PageTemplate.BLANK;
+        this.splitPageCustomTemplateId = customTemplateId;
         this.splitPdfPath = pdfPath;
         this.splitPdfPageIndex = pdfPageIndex;
         this.splitViewportState = ViewportState.Companion.getIDENTITY();
@@ -1595,7 +1647,13 @@ public class PenManager {
 
     @WorkerThread
     public void applyTemplateAndRender(PageTemplate template) {
+        applyTemplateAndRender(template, null);
+    }
+
+    @WorkerThread
+    public void applyTemplateAndRender(PageTemplate template, @Nullable String customTemplateId) {
         this.pageTemplate = template != null ? template : PageTemplate.BLANK;
+        this.pageCustomTemplateId = customTemplateId;
         setRawDrawingRenderEnabled(false);
         getRenderContext().eraseArgs = null;
         redrawAllShapesToBitmap();
@@ -1640,12 +1698,25 @@ public class PenManager {
             int pdfPageIndex,
             @Nullable List<PageImage> images,
             @Nullable List<StudyTape> tapes) {
+        loadPageContent(shapes, template, null, pdfPath, pdfPageIndex, images, tapes);
+    }
+
+    @WorkerThread
+    public void loadPageContent(
+            List<Shape> shapes,
+            PageTemplate template,
+            @Nullable String customTemplateId,
+            @Nullable String pdfPath,
+            int pdfPageIndex,
+            @Nullable List<PageImage> images,
+            @Nullable List<StudyTape> tapes) {
         this.continuousModeEnabled = false;
         this.continuousA4HeightPx = 0;
         synchronized (continuousPages) {
             continuousPages.clear();
         }
         this.pageTemplate = template != null ? template : PageTemplate.BLANK;
+        this.pageCustomTemplateId = customTemplateId;
         this.currentPdfPath = pdfPath;
         this.currentPdfPageIndex = pdfPageIndex;
         this.viewportState = ViewportState.Companion.getIDENTITY();
@@ -1701,6 +1772,7 @@ public class PenManager {
             continuousPages.addAll(metas);
         }
         this.pageTemplate = metas.isEmpty() ? PageTemplate.BLANK : metas.get(0).template;
+        this.pageCustomTemplateId = metas.isEmpty() ? null : metas.get(0).customTemplateId;
         this.currentPdfPath = metas.isEmpty() ? null : metas.get(0).pdfPath;
         this.currentPdfPageIndex = metas.isEmpty() ? -1 : metas.get(0).pdfPageIndex;
         int w = getCanvasWidth();
@@ -1762,10 +1834,16 @@ public class PenManager {
 
     @WorkerThread
     public void updateContinuousPageTemplate(int pageIndex, @NonNull PageTemplate template) {
+        updateContinuousPageTemplate(pageIndex, template, null);
+    }
+
+    @WorkerThread
+    public void updateContinuousPageTemplate(int pageIndex, @NonNull PageTemplate template, @Nullable String customTemplateId) {
         boolean wasRenderEnabled = isRawDrawingRenderEnabled();
         synchronized (continuousPages) {
             if (pageIndex >= 0 && pageIndex < continuousPages.size()) {
                 continuousPages.get(pageIndex).template = template;
+                continuousPages.get(pageIndex).customTemplateId = customTemplateId;
             }
         }
         setRawDrawingRenderEnabled(false);
@@ -1778,14 +1856,22 @@ public class PenManager {
 
     @WorkerThread
     public void updateAllContinuousPageTemplates(@NonNull PageTemplate template) {
+        updateAllContinuousPageTemplates(template, null);
+    }
+
+    @WorkerThread
+    public void updateAllContinuousPageTemplates(@NonNull PageTemplate template, @Nullable String customTemplateId) {
         boolean wasRenderEnabled = isRawDrawingRenderEnabled();
         synchronized (continuousPages) {
             for (ContinuousPageMeta meta : continuousPages) {
                 if (meta.pdfPageIndex < 0) {
                     meta.template = template;
+                    meta.customTemplateId = customTemplateId;
                 }
             }
         }
+        this.pageTemplate = template;
+        this.pageCustomTemplateId = customTemplateId;
         setRawDrawingRenderEnabled(false);
         redrawAllShapesToBitmap();
         renderToScreen();
@@ -1873,6 +1959,7 @@ public class PenManager {
                 float visBottom = vp.screenToPageY(paneRect.height());
                 int startIdx = Math.max(0, ContinuousPageMapper.pageIndexForVirtualY(visTop, a4H, metas.size()));
                 int endIdx = Math.min(metas.size() - 1, ContinuousPageMapper.pageIndexForVirtualY(visBottom, a4H, metas.size()));
+                android.content.Context ctx = surfaceView != null ? surfaceView.getContext() : null;
                 for (int p = startIdx; p <= endIdx; p++) {
                     ContinuousPageMeta meta = metas.get(p);
                     boolean drewZoomedPdf = false;
@@ -1881,6 +1968,19 @@ public class PenManager {
                                 canvas,
                                 meta.pdfPath,
                                 meta.pdfPageIndex,
+                                fullW,
+                                a4H,
+                                vp.getScale(),
+                                vp.getOffsetX(),
+                                vp.getOffsetY(),
+                                paneRect,
+                                p * (float) a4H,
+                                screenClipRect);
+                    } else if (vp.isScaled() && ctx != null && meta.customTemplateId != null && !meta.customTemplateId.isEmpty()) {
+                        drewZoomedPdf = CustomTemplateStore.drawCustomTemplateZoomedViewport(
+                                ctx,
+                                canvas,
+                                meta.customTemplateId,
                                 fullW,
                                 a4H,
                                 vp.getScale(),
@@ -1934,11 +2034,26 @@ public class PenManager {
         String pdfPath = (splitModeEnabled && topPane) ? splitPdfPath : currentPdfPath;
         int pdfIdx = (splitModeEnabled && topPane) ? splitPdfPageIndex : currentPdfPageIndex;
         PageTemplate tpl = (splitModeEnabled && topPane) ? splitPageTemplate : pageTemplate;
+        String customTplId = (splitModeEnabled && topPane) ? splitPageCustomTemplateId : pageCustomTemplateId;
+        android.content.Context ctx = surfaceView != null ? surfaceView.getContext() : null;
         if (vp.isScaled() && pdfPath != null && !pdfPath.isEmpty() && pdfIdx >= 0) {
             drewPdf = PdfPageRenderer.INSTANCE.drawPdfPageZoomedViewport(
                     canvas,
                     pdfPath,
                     pdfIdx,
+                    fullW,
+                    pageH,
+                    vp.getScale(),
+                    vp.getOffsetX(),
+                    vp.getOffsetY(),
+                    paneRect,
+                    0f,
+                    screenClipRect);
+        } else if (vp.isScaled() && ctx != null && customTplId != null && !customTplId.isEmpty()) {
+            drewPdf = CustomTemplateStore.drawCustomTemplateZoomedViewport(
+                    ctx,
+                    canvas,
+                    customTplId,
                     fullW,
                     pageH,
                     vp.getScale(),
@@ -1957,6 +2072,9 @@ public class PenManager {
         }
         if (!drewPdf && pdfPath != null && !pdfPath.isEmpty() && pdfIdx >= 0) {
             drewPdf = PdfPageRenderer.INSTANCE.drawPdfPageOnCanvas(canvas, pdfPath, pdfIdx, fullW, pageH);
+        }
+        if (!drewPdf && ctx != null && customTplId != null && !customTplId.isEmpty()) {
+            drewPdf = CustomTemplateStore.drawCustomTemplateOnCanvas(ctx, canvas, customTplId, fullW, pageH);
         }
         if (!drewPdf) {
             TemplateRenderer.drawTemplate(canvas, fullW, pageH, tpl, null, fastModeHighContrast);
@@ -1989,6 +2107,8 @@ public class PenManager {
         boolean drewPdf = false;
         if (meta.pdfPath != null && !meta.pdfPath.isEmpty() && meta.pdfPageIndex >= 0) {
             drewPdf = PdfPageRenderer.INSTANCE.drawPdfPageOnCanvas(canvas, meta.pdfPath, meta.pdfPageIndex, fullW, a4H);
+        } else if (meta.customTemplateId != null && !meta.customTemplateId.isEmpty() && surfaceView != null) {
+            drewPdf = CustomTemplateStore.drawCustomTemplateOnCanvas(surfaceView.getContext(), canvas, meta.customTemplateId, fullW, a4H);
         }
         if (!drewPdf) {
             TemplateRenderer.drawTemplate(canvas, fullW, a4H, meta.template, null, fastModeHighContrast);

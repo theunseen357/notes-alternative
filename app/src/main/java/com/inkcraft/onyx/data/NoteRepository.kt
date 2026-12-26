@@ -789,17 +789,19 @@ class NoteRepository private constructor(private val appContext: Context) {
         val out = mutableListOf<NotebookRecord>()
         dbHelper.readableDatabase.rawQuery(sql, args).use { c ->
             while (c.moveToNext()) {
+                val rawTpl = c.getString(3)
                 out += NotebookRecord(
                     id = c.getString(0),
                     folderId = if (c.isNull(1)) null else c.getString(1),
                     title = c.getString(2),
-                    defaultTemplate = PageTemplate.fromId(c.getString(3)),
+                    defaultTemplate = PageTemplate.fromId(rawTpl),
                     createdAt = c.getLong(4),
                     updatedAt = c.getLong(5),
                     pageCount = c.getInt(6).coerceAtLeast(1),
                     pdfPath = if (c.isNull(7)) null else c.getString(7),
                     scrollMode = NotebookScrollMode.fromId(if (c.isNull(8)) null else c.getString(8)),
                     deletedAt = 0L,
+                    defaultCustomTemplateId = CustomTemplateStore.parseCustomTemplateId(rawTpl),
                 )
             }
         }
@@ -823,17 +825,19 @@ class NoteRepository private constructor(private val appContext: Context) {
             null,
         ).use { c ->
             while (c.moveToNext()) {
+                val rawTpl = c.getString(3)
                 out += NotebookRecord(
                     id = c.getString(0),
                     folderId = if (c.isNull(1)) null else c.getString(1),
                     title = c.getString(2),
-                    defaultTemplate = PageTemplate.fromId(c.getString(3)),
+                    defaultTemplate = PageTemplate.fromId(rawTpl),
                     createdAt = c.getLong(4),
                     updatedAt = c.getLong(5),
                     pageCount = c.getInt(6).coerceAtLeast(1),
                     pdfPath = if (c.isNull(7)) null else c.getString(7),
                     scrollMode = NotebookScrollMode.fromId(if (c.isNull(8)) null else c.getString(8)),
                     deletedAt = c.getLong(9),
+                    defaultCustomTemplateId = CustomTemplateStore.parseCustomTemplateId(rawTpl),
                 )
             }
         }
@@ -869,16 +873,18 @@ class NoteRepository private constructor(private val appContext: Context) {
         """.trimIndent()
         dbHelper.readableDatabase.rawQuery(sql, arrayOf(notebookId)).use { c ->
             if (!c.moveToFirst()) return null
+            val rawTpl = c.getString(3)
             return NotebookRecord(
                 id = c.getString(0),
                 folderId = if (c.isNull(1)) null else c.getString(1),
                 title = c.getString(2),
-                defaultTemplate = PageTemplate.fromId(c.getString(3)),
+                defaultTemplate = PageTemplate.fromId(rawTpl),
                 createdAt = c.getLong(4),
                 updatedAt = c.getLong(5),
                 pageCount = c.getInt(6).coerceAtLeast(1),
                 pdfPath = if (c.isNull(7)) null else c.getString(7),
                 scrollMode = NotebookScrollMode.fromId(if (c.isNull(8)) null else c.getString(8)),
+                defaultCustomTemplateId = CustomTemplateStore.parseCustomTemplateId(rawTpl),
             )
         }
     }
@@ -889,11 +895,13 @@ class NoteRepository private constructor(private val appContext: Context) {
         folderId: String?,
         template: PageTemplate,
         scrollMode: NotebookScrollMode = NotebookScrollMode.PAGED,
+        customTemplateId: String? = null,
     ): NotebookRecord {
         val trimmed = title.trim().ifEmpty { "Untitled Notebook" }
         val now = System.currentTimeMillis()
         val nbId = UUID.randomUUID().toString()
         val pageId = UUID.randomUUID().toString()
+        val tplRef = CustomTemplateStore.toTemplateRef(template, customTemplateId)
         val initialPageCount = if (scrollMode == NotebookScrollMode.CONTINUOUS) 2 else 1
         val db = dbHelper.writableDatabase
         db.beginTransaction()
@@ -902,7 +910,7 @@ class NoteRepository private constructor(private val appContext: Context) {
                 put("id", nbId)
                 if (folderId != null) put("folder_id", folderId) else putNull("folder_id")
                 put("title", trimmed)
-                put("default_template", template.id)
+                put("default_template", tplRef)
                 putNull("pdf_path")
                 put("scroll_mode", scrollMode.id)
                 put("created_at", now)
@@ -913,7 +921,7 @@ class NoteRepository private constructor(private val appContext: Context) {
                     put("id", if (idx == 0) pageId else UUID.randomUUID().toString())
                     put("notebook_id", nbId)
                     put("page_index", idx)
-                    put("template", template.id)
+                    put("template", tplRef)
                     put("pdf_page_index", -1)
                     put("width_px", 0)
                     put("height_px", 0)
@@ -926,7 +934,7 @@ class NoteRepository private constructor(private val appContext: Context) {
             db.endTransaction()
         }
         syncNotebookToCustomFolderAsync(nbId)
-        return NotebookRecord(nbId, folderId, trimmed, template, now, now, initialPageCount, null, scrollMode)
+        return NotebookRecord(nbId, folderId, trimmed, template, now, now, initialPageCount, null, scrollMode, 0L, customTemplateId)
     }
 
     @Synchronized
@@ -1341,10 +1349,15 @@ class NoteRepository private constructor(private val appContext: Context) {
         return deleted
     }
 
-    /** Applies [template] to every non-PDF page & default_template across all [notebookIds]. */
+    /** Applies [template] (or [customTemplateId]) to every non-PDF page & default_template across all [notebookIds]. */
     @Synchronized
-    fun updateTemplateForNotebooks(notebookIds: List<String>, template: PageTemplate): Int {
+    fun updateTemplateForNotebooks(
+        notebookIds: List<String>,
+        template: PageTemplate,
+        customTemplateId: String? = null,
+    ): Int {
         if (notebookIds.isEmpty()) return 0
+        val tplRef = CustomTemplateStore.toTemplateRef(template, customTemplateId)
         val now = System.currentTimeMillis()
         val db = dbHelper.writableDatabase
         var updatedPages = 0
@@ -1354,7 +1367,7 @@ class NoteRepository private constructor(private val appContext: Context) {
                 updatedPages += db.update(
                     "pages",
                     ContentValues().apply {
-                        put("template", template.id)
+                        put("template", tplRef)
                         put("updated_at", now)
                     },
                     "notebook_id = ? AND pdf_page_index < 0",
@@ -1363,7 +1376,7 @@ class NoteRepository private constructor(private val appContext: Context) {
                 db.update(
                     "notebooks",
                     ContentValues().apply {
-                        put("default_template", template.id)
+                        put("default_template", tplRef)
                         put("updated_at", now)
                     },
                     "id = ?",
@@ -1437,7 +1450,7 @@ class NoteRepository private constructor(private val appContext: Context) {
                 put("id", newNbId)
                 if (src.folderId != null) put("folder_id", src.folderId) else putNull("folder_id")
                 put("title", newTitle)
-                put("default_template", src.defaultTemplate.id)
+                put("default_template", src.defaultTemplateRef)
                 if (newPdfPath != null) put("pdf_path", newPdfPath) else putNull("pdf_path")
                 put("scroll_mode", src.scrollMode.id)
                 put("created_at", now)
@@ -1450,7 +1463,7 @@ class NoteRepository private constructor(private val appContext: Context) {
                     put("id", newPageId)
                     put("notebook_id", newNbId)
                     put("page_index", idx)
-                    put("template", p.template.id)
+                    put("template", p.templateRef)
                     put("pdf_page_index", if (newPdfPath != null) p.pdfPageIndex else -1)
                     put("width_px", p.widthPx)
                     put("height_px", p.heightPx)
@@ -1521,6 +1534,7 @@ class NoteRepository private constructor(private val appContext: Context) {
             pageCount = srcPages.size,
             pdfPath = newPdfPath,
             scrollMode = src.scrollMode,
+            defaultCustomTemplateId = src.defaultCustomTemplateId,
         )
     }
 
@@ -1547,8 +1561,10 @@ class NoteRepository private constructor(private val appContext: Context) {
         val now = System.currentTimeMillis()
         val mergedId = UUID.randomUUID().toString()
         val trimmedTitle = mergedTitle.trim().ifEmpty { "${sources.first().title} (Merged)" }
-        val primaryTemplate = sources.firstOrNull { !it.isPdfNotebook }?.defaultTemplate
-            ?: sources.first().defaultTemplate
+        val primaryNb = sources.firstOrNull { !it.isPdfNotebook } ?: sources.first()
+        val primaryTemplate = primaryNb.defaultTemplate
+        val primaryCustomTemplateId = primaryNb.defaultCustomTemplateId
+        val primaryTemplateRef = primaryNb.defaultTemplateRef
         val primaryScrollMode = sources.first().scrollMode
 
         // Resolve PDF backgrounds across sources cleanly
@@ -1592,7 +1608,7 @@ class NoteRepository private constructor(private val appContext: Context) {
                 put("id", mergedId)
                 if (targetFolderId != null) put("folder_id", targetFolderId) else putNull("folder_id")
                 put("title", trimmedTitle)
-                put("default_template", primaryTemplate.id)
+                put("default_template", primaryTemplateRef)
                 if (mergedPdfPath != null) put("pdf_path", mergedPdfPath) else putNull("pdf_path")
                 put("scroll_mode", primaryScrollMode.id)
                 put("created_at", now)
@@ -1613,7 +1629,7 @@ class NoteRepository private constructor(private val appContext: Context) {
                         put("id", newPageId)
                         put("notebook_id", mergedId)
                         put("page_index", outPageIdx)
-                        put("template", p.template.id)
+                        put("template", p.templateRef)
                         put("pdf_page_index", outPdfPageIndex)
                         put("width_px", p.widthPx)
                         put("height_px", p.heightPx)
@@ -1675,7 +1691,7 @@ class NoteRepository private constructor(private val appContext: Context) {
                     put("id", UUID.randomUUID().toString())
                     put("notebook_id", mergedId)
                     put("page_index", 0)
-                    put("template", primaryTemplate.id)
+                    put("template", primaryTemplateRef)
                     put("pdf_page_index", -1)
                     put("width_px", 0)
                     put("height_px", 0)
@@ -1715,6 +1731,7 @@ class NoteRepository private constructor(private val appContext: Context) {
             pageCount = outPageIdx,
             pdfPath = mergedPdfPath,
             scrollMode = primaryScrollMode,
+            defaultCustomTemplateId = primaryCustomTemplateId,
         )
     }
 
@@ -1800,17 +1817,19 @@ class NoteRepository private constructor(private val appContext: Context) {
             arrayOf(notebookId),
         ).use { c ->
             while (c.moveToNext()) {
+                val rawTpl = c.getString(3)
                 out += PageRecord(
                     id = c.getString(0),
                     notebookId = c.getString(1),
                     pageIndex = c.getInt(2),
-                    template = PageTemplate.fromId(c.getString(3)),
+                    template = PageTemplate.fromId(rawTpl),
                     widthPx = c.getInt(4),
                     heightPx = c.getInt(5),
                     updatedAt = c.getLong(6),
                     pdfPageIndex = c.getInt(7),
                     title = c.getString(8) ?: "",
                     isBookmarked = c.getInt(9) != 0,
+                    customTemplateId = CustomTemplateStore.parseCustomTemplateId(rawTpl),
                 )
             }
         }
@@ -2030,11 +2049,12 @@ class NoteRepository private constructor(private val appContext: Context) {
     }
 
     @Synchronized
-    fun addPage(notebookId: String, template: PageTemplate): PageRecord {
+    fun addPage(notebookId: String, template: PageTemplate, customTemplateId: String? = null): PageRecord {
         val pages = listPages(notebookId)
         val nextIndex = (pages.maxOfOrNull { it.pageIndex } ?: -1) + 1
         val now = System.currentTimeMillis()
         val id = UUID.randomUUID().toString()
+        val tplRef = CustomTemplateStore.toTemplateRef(template, customTemplateId)
         val db = dbHelper.writableDatabase
         db.beginTransaction()
         try {
@@ -2042,7 +2062,7 @@ class NoteRepository private constructor(private val appContext: Context) {
                 put("id", id)
                 put("notebook_id", notebookId)
                 put("page_index", nextIndex)
-                put("template", template.id)
+                put("template", tplRef)
                 put("pdf_page_index", -1)
                 put("width_px", 0)
                 put("height_px", 0)
@@ -2060,7 +2080,7 @@ class NoteRepository private constructor(private val appContext: Context) {
             db.endTransaction()
         }
         syncNotebookToCustomFolderAsync(notebookId)
-        return PageRecord(id, notebookId, nextIndex, template, 0, 0, now, -1)
+        return PageRecord(id, notebookId, nextIndex, template, 0, 0, now, -1, "", false, customTemplateId)
     }
 
     @Synchronized
@@ -2080,7 +2100,7 @@ class NoteRepository private constructor(private val appContext: Context) {
                 put("id", newId)
                 put("notebook_id", notebookId)
                 put("page_index", nextIndex)
-                put("template", src.template.id)
+                put("template", src.templateRef)
                 put("pdf_page_index", src.pdfPageIndex)
                 put("width_px", src.widthPx)
                 put("height_px", src.heightPx)
@@ -2138,7 +2158,7 @@ class NoteRepository private constructor(private val appContext: Context) {
             db.endTransaction()
         }
         syncNotebookToCustomFolderAsync(notebookId)
-        return PageRecord(newId, notebookId, nextIndex, src.template, src.widthPx, src.heightPx, now, src.pdfPageIndex, src.title, src.isBookmarked)
+        return PageRecord(newId, notebookId, nextIndex, src.template, src.widthPx, src.heightPx, now, src.pdfPageIndex, src.title, src.isBookmarked, src.customTemplateId)
     }
 
     @Synchronized
@@ -2180,11 +2200,17 @@ class NoteRepository private constructor(private val appContext: Context) {
     }
 
     @Synchronized
-    fun insertPageAt(notebookId: String, insertIndex: Int, template: PageTemplate): PageRecord {
+    fun insertPageAt(
+        notebookId: String,
+        insertIndex: Int,
+        template: PageTemplate,
+        customTemplateId: String? = null,
+    ): PageRecord {
         val existing = listPages(notebookId)
         val clampedIndex = insertIndex.coerceIn(0, existing.size)
         val now = System.currentTimeMillis()
         val id = UUID.randomUUID().toString()
+        val tplRef = CustomTemplateStore.toTemplateRef(template, customTemplateId)
         val db = dbHelper.writableDatabase
         db.beginTransaction()
         try {
@@ -2200,7 +2226,7 @@ class NoteRepository private constructor(private val appContext: Context) {
                 put("id", id)
                 put("notebook_id", notebookId)
                 put("page_index", clampedIndex)
-                put("template", template.id)
+                put("template", tplRef)
                 put("pdf_page_index", -1)
                 put("width_px", 0)
                 put("height_px", 0)
@@ -2218,7 +2244,7 @@ class NoteRepository private constructor(private val appContext: Context) {
             db.endTransaction()
         }
         syncNotebookToCustomFolderAsync(notebookId)
-        return PageRecord(id, notebookId, clampedIndex, template, 0, 0, now, -1)
+        return PageRecord(id, notebookId, clampedIndex, template, 0, 0, now, -1, "", false, customTemplateId)
     }
 
     @Synchronized
@@ -2296,7 +2322,13 @@ class NoteRepository private constructor(private val appContext: Context) {
     }
 
     @Synchronized
-    fun updatePageTemplate(notebookId: String, pageId: String, template: PageTemplate) {
+    fun updatePageTemplate(
+        notebookId: String,
+        pageId: String,
+        template: PageTemplate,
+        customTemplateId: String? = null,
+    ) {
+        val tplRef = CustomTemplateStore.toTemplateRef(template, customTemplateId)
         val now = System.currentTimeMillis()
         val db = dbHelper.writableDatabase
         db.beginTransaction()
@@ -2304,7 +2336,7 @@ class NoteRepository private constructor(private val appContext: Context) {
             db.update(
                 "pages",
                 ContentValues().apply {
-                    put("template", template.id)
+                    put("template", tplRef)
                     put("updated_at", now)
                 },
                 "id = ?",
@@ -2324,11 +2356,16 @@ class NoteRepository private constructor(private val appContext: Context) {
     }
 
     /**
-     * Applies [template] to every non-PDF page in [notebookId] and updates the notebook's
+     * Applies [template] (or [customTemplateId]) to every non-PDF page in [notebookId] and updates the notebook's
      * default template for newly created pages in a single atomic SQLite transaction.
      */
     @Synchronized
-    fun updateAllPagesTemplate(notebookId: String, template: PageTemplate): Int {
+    fun updateAllPagesTemplate(
+        notebookId: String,
+        template: PageTemplate,
+        customTemplateId: String? = null,
+    ): Int {
+        val tplRef = CustomTemplateStore.toTemplateRef(template, customTemplateId)
         val now = System.currentTimeMillis()
         val db = dbHelper.writableDatabase
         var updatedCount = 0
@@ -2337,7 +2374,7 @@ class NoteRepository private constructor(private val appContext: Context) {
             updatedCount = db.update(
                 "pages",
                 ContentValues().apply {
-                    put("template", template.id)
+                    put("template", tplRef)
                     put("updated_at", now)
                 },
                 "notebook_id = ? AND pdf_page_index < 0",
@@ -2346,7 +2383,7 @@ class NoteRepository private constructor(private val appContext: Context) {
             db.update(
                 "notebooks",
                 ContentValues().apply {
-                    put("default_template", template.id)
+                    put("default_template", tplRef)
                     put("updated_at", now)
                 },
                 "id = ?",
@@ -2925,6 +2962,24 @@ class NoteRepository private constructor(private val appContext: Context) {
                 shapesBlob = loadRawShapesBlob(p.id),
                 title = p.title,
                 isBookmarked = p.isBookmarked,
+                customTemplateId = p.customTemplateId,
+            )
+        }
+        val referencedCustomIds = LinkedHashSet<String>().apply {
+            nb.defaultCustomTemplateId?.let { add(it) }
+            pageRecords.mapNotNull { it.customTemplateId }.forEach { add(it) }
+        }
+        val customTemplateBundles = referencedCustomIds.mapNotNull { cid ->
+            val rec = CustomTemplateStore.getTemplate(appContext, cid) ?: return@mapNotNull null
+            val f = CustomTemplateStore.getTemplateFile(appContext, rec)
+            if (!f.exists()) return@mapNotNull null
+            val bytes = runCatching { f.readBytes() }.getOrNull() ?: return@mapNotNull null
+            NotebookArchiveCodec.CustomTemplateBundle(
+                id = rec.id,
+                name = rec.name,
+                fileName = rec.fileName,
+                isPdf = rec.isPdf,
+                fileBytes = bytes,
             )
         }
         val imgBundles = mutableListOf<NotebookArchiveCodec.ImageBundle>()
@@ -2961,6 +3016,8 @@ class NoteRepository private constructor(private val appContext: Context) {
             pages = pageBundles,
             images = imgBundles,
             pdfBytes = pdfBytes,
+            defaultCustomTemplateId = nb.defaultCustomTemplateId,
+            customTemplates = customTemplateBundles,
         )
     }
 
@@ -2969,6 +3026,20 @@ class NoteRepository private constructor(private val appContext: Context) {
         val existing = getNotebook(bundle.id)
         if (existing != null && existing.updatedAt >= bundle.updatedAt) {
             return false
+        }
+
+        // Automatically install any embedded Custom User Templates before restoring notebook rows
+        for (ct in bundle.customTemplates) {
+            runCatching {
+                CustomTemplateStore.installTemplateFromArchive(
+                    context = appContext,
+                    id = ct.id,
+                    name = ct.name,
+                    fileName = ct.fileName,
+                    isPdf = ct.isPdf,
+                    bytes = ct.fileBytes,
+                )
+            }
         }
 
         val folderSegments = FolderTreeHelper.parseFolderPathSegments(bundle.folderName)
@@ -2981,6 +3052,7 @@ class NoteRepository private constructor(private val appContext: Context) {
             null
         }
 
+        val defaultTplRef = CustomTemplateStore.toTemplateRef(bundle.defaultTemplate, bundle.defaultCustomTemplateId)
         val db = dbHelper.writableDatabase
         db.beginTransaction()
         try {
@@ -2991,7 +3063,7 @@ class NoteRepository private constructor(private val appContext: Context) {
                 put("id", bundle.id)
                 if (folderId != null) put("folder_id", folderId) else putNull("folder_id")
                 put("title", bundle.title)
-                put("default_template", bundle.defaultTemplate.id)
+                put("default_template", defaultTplRef)
                 if (pdfPath != null) put("pdf_path", pdfPath) else putNull("pdf_path")
                 put("created_at", bundle.createdAt)
                 put("updated_at", bundle.updatedAt)
@@ -3007,6 +3079,7 @@ class NoteRepository private constructor(private val appContext: Context) {
                         heightPx = 0,
                         updatedAt = bundle.updatedAt,
                         shapesBlob = ByteArray(0),
+                        customTemplateId = bundle.defaultCustomTemplateId,
                     ),
                 )
             } else {
@@ -3017,7 +3090,7 @@ class NoteRepository private constructor(private val appContext: Context) {
                     put("id", p.id)
                     put("notebook_id", bundle.id)
                     put("page_index", p.pageIndex)
-                    put("template", p.template.id)
+                    put("template", CustomTemplateStore.toTemplateRef(p.template, p.customTemplateId))
                     put("pdf_page_index", p.pdfPageIndex)
                     put("width_px", p.widthPx)
                     put("height_px", p.heightPx)

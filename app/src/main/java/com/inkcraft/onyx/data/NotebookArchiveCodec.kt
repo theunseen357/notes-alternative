@@ -37,6 +37,15 @@ object NotebookArchiveCodec {
         val shapesBlob: ByteArray,
         val title: String = "",
         val isBookmarked: Boolean = false,
+        val customTemplateId: String? = null,
+    )
+
+    data class CustomTemplateBundle(
+        val id: String,
+        val name: String,
+        val fileName: String,
+        val isPdf: Boolean,
+        val fileBytes: ByteArray,
     )
 
     data class ImageBundle(
@@ -62,6 +71,8 @@ object NotebookArchiveCodec {
         val pages: List<PageBundle>,
         val images: List<ImageBundle>,
         val pdfBytes: ByteArray?,
+        val defaultCustomTemplateId: String? = null,
+        val customTemplates: List<CustomTemplateBundle> = emptyList(),
     )
 
     /**
@@ -137,7 +148,7 @@ object NotebookArchiveCodec {
                 append("id=").append(escapeValue(bundle.id)).append('\n')
                 append("title=").append(escapeValue(bundle.title)).append('\n')
                 append("folderName=").append(escapeValue(bundle.folderName.orEmpty())).append('\n')
-                append("defaultTemplate=").append(bundle.defaultTemplate.id).append('\n')
+                append("defaultTemplate=").append(CustomTemplateStore.toTemplateRef(bundle.defaultTemplate, bundle.defaultCustomTemplateId)).append('\n')
                 append("createdAt=").append(bundle.createdAt).append('\n')
                 append("updatedAt=").append(bundle.updatedAt).append('\n')
                 append("hasPdf=").append(bundle.pdfBytes != null).append('\n')
@@ -150,7 +161,7 @@ object NotebookArchiveCodec {
                 pagesTxt.append("page|")
                     .append(escapePipe(p.id)).append('|')
                     .append(p.pageIndex).append('|')
-                    .append(p.template.id).append('|')
+                    .append(CustomTemplateStore.toTemplateRef(p.template, p.customTemplateId)).append('|')
                     .append(p.pdfPageIndex).append('|')
                     .append(p.widthPx).append('|')
                     .append(p.heightPx).append('|')
@@ -182,6 +193,20 @@ object NotebookArchiveCodec {
             if (bundle.pdfBytes != null) {
                 putEntry(zos, "document.pdf", bundle.pdfBytes)
             }
+
+            // 5. Optional embedded Custom User Templates
+            if (bundle.customTemplates.isNotEmpty()) {
+                val tplTxt = StringBuilder()
+                for (ct in bundle.customTemplates) {
+                    tplTxt.append("tpl|")
+                        .append(escapePipe(ct.id)).append('|')
+                        .append(escapePipe(ct.name)).append('|')
+                        .append(escapePipe(ct.fileName)).append('|')
+                        .append(if (ct.isPdf) "1" else "0").append('\n')
+                    putEntry(zos, "templates/${ct.fileName}", ct.fileBytes)
+                }
+                putEntry(zos, "templates.txt", tplTxt.toString().toByteArray(Charsets.UTF_8))
+            }
         }
     }
 
@@ -212,7 +237,9 @@ object NotebookArchiveCodec {
         val id = metaMap["id"]?.takeIf { it.isNotBlank() } ?: return null
         val title = metaMap["title"]?.takeIf { it.isNotBlank() } ?: "Restored Notebook"
         val folderName = metaMap["folderName"]?.takeIf { it.isNotBlank() }
-        val defaultTemplate = PageTemplate.fromId(metaMap["defaultTemplate"] ?: PageTemplate.BLANK.id)
+        val rawDefaultTemplate = metaMap["defaultTemplate"] ?: PageTemplate.BLANK.id
+        val defaultTemplate = PageTemplate.fromId(rawDefaultTemplate)
+        val defaultCustomTemplateId = CustomTemplateStore.parseCustomTemplateId(rawDefaultTemplate)
         val createdAt = metaMap["createdAt"]?.toLongOrNull() ?: System.currentTimeMillis()
         val updatedAt = metaMap["updatedAt"]?.toLongOrNull() ?: createdAt
 
@@ -223,10 +250,11 @@ object NotebookArchiveCodec {
                 val parts = trimmed.split("|")
                 if (parts.size >= 8) {
                     val pageId = parts[1]
+                    val rawTpl = parts[3]
                     pages += PageBundle(
                         id = pageId,
                         pageIndex = parts[2].toIntOrNull() ?: pages.size,
-                        template = PageTemplate.fromId(parts[3]),
+                        template = PageTemplate.fromId(rawTpl),
                         pdfPageIndex = parts[4].toIntOrNull() ?: -1,
                         widthPx = parts[5].toIntOrNull() ?: 0,
                         heightPx = parts[6].toIntOrNull() ?: 0,
@@ -234,6 +262,7 @@ object NotebookArchiveCodec {
                         shapesBlob = entries["shapes/$pageId.bin"] ?: ByteArray(0),
                         title = if (parts.size >= 9) parts[8] else "",
                         isBookmarked = if (parts.size >= 10) parts[9] == "1" else false,
+                        customTemplateId = CustomTemplateStore.parseCustomTemplateId(rawTpl),
                     )
                 }
             }
@@ -264,6 +293,25 @@ object NotebookArchiveCodec {
             }
         }
 
+        val customTemplates = mutableListOf<CustomTemplateBundle>()
+        entries["templates.txt"]?.toString(Charsets.UTF_8)?.lineSequence()?.forEach { line ->
+            val trimmed = line.trim()
+            if (trimmed.startsWith("tpl|")) {
+                val parts = trimmed.split("|")
+                if (parts.size >= 5) {
+                    val fileName = parts[3]
+                    val bytes = entries["templates/$fileName"] ?: return@forEach
+                    customTemplates += CustomTemplateBundle(
+                        id = parts[1],
+                        name = parts[2],
+                        fileName = fileName,
+                        isPdf = parts[4] == "1",
+                        fileBytes = bytes,
+                    )
+                }
+            }
+        }
+
         val pdfBytes = entries["document.pdf"]
 
         return NotebookBundle(
@@ -276,6 +324,8 @@ object NotebookArchiveCodec {
             pages = pages,
             images = images,
             pdfBytes = pdfBytes,
+            defaultCustomTemplateId = defaultCustomTemplateId,
+            customTemplates = customTemplates,
         )
     }
 

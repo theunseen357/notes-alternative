@@ -46,12 +46,16 @@ data class NotebookRecord(
     val pdfPath: String? = null,
     val scrollMode: NotebookScrollMode = NotebookScrollMode.PAGED,
     val deletedAt: Long = 0L,
+    val defaultCustomTemplateId: String? = null,
 ) {
     val isPdfNotebook: Boolean
         get() = !pdfPath.isNullOrBlank()
 
     val isContinuousScroll: Boolean
         get() = scrollMode == NotebookScrollMode.CONTINUOUS
+
+    val defaultTemplateRef: String
+        get() = if (!defaultCustomTemplateId.isNullOrBlank()) "custom:$defaultCustomTemplateId" else defaultTemplate.id
 }
 
 data class PageRecord(
@@ -65,12 +69,16 @@ data class PageRecord(
     val pdfPageIndex: Int = -1,
     val title: String = "",
     val isBookmarked: Boolean = false,
+    val customTemplateId: String? = null,
 ) {
     val isPdfPage: Boolean
         get() = pdfPageIndex >= 0
 
     val hasTitle: Boolean
         get() = title.isNotBlank()
+
+    val templateRef: String
+        get() = if (!customTemplateId.isNullOrBlank()) "custom:$customTemplateId" else template.id
 }
 
 data class PageHeadingRecord(
