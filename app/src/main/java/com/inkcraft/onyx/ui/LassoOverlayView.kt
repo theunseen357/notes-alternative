@@ -75,8 +75,15 @@ class LassoOverlayView @JvmOverloads constructor(
         val isAllMarkers: Boolean,
     )
 
-    private enum class DragMode { NONE, MOVE, RESIZE_TL, RESIZE_TR, RESIZE_BL, RESIZE_BR, ROTATE }
+    enum class LassoInputMode {
+        FREEHAND,
+        RECTANGLE,
+        PUSH_SPACE,
+    }
 
+    private enum class DragMode { NONE, MOVE, RESIZE_TL, RESIZE_TR, RESIZE_BL, RESIZE_BR, ROTATE, DRAW_BOX, PUSH_SPACE }
+
+    private var inputMode: LassoInputMode = LassoInputMode.FREEHAND
     private var viewport = ViewportState.IDENTITY
     private var paneOriginY: Float = 0f
     private val allShapes = mutableListOf<Shape>()
@@ -93,6 +100,12 @@ class LassoOverlayView @JvmOverloads constructor(
     private var dragMode = DragMode.NONE
     private var dragStartPageX = 0f
     private var dragStartPageY = 0f
+    private var boxDragStartScreenX = 0f
+    private var boxDragStartScreenY = 0f
+    private var boxDragCurScreenX = 0f
+    private var boxDragCurScreenY = 0f
+    private var pushCutPageY = 0f
+    private var pushNoItemsFeedback = false
     private var anchorPageX = 0f
     private var anchorPageY = 0f
     private var origBounds = RectF()
@@ -109,6 +122,8 @@ class LassoOverlayView @JvmOverloads constructor(
     var onSelectionChanged: ((SelectionSummary) -> Unit)? = null
     var onDragActiveChanged: ((Boolean) -> Unit)? = null
     var onMutationCommitted: ((updatedShapes: List<Shape>, updatedImages: List<PageImage>, shapesChanged: Boolean, deletedImages: List<PageImage>) -> Unit)? = null
+    /** Called after a vertical Push Space gesture completes: (movedItemCount, deltaPageY). */
+    var onPushSpaceCompleted: ((movedCount: Int, deltaPageY: Float) -> Unit)? = null
     /** Persists a newly rotated or flipped image bitmap into notebook storage and returns its file. */
     var saveTransformedBitmap: ((Bitmap) -> File?)? = null
     /** Called after deleting a selection so editor can re-arm hardware dash lasso. */
@@ -205,7 +220,51 @@ class LassoOverlayView @JvmOverloads constructor(
         strokeWidth = 2.4f
         pathEffect = DashPathEffect(floatArrayOf(9f, 7f), 0f)
     }
+    private val boxSelectFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x16000000
+        style = Paint.Style.FILL
+    }
+    private val pushCutLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
+        pathEffect = DashPathEffect(floatArrayOf(14f, 8f), 0f)
+    }
+    private val pushTargetLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        style = Paint.Style.STROKE
+        strokeWidth = 3.5f
+    }
+    private val pushGapShadePaint = Paint().apply {
+        color = 0x18000000
+        style = Paint.Style.FILL
+    }
+    private val modeBadgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        style = Paint.Style.FILL
+    }
+    private val modeBadgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 24f
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
+    }
     private val imgPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+
+    fun setInputMode(mode: LassoInputMode) {
+        inputMode = mode
+        if (mode == LassoInputMode.RECTANGLE || mode == LassoInputMode.PUSH_SPACE) {
+            visibility = VISIBLE
+        } else if (selectedShapeIndices.isEmpty() && selectedImageIds.isEmpty()) {
+            visibility = GONE
+        }
+        invalidate()
+    }
+
+    fun getInputMode(): LassoInputMode = inputMode
+
+    fun hasActiveSelection(): Boolean =
+        selectedShapeIndices.isNotEmpty() || selectedImageIds.isNotEmpty()
 
     fun loadPageData(
         shapes: List<Shape>,
@@ -239,6 +298,8 @@ class LassoOverlayView @JvmOverloads constructor(
         } else if (preselectShapeIndex in allShapes.indices) {
             selectedShapeIndices.add(preselectShapeIndex)
             recomputeSelectionBounds()
+            visibility = VISIBLE
+        } else if (inputMode == LassoInputMode.RECTANGLE || inputMode == LassoInputMode.PUSH_SPACE) {
             visibility = VISIBLE
         } else {
             visibility = GONE
@@ -431,7 +492,141 @@ class LassoOverlayView @JvmOverloads constructor(
 
         recomputeSelectionBounds()
         val summary = getSelectionSummary()
-        visibility = if (summary.isEmpty) GONE else VISIBLE
+        visibility = if (summary.isEmpty && inputMode == LassoInputMode.FREEHAND) GONE else VISIBLE
+        notifySelection()
+        invalidate()
+        return summary
+    }
+
+    /**
+     * Selects every non-transparent stroke and unlocked image that enters or touches [pageRect].
+     */
+    fun selectInsideRectangle(pageRect: RectF): SelectionSummary {
+        selectedShapeIndices.clear()
+        selectedImageIds.clear()
+        resetLiveTransform()
+
+        val norm = RectF(
+            min(pageRect.left, pageRect.right),
+            min(pageRect.top, pageRect.bottom),
+            max(pageRect.left, pageRect.right),
+            max(pageRect.top, pageRect.bottom),
+        )
+        val margin = 10f
+        val expanded = RectF(norm.left - margin, norm.top - margin, norm.right + margin, norm.bottom + margin)
+
+        for (idx in allShapes.indices) {
+            val s = allShapes[idx]
+            if (s.isTransparent) continue
+            val br = s.boundingRect ?: continue
+            if (!RectF.intersects(br, expanded)) continue
+            val pts = s.touchPointList?.points ?: continue
+            if (pts.isEmpty()) continue
+            var hit = false
+            var prevX = Float.NaN
+            var prevY = Float.NaN
+            val step = max(1, pts.size / 64)
+            var i = 0
+            while (i < pts.size && !hit) {
+                val p = pts[i]
+                if (p != null) {
+                    if (expanded.contains(p.x, p.y) ||
+                        (!prevX.isNaN() && segmentIntersectsRect(prevX, prevY, p.x, p.y, expanded))
+                    ) {
+                        hit = true
+                    }
+                    prevX = p.x
+                    prevY = p.y
+                }
+                i += step
+            }
+            if (!hit) {
+                val last = pts.lastOrNull()
+                if (last != null && (expanded.contains(last.x, last.y) ||
+                        (!prevX.isNaN() && segmentIntersectsRect(prevX, prevY, last.x, last.y, expanded)))
+                ) {
+                    hit = true
+                }
+            }
+            if (hit) selectedShapeIndices.add(idx)
+        }
+
+        for (img in allImages) {
+            if (img.locked) continue
+            val ir = RectF(img.x, img.y, img.x + img.width, img.y + img.height)
+            if (RectF.intersects(ir, expanded)) {
+                selectedImageIds.add(img.id)
+            }
+        }
+
+        recomputeSelectionBounds()
+        val summary = getSelectionSummary()
+        visibility = if (summary.isEmpty && inputMode == LassoInputMode.FREEHAND) GONE else VISIBLE
+        notifySelection()
+        invalidate()
+        return summary
+    }
+
+    /**
+     * Selects all non-transparent strokes and unlocked images below horizontal cut line [cutPageY].
+     */
+    fun selectBelowY(cutPageY: Float): SelectionSummary {
+        selectedShapeIndices.clear()
+        selectedImageIds.clear()
+        resetLiveTransform()
+
+        for (idx in allShapes.indices) {
+            val s = allShapes[idx]
+            if (s.isTransparent) continue
+            val br = s.boundingRect ?: continue
+            if (LassoTransformMath.isBelowPushSpaceCutLine(br.top, br.bottom, cutPageY)) {
+                selectedShapeIndices.add(idx)
+            }
+        }
+        for (img in allImages) {
+            if (img.locked) continue
+            if (LassoTransformMath.isBelowPushSpaceCutLine(img.y, img.y + img.height, cutPageY)) {
+                selectedImageIds.add(img.id)
+            }
+        }
+
+        recomputeSelectionBounds()
+        val summary = getSelectionSummary()
+        visibility = if (summary.isEmpty && inputMode == LassoInputMode.FREEHAND) GONE else VISIBLE
+        notifySelection()
+        invalidate()
+        return summary
+    }
+
+    private fun selectSingleTapAt(pageX: Float, pageY: Float): SelectionSummary {
+        selectedShapeIndices.clear()
+        selectedImageIds.clear()
+        resetLiveTransform()
+        val hitUnlockedImg = allImages.asReversed().firstOrNull { img ->
+            !img.locked && pageX in img.x..(img.x + img.width) && pageY in img.y..(img.y + img.height)
+        }
+        if (hitUnlockedImg != null) {
+            selectedImageIds.add(hitUnlockedImg.id)
+        } else {
+            val hitStrokeIdx = allShapes.indices.reversed().firstOrNull { idx ->
+                !allShapes[idx].isTransparent &&
+                    allShapes[idx].fastHitTest(pageX, pageY, 26f) &&
+                    allShapes[idx].hitTest(pageX, pageY, 26f)
+            }
+            if (hitStrokeIdx != null) {
+                selectedShapeIndices.add(hitStrokeIdx)
+            } else {
+                val hitLockedImg = allImages.asReversed().firstOrNull { img ->
+                    img.locked && pageX in img.x..(img.x + img.width) && pageY in img.y..(img.y + img.height)
+                }
+                if (hitLockedImg != null) {
+                    selectedImageIds.add(hitLockedImg.id)
+                }
+            }
+        }
+        recomputeSelectionBounds()
+        val summary = getSelectionSummary()
+        visibility = if (summary.isEmpty && inputMode == LassoInputMode.FREEHAND) GONE else VISIBLE
         notifySelection()
         invalidate()
         return summary
@@ -466,7 +661,7 @@ class LassoOverlayView @JvmOverloads constructor(
 
         recomputeSelectionBounds()
         val summary = getSelectionSummary()
-        visibility = if (summary.isEmpty) GONE else VISIBLE
+        visibility = if (summary.isEmpty && inputMode == LassoInputMode.FREEHAND) GONE else VISIBLE
         notifySelection()
         invalidate()
         return summary
@@ -1028,6 +1223,31 @@ class LassoOverlayView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+
+        if (dragMode == DragMode.DRAW_BOX) {
+            val r = RectF(
+                min(boxDragStartScreenX, boxDragCurScreenX),
+                min(boxDragStartScreenY, boxDragCurScreenY),
+                max(boxDragStartScreenX, boxDragCurScreenX),
+                max(boxDragStartScreenY, boxDragCurScreenY),
+            )
+            if (r.width() >= 2f && r.height() >= 2f) {
+                canvas.drawRect(r, boxSelectFillPaint)
+                canvas.drawRect(r, boxPaint)
+            }
+            return
+        }
+
+        if (dragMode == DragMode.PUSH_SPACE) {
+            if (floatingDragging && !surfaceLiftedForDrag && hasActiveLiveTransform()) {
+                val oldScreen = toScreenRect(selectionPageBounds)
+                oldScreen.inset(-6f, -6f)
+                canvas.drawRect(oldScreen, maskWhitePaint)
+            }
+            drawPushSpaceGuide(canvas)
+            return
+        }
+
         if (floatingDragging) {
             if (!surfaceLiftedForDrag && hasActiveLiveTransform()) {
                 val oldScreen = toScreenRect(selectionPageBounds)
@@ -1036,7 +1256,12 @@ class LassoOverlayView @JvmOverloads constructor(
             }
             return
         }
-        if (selectedShapeIndices.isEmpty() && selectedImageIds.isEmpty()) return
+        if (selectedShapeIndices.isEmpty() && selectedImageIds.isEmpty()) {
+            if (inputMode == LassoInputMode.RECTANGLE || inputMode == LassoInputMode.PUSH_SPACE) {
+                drawIdleModeHintPill(canvas)
+            }
+            return
+        }
 
         // While actively dragging/resizing/rotating (fallback without ghost), mask old area cleanly white
         if (hasActiveLiveTransform()) {
@@ -1176,6 +1401,63 @@ class LassoOverlayView @JvmOverloads constructor(
         canvas.drawCircle(rx + arcR * 0.7f, ry - arcR * 0.6f, 2.8f, rotateDotPaint)
     }
 
+    private fun drawIdleModeHintPill(canvas: Canvas) {
+        if (width <= 0) return
+        val dp = resources.displayMetrics.density
+        val label = when (inputMode) {
+            LassoInputMode.RECTANGLE -> "Box Select  •  Drag a rectangle"
+            LassoInputMode.PUSH_SPACE -> "Push Space  •  Drag down or up"
+            LassoInputMode.FREEHAND -> return
+        }
+        modeBadgeTextPaint.textSize = 12f * dp
+        val tw = modeBadgeTextPaint.measureText(label)
+        val pillW = tw + 26f * dp
+        val pillH = 28f * dp
+        val cx = width * 0.5f
+        val top = paneOriginY + 12f * dp
+        val rect = RectF(cx - pillW * 0.5f, top, cx + pillW * 0.5f, top + pillH)
+        canvas.drawRoundRect(rect, pillH * 0.5f, pillH * 0.5f, modeBadgeBgPaint)
+        val fm = modeBadgeTextPaint.fontMetrics
+        val baseline = rect.centerY() - (fm.ascent + fm.descent) * 0.5f
+        canvas.drawText(label, cx, baseline, modeBadgeTextPaint)
+    }
+
+    private fun drawPushSpaceGuide(canvas: Canvas) {
+        if (width <= 0) return
+        val dp = resources.displayMetrics.density
+        val wf = width.toFloat()
+        val cutSy = toScreenY(pushCutPageY).coerceIn(0f, height.toFloat())
+        val targetSy = toScreenY(pushCutPageY + liveTranslateY).coerceIn(0f, height.toFloat())
+
+        if (abs(targetSy - cutSy) >= 2f) {
+            val topBand = min(cutSy, targetSy)
+            val botBand = max(cutSy, targetSy)
+            canvas.drawRect(0f, topBand, wf, botBand, pushGapShadePaint)
+            canvas.drawLine(0f, cutSy, wf, cutSy, pushCutLinePaint)
+            canvas.drawLine(0f, targetSy, wf, targetSy, pushTargetLinePaint)
+        } else {
+            canvas.drawLine(0f, cutSy, wf, cutSy, pushCutLinePaint)
+        }
+
+        val label = if (pushNoItemsFeedback) {
+            "No ink or images below line"
+        } else {
+            val deltaText = LassoTransformMath.formatPushSpaceDeltaLabel(liveTranslateY)
+            "↕  $deltaText"
+        }
+        modeBadgeTextPaint.textSize = 12.5f * dp
+        val tw = modeBadgeTextPaint.measureText(label)
+        val pillW = tw + 24f * dp
+        val pillH = 28f * dp
+        val cx = wf * 0.5f
+        val midY = ((cutSy + targetSy) * 0.5f).coerceIn(pillH, (height - pillH).coerceAtLeast(pillH))
+        val rect = RectF(cx - pillW * 0.5f, midY - pillH * 0.5f, cx + pillW * 0.5f, midY + pillH * 0.5f)
+        canvas.drawRoundRect(rect, pillH * 0.5f, pillH * 0.5f, modeBadgeBgPaint)
+        val fm = modeBadgeTextPaint.fontMetrics
+        val baseline = rect.centerY() - (fm.ascent + fm.descent) * 0.5f
+        canvas.drawText(label, cx, baseline, modeBadgeTextPaint)
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val sx = event.x
         val sy = event.y
@@ -1187,6 +1469,59 @@ class LassoOverlayView @JvmOverloads constructor(
                 dragStartPageX = px
                 dragStartPageY = py
                 resetLiveTransform()
+                pushNoItemsFeedback = false
+
+                // If in Box Select or Push Space mode with no current selection, start that gesture directly!
+                if (selectedShapeIndices.isEmpty() && selectedImageIds.isEmpty()) {
+                    if (inputMode == LassoInputMode.RECTANGLE) {
+                        dragMode = DragMode.DRAW_BOX
+                        boxDragStartScreenX = sx
+                        boxDragStartScreenY = sy
+                        boxDragCurScreenX = sx
+                        boxDragCurScreenY = sy
+                        lastGhostUpdateUptimeMs = 0L
+                        runCatching { EpdController.applyTransientUpdate(UpdateMode.ANIMATION_QUALITY) }
+                        invalidate()
+                        return true
+                    }
+                    if (inputMode == LassoInputMode.PUSH_SPACE) {
+                        pushCutPageY = py
+                        val belowSummary = selectBelowY(py)
+                        dragMode = DragMode.PUSH_SPACE
+                        if (belowSummary.isEmpty) {
+                            pushNoItemsFeedback = true
+                            runCatching { EpdController.applyTransientUpdate(UpdateMode.ANIMATION_QUALITY) }
+                            invalidate()
+                            return true
+                        }
+                        onDragActiveChanged?.invoke(true)
+                        origBounds.set(selectionPageBounds)
+                        anchorPageX = origBounds.centerX()
+                        anchorPageY = origBounds.centerY()
+                        livePivotX = anchorPageX
+                        livePivotY = anchorPageY
+                        val liftCb = onLiftSelectionFromSurface
+                        if (liftCb != null && startFloatingGhostLayer()) {
+                            floatingDragging = true
+                            surfaceLiftedForDrag = false
+                            val gen = ++dragSessionGen
+                            runCatching { EpdController.applyTransientUpdate(UpdateMode.ANIMATION_QUALITY) }
+                            val unselectedShapes = allShapes.filterIndexed { idx, _ -> idx !in selectedShapeIndices }
+                            val unselectedImgs = allImages.filter { it.id !in selectedImageIds }
+                            invalidate()
+                            liftCb.invoke(unselectedShapes, unselectedImgs) {
+                                if (gen == dragSessionGen && floatingDragging) {
+                                    surfaceLiftedForDrag = true
+                                    invalidate()
+                                }
+                            }
+                        } else {
+                            runCatching { EpdController.applyTransientUpdate(UpdateMode.ANIMATION_QUALITY) }
+                            invalidate()
+                        }
+                        return true
+                    }
+                }
 
                 val hit = hitTestSelection(sx, sy)
                 if (hit != DragMode.NONE) {
@@ -1332,13 +1667,129 @@ class LassoOverlayView @JvmOverloads constructor(
                         }
                     }
 
+                    DragMode.DRAW_BOX -> {
+                        boxDragCurScreenX = sx
+                        boxDragCurScreenY = sy
+                        val now = SystemClock.uptimeMillis()
+                        if (now - lastGhostUpdateUptimeMs >= GHOST_MOVE_INTERVAL_MS) {
+                            lastGhostUpdateUptimeMs = now
+                            invalidate()
+                        }
+                    }
+
+                    DragMode.PUSH_SPACE -> {
+                        if (pushNoItemsFeedback) return true
+                        liveTranslateX = 0f
+                        liveTranslateY = py - dragStartPageY
+                        if (floatingDragging) {
+                            val targetTy = liveTranslateY * viewport.scale
+                            val now = SystemClock.uptimeMillis()
+                            if (now - lastGhostUpdateUptimeMs >= GHOST_MOVE_INTERVAL_MS &&
+                                abs(targetTy - lastGhostAppliedTy) >= 2f
+                            ) {
+                                lastGhostUpdateUptimeMs = now
+                                lastGhostAppliedTy = targetTy
+                                dragGhostView?.let { g ->
+                                    g.translationX = 0f
+                                    g.translationY = targetTy
+                                }
+                                invalidate()
+                            }
+                        } else {
+                            invalidate()
+                        }
+                    }
+
                     DragMode.NONE -> Unit
                 }
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val prevDragMode = dragMode
+                if (prevDragMode == DragMode.DRAW_BOX) {
+                    dragMode = DragMode.NONE
+                    runCatching { EpdController.clearTransientUpdate(true) }
+                    if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        val bw = abs(sx - boxDragStartScreenX)
+                        val bh = abs(sy - boxDragStartScreenY)
+                        if (bw < 24f && bh < 24f) {
+                            selectSingleTapAt(px, py)
+                        } else {
+                            val pRect = RectF(
+                                min(dragStartPageX, px),
+                                min(dragStartPageY, py),
+                                max(dragStartPageX, px),
+                                max(dragStartPageY, py),
+                            )
+                            selectInsideRectangle(pRect)
+                        }
+                    } else {
+                        invalidate()
+                    }
+                    return true
+                }
+
+                if (prevDragMode == DragMode.PUSH_SPACE) {
+                    val wasFloating = floatingDragging
+                    val wasEmpty = pushNoItemsFeedback
+                    val dy = liveTranslateY
+                    val movedCount = selectedShapeIndices.size + selectedImageIds.size
+                    dragMode = DragMode.NONE
+                    pushNoItemsFeedback = false
+
+                    if (wasEmpty) {
+                        runCatching { EpdController.clearTransientUpdate(true) }
+                        invalidate()
+                        if (event.actionMasked == MotionEvent.ACTION_UP) {
+                            onPushSpaceCompleted?.invoke(0, 0f)
+                        }
+                        return true
+                    }
+
+                    if (wasFloating) {
+                        dragGhostView?.let { g ->
+                            g.translationX = 0f
+                            g.translationY = dy * viewport.scale
+                        }
+                    } else {
+                        runCatching { EpdController.clearTransientUpdate(true) }
+                    }
+
+                    if (event.actionMasked == MotionEvent.ACTION_UP && abs(dy) >= 8f) {
+                        commitLiveTransform()
+                        // Deselect after clean vertical space push so user sees the opened blank area cleanly
+                        selectedShapeIndices.clear()
+                        selectedImageIds.clear()
+                        selectionPageBounds.setEmpty()
+                        notifySelection()
+                        if (!wasFloating) invalidate()
+                        onDragActiveChanged?.invoke(false)
+                        onPushSpaceCompleted?.invoke(movedCount, dy)
+                    } else {
+                        // Quick tap without vertical drag -> keep lower content selected with handles!
+                        resetLiveTransform()
+                        if (wasFloating) {
+                            val restoreCb = onRestoreSurfaceAfterNoOpDrag
+                            if (restoreCb != null) {
+                                restoreCb.invoke {
+                                    finishFloatingDragCleanup()
+                                    onDragActiveChanged?.invoke(false)
+                                }
+                            } else {
+                                finishFloatingDragCleanup()
+                                runCatching { EpdController.clearTransientUpdate(true) }
+                                onDragActiveChanged?.invoke(false)
+                            }
+                        } else {
+                            onDragActiveChanged?.invoke(false)
+                            invalidate()
+                        }
+                    }
+                    return true
+                }
+
                 val wasFloating = floatingDragging
-                val activeDrag = dragMode != DragMode.NONE
+                val activeDrag = prevDragMode != DragMode.NONE
                 val moved = activeDrag && hasActiveLiveTransform()
                 dragMode = DragMode.NONE
 

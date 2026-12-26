@@ -424,6 +424,22 @@ class V054FeaturesTest {
         assertEquals(listOf(engine.LANG_EN, engine.LANG_HE), engine.chooseLanguagesForQuery("Laplace", both))
     }
 
+    // ---- v0.61: Push Space Cut-Line Math & Millimeter Formatter ----
+
+    @Test
+    fun lassoTransformMath_pushSpaceCutLineAndMillimeterLabel() {
+        // Stroke clearly below cutY=500 -> included
+        assertTrue(com.inkcraft.onyx.model.LassoTransformMath.isBelowPushSpaceCutLine(520f, 560f, 500f))
+        // Stroke straddling cutY with majority below (mid=510 >= 500) -> included
+        assertTrue(com.inkcraft.onyx.model.LassoTransformMath.isBelowPushSpaceCutLine(490f, 530f, 500f))
+        // Stroke right above cutY (mid=460 < 500) -> excluded
+        assertFalse(com.inkcraft.onyx.model.LassoTransformMath.isBelowPushSpaceCutLine(430f, 490f, 500f))
+        // ISO A4 height 2480px == 297mm -> 248px ~= 30mm
+        assertEquals("+30 mm", com.inkcraft.onyx.model.LassoTransformMath.formatPushSpaceDeltaLabel(248f, 2480f))
+        assertEquals("-15 mm", com.inkcraft.onyx.model.LassoTransformMath.formatPushSpaceDeltaLabel(-124f, 2480f))
+        assertEquals("0 mm", com.inkcraft.onyx.model.LassoTransformMath.formatPushSpaceDeltaLabel(0f, 2480f))
+    }
+
     // ---- #22: Page Selection Picker Logic & Embedded PDF Bookmarks (/Outlines) ----
 
     @Test

@@ -14,13 +14,19 @@ import com.inkcraft.onyx.R
 
 /**
  * Compact E-Ink DU popover displayed beside the Side Rail when tapping the already-active Lasso
- * button, offering one-tap Select All on Page, Ink/Image scoped selection, quick Paste, and Exit.
+ * button, offering:
+ *  - Mode switcher: Freehand Loop | Box Rectangle | Push Space (vertical insert/collapse space)
+ *  - One-tap Select All on Page, Select Ink Only, Select Images Only
+ *  - Quick Paste Clipboard (when clipboard has content)
+ *  - Exit Lasso
  */
 class LassoQuickPopup(
     context: Context,
+    private val activeMode: LassoOverlayView.LassoInputMode,
     private val strokeCount: Int,
     private val unlockedImageCount: Int,
     private val hasClipboard: Boolean,
+    private val onModeSelected: (LassoOverlayView.LassoInputMode) -> Unit,
     private val onSelectAll: () -> Unit,
     private val onSelectInkOnly: () -> Unit,
     private val onSelectImagesOnly: () -> Unit,
@@ -42,8 +48,8 @@ class LassoQuickPopup(
 
         // Compact header + live page item count
         val header = TextView(context).apply {
-            text = "LASSO"
-            textSize = 10.5f
+            text = "LASSO MODE"
+            textSize = 10f
             letterSpacing = 0.08f
             setTypeface(null, Typeface.BOLD)
             setTextColor(muted)
@@ -53,36 +59,66 @@ class LassoQuickPopup(
         if (unlockedImageCount > 0) countParts += "$unlockedImageCount ${if (unlockedImageCount == 1) "image" else "images"}"
         val summaryView = TextView(context).apply {
             text = if (countParts.isEmpty()) "Page is empty" else countParts.joinToString("  •  ")
-            textSize = 11f
+            textSize = 10.5f
             setTextColor(muted)
-            setPadding(0, (1 * dp).toInt(), 0, (8 * dp).toInt())
+            setPadding(0, (1 * dp).toInt(), 0, (7 * dp).toInt())
         }
         root.addView(header)
         root.addView(summaryView)
 
+        // 3-way segmented selector: Freehand | Box | Push Space
+        val segRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = (8 * dp).toInt()
+            }
+        }
+        fun addModeSeg(label: String, mode: LassoOverlayView.LassoInputMode, marginEndDp: Int) {
+            val selected = activeMode == mode
+            val tv = TextView(context).apply {
+                text = label
+                textSize = 11.5f
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding((4 * dp).toInt(), (7 * dp).toInt(), (4 * dp).toInt(), (7 * dp).toInt())
+                setBackgroundResource(if (selected) R.drawable.bg_seg_selected else R.drawable.bg_seg_normal)
+                setTextColor(if (selected) white else black)
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f,
+                ).apply {
+                    marginEnd = (marginEndDp * dp).toInt()
+                }
+                setOnClickListener {
+                    dismiss()
+                    onModeSelected(mode)
+                }
+            }
+            segRow.addView(tv)
+        }
+        addModeSeg("Freehand", LassoOverlayView.LassoInputMode.FREEHAND, 5)
+        addModeSeg("Box", LassoOverlayView.LassoInputMode.RECTANGLE, 5)
+        addModeSeg("Space", LassoOverlayView.LassoInputMode.PUSH_SPACE, 0)
+        root.addView(segRow)
+
         fun addButton(
             label: String,
+            subtitle: String? = null,
             primary: Boolean = false,
             enabled: Boolean = true,
             onClick: () -> Unit,
         ) {
-            val btn = TextView(context).apply {
-                text = label
-                textSize = 12.5f
-                setTypeface(null, Typeface.BOLD)
-                gravity = Gravity.CENTER_VERTICAL or Gravity.START
-                setPadding((12 * dp).toInt(), (9 * dp).toInt(), (12 * dp).toInt(), (9 * dp).toInt())
+            val container = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding((11 * dp).toInt(), (8 * dp).toInt(), (11 * dp).toInt(), (8 * dp).toInt())
                 setBackgroundResource(
                     when {
                         primary && enabled -> R.drawable.bg_island_active
                         else -> R.drawable.bg_editorial_tile
-                    },
-                )
-                setTextColor(
-                    when {
-                        !enabled -> muted
-                        primary -> white
-                        else -> black
                     },
                 )
                 alpha = if (enabled) 1f else 0.45f
@@ -100,12 +136,41 @@ class LassoQuickPopup(
                     }
                 }
             }
-            root.addView(btn)
+            val titleTv = TextView(context).apply {
+                text = label
+                textSize = 12.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(
+                    when {
+                        !enabled -> muted
+                        primary -> white
+                        else -> black
+                    },
+                )
+            }
+            container.addView(titleTv)
+            if (!subtitle.isNullOrBlank()) {
+                val subTv = TextView(context).apply {
+                    text = subtitle
+                    textSize = 10f
+                    setTextColor(if (primary && enabled) 0xFFE0E0E0.toInt() else muted)
+                    setPadding(0, (1 * dp).toInt(), 0, 0)
+                }
+                container.addView(subTv)
+            }
+            root.addView(container)
         }
 
         val hasAnything = strokeCount > 0 || unlockedImageCount > 0
         addButton("Select All on Page", primary = true, enabled = hasAnything) {
             onSelectAll()
+        }
+        addButton(
+            label = "Insert / Push Space",
+            subtitle = "Drag vertically to shift content below",
+            enabled = hasAnything,
+        ) {
+            onModeSelected(LassoOverlayView.LassoInputMode.PUSH_SPACE)
         }
         if (strokeCount > 0 && unlockedImageCount > 0) {
             addButton("Select Ink Only") {
@@ -153,7 +218,7 @@ class LassoQuickPopup(
         root.addView(exitBtn)
 
         contentView = root
-        width = (212 * dp).toInt()
+        width = (232 * dp).toInt()
         height = WindowManager.LayoutParams.WRAP_CONTENT
         isFocusable = false
         isOutsideTouchable = true

@@ -147,6 +147,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         get() = activeDialogCount > 0
     private var launchingExternalActivity = false
     private var lassoMode = false
+    private var preferredLassoInputMode: LassoOverlayView.LassoInputMode = LassoOverlayView.LassoInputMode.FREEHAND
+    private var activeLassoInputMode: LassoOverlayView.LassoInputMode = LassoOverlayView.LassoInputMode.FREEHAND
     private var studyTapeMode = false
     private var studyTapeDeleteMode = false
     private var viewportGestureActive = false
@@ -1343,12 +1345,26 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         }
         binding.lassoOverlay.onDeselectedToDrawLoop = {
             if (lassoMode) {
-                armHardwareLassoDash()
+                if (activeLassoInputMode == LassoOverlayView.LassoInputMode.FREEHAND) {
+                    armHardwareLassoDash()
+                } else {
+                    disarmHardwareLassoDashAndPauseRaw()
+                    binding.lassoOverlay.setInputMode(activeLassoInputMode)
+                }
             }
         }
         binding.lassoOverlay.onOutsideTapExitToNormal = {
             if (lassoMode) {
                 exitLassoMode()
+            }
+        }
+        binding.lassoOverlay.onPushSpaceCompleted = { movedCount, deltaPageY ->
+            if (movedCount <= 0) {
+                Toast.makeText(this, "No strokes or images below that line", Toast.LENGTH_SHORT).show()
+            } else {
+                val label = com.inkcraft.onyx.model.LassoTransformMath.formatPushSpaceDeltaLabel(deltaPageY)
+                val verb = if (deltaPageY >= 0f) "Inserted" else "Closed"
+                Toast.makeText(this, "$verb space ($label)", Toast.LENGTH_SHORT).show()
             }
         }
         binding.lassoOverlay.attachDragGhostView(binding.lassoDragGhost)
@@ -2175,9 +2191,11 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                     if (isFinishing || isDestroyed || !lassoMode) return@post
                     val popup = LassoQuickPopup(
                         context = this,
+                        activeMode = activeLassoInputMode,
                         strokeCount = strokeCount,
                         unlockedImageCount = unlockedImageCount,
                         hasClipboard = LassoClipboard.hasContent(),
+                        onModeSelected = { chosen -> switchActiveLassoInputMode(chosen) },
                         onSelectAll = { selectAllInActiveLasso(includeStrokes = true, includeImages = true) },
                         onSelectInkOnly = { selectAllInActiveLasso(includeStrokes = true, includeImages = false) },
                         onSelectImagesOnly = { selectAllInActiveLasso(includeStrokes = false, includeImages = true) },
@@ -2185,6 +2203,45 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                         onExitLasso = { exitLassoMode() },
                     )
                     showPopupBesideSideRail(popup, anchor)
+                }
+            }, { it.printStackTrace() })
+    }
+
+    private fun switchActiveLassoInputMode(mode: LassoOverlayView.LassoInputMode) {
+        if (!lassoMode) return
+        activeLassoInputMode = mode
+        if (mode == LassoOverlayView.LassoInputMode.FREEHAND ||
+            mode == LassoOverlayView.LassoInputMode.RECTANGLE
+        ) {
+            preferredLassoInputMode = mode
+        }
+        val targetTop = penManager.isSplitModeEnabled && lastEditedTopPane
+        penManager.isActiveInputOnTopPane = targetTop
+        penManager.createObservable()
+            .map { pm ->
+                pm.isActiveInputOnTopPane = targetTop
+                pm.snapshotActiveShapesForLasso()
+            }
+            .subscribe({ shapes ->
+                mainHandler.post {
+                    if (!lassoMode || isFinishing || isDestroyed) return@post
+                    val activeImages = if (targetTop) splitPageImages else currentPageImages
+                    binding.lassoOverlay.setInputMode(mode)
+                    binding.lassoOverlay.loadPageData(
+                        shapes = shapes,
+                        images = activeImages,
+                        currentViewport = penManager.getViewportState(targetTop),
+                        preselectImageId = null,
+                        paneTopY = penManager.getPaneTopY(targetTop).toFloat(),
+                    )
+                    if (mode == LassoOverlayView.LassoInputMode.FREEHAND) {
+                        armHardwareLassoDash()
+                    } else {
+                        disarmHardwareLassoDashAndPauseRaw()
+                        binding.lassoOverlay.visibility = View.VISIBLE
+                        binding.lassoOverlay.invalidate()
+                        refreshLassoActionBarOnEink()
+                    }
                 }
             }, { it.printStackTrace() })
     }
@@ -2230,6 +2287,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     private fun enterLassoMode(preselectImageId: String?) {
         if (studyTapeMode) exitStudyTapeMode()
         lassoMode = true
+        activeLassoInputMode = preferredLassoInputMode
+        binding.lassoOverlay.setInputMode(activeLassoInputMode)
         val targetTop = penManager.isSplitModeEnabled && lastEditedTopPane && preselectImageId == null
         penManager.isActiveInputOnTopPane = targetTop
         // Position floating Lasso bar cleanly below topBar + splitTopPane
@@ -2248,8 +2307,9 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                         preselectImageId = preselectImageId,
                         paneTopY = penManager.getPaneTopY(targetTop).toFloat(),
                     )
-                    if (preselectImageId != null) {
+                    if (preselectImageId != null || activeLassoInputMode != LassoOverlayView.LassoInputMode.FREEHAND) {
                         disarmHardwareLassoDashAndPauseRaw()
+                        binding.lassoOverlay.invalidate()
                     } else {
                         binding.surfaceViewRoot.post {
                             if (lassoMode && binding.lassoOverlay.visibility != View.VISIBLE) {
@@ -2455,6 +2515,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     private fun exitLassoMode() {
         if (!lassoMode) return
         lassoMode = false
+        activeLassoInputMode = preferredLassoInputMode
+        binding.lassoOverlay.setInputMode(preferredLassoInputMode)
         drawEraseHandler?.setLassoDashMode(false)
         binding.lassoOverlay.exitLassoMode()
         binding.lassoActionBar.visibility = View.GONE
@@ -6262,9 +6324,12 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             // avoid firing a redundant second full-canvas renderToScreen() on close.
             if (!lassoMode) {
                 resumeRawDrawing(true, true, 160)
-            } else if (binding.lassoOverlay.visibility != View.VISIBLE) {
+            } else if (activeLassoInputMode == LassoOverlayView.LassoInputMode.FREEHAND &&
+                binding.lassoOverlay.visibility != View.VISIBLE
+            ) {
                 mainHandler.postDelayed({
                     if (!isFinishing && !isDestroyed && lassoMode && activePopup == null &&
+                        activeLassoInputMode == LassoOverlayView.LassoInputMode.FREEHAND &&
                         binding.lassoOverlay.visibility != View.VISIBLE
                     ) {
                         armHardwareLassoDash()

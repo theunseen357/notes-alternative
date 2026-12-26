@@ -192,4 +192,36 @@ object LassoTransformMath {
             }
         }
     }
+
+    /**
+     * Determines whether an item spanning vertical page interval `[itemTop, itemBottom]` should
+     * move during a vertical Push/Insert Space operation starting at [cutY].
+     * Uses midpoint >= cutY (or top within 6 px below cutY) so the line right below the cut moves
+     * cleanly without grabbing the line immediately above it.
+     */
+    fun isBelowPushSpaceCutLine(
+        itemTop: Float,
+        itemBottom: Float,
+        cutY: Float,
+    ): Boolean {
+        val midY = (itemTop + itemBottom) * 0.5f
+        return midY >= cutY || itemTop >= (cutY - 6f)
+    }
+
+    /**
+     * Formats a vertical Push Space displacement [dyPagePx] into crisp millimeters on an ISO A4
+     * sheet (`297 mm` tall) for the live E-Ink gap badge.
+     */
+    fun formatPushSpaceDeltaLabel(
+        dyPagePx: Float,
+        pageHeightPx: Float = 2480f,
+    ): String {
+        val safeH = pageHeightPx.coerceAtLeast(100f)
+        val mm = ((dyPagePx / safeH) * 297f).roundToInt()
+        return when {
+            mm > 0 -> "+$mm mm"
+            mm < 0 -> "$mm mm"
+            else -> "0 mm"
+        }
+    }
 }
