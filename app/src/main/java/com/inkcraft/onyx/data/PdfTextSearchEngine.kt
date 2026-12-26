@@ -138,6 +138,45 @@ object PdfTextSearchEngine {
     }
 
     /**
+     * Merges multiple [SearchHit] entries pointing to the same notebook page (e.g. a PDF body match
+     * plus a page title or Lasso heading match on the same page) into one combined visual preview
+     * entry containing all highlight [MatchBox]es for that page.
+     */
+    fun mergeHitsByPage(hits: List<SearchHit>): List<SearchHit> {
+        if (hits.size <= 1) return hits
+        val grouped = LinkedHashMap<Int, MutableList<SearchHit>>(hits.size)
+        for (hit in hits) {
+            grouped.getOrPut(hit.pageIndex) { ArrayList(2) }.add(hit)
+        }
+        val merged = ArrayList<SearchHit>(grouped.size)
+        for ((_, pageHits) in grouped) {
+            if (pageHits.size == 1) {
+                merged += pageHits[0]
+            } else {
+                val primary = pageHits.firstOrNull { it.source == MatchSource.PDF_TEXT } ?: pageHits[0]
+                val totalMatches = pageHits.sumOf { it.matchCount }
+                val combinedBoxes = ArrayList<MatchBox>()
+                for (h in pageHits) {
+                    for (b in h.matchBoxes) {
+                        if (combinedBoxes.size < MAX_BOXES_PER_PAGE) {
+                            combinedBoxes += b
+                        }
+                    }
+                }
+                val bestAnchorY = pageHits
+                    .mapNotNull { it.anchorY.takeIf { y -> y >= 0f } }
+                    .minOrNull() ?: -1f
+                merged += primary.copy(
+                    matchCount = totalMatches,
+                    anchorY = bestAnchorY,
+                    matchBoxes = combinedBoxes,
+                )
+            }
+        }
+        return merged.sortedBy { it.pageIndex }
+    }
+
+    /**
      * Extracts (or retrieves from cache) per-page raw text for [pdfFile].
      * Index `i` corresponds to 0-based `pdfPageIndex = i`.
      */

@@ -93,7 +93,6 @@ class PageOverviewActivity : AppCompatActivity() {
     private sealed class OutlineRow {
         data class Heading(val entry: PageOutlineHelper.OutlineEntry) : OutlineRow()
         data class Bookmark(val page: PageRecord) : OutlineRow()
-        data class SearchResult(val hit: PdfTextSearchEngine.SearchHit) : OutlineRow()
     }
 
     private var activeTab: OverviewTab = OverviewTab.THUMBNAILS
@@ -102,11 +101,13 @@ class PageOverviewActivity : AppCompatActivity() {
     private var outlineRows: List<OutlineRow> = emptyList()
     private var lastSearchQuery: String = ""
     private var searchResults: List<PdfTextSearchEngine.SearchHit> = emptyList()
+    private var mergedSearchHits: List<PdfTextSearchEngine.SearchHit> = emptyList()
     private var searchInFlight: Boolean = false
     private val searchGeneration = AtomicInteger(0)
 
     private val adapter = PageOverviewAdapter()
     private val outlineListAdapter = OutlineListAdapter()
+    private val searchGridAdapter = SearchGridAdapter()
     private var dragDirty = false
 
     override fun attachBaseContext(newBase: Context) {
@@ -154,6 +155,9 @@ class PageOverviewActivity : AppCompatActivity() {
         binding.overviewOutlineList.layoutManager = LinearLayoutManager(this)
         binding.overviewOutlineList.adapter = outlineListAdapter
 
+        binding.overviewSearchGrid.layoutManager = GridLayoutManager(this, 2)
+        binding.overviewSearchGrid.adapter = searchGridAdapter
+
         binding.tabOverviewThumbnails.setOnClickListener { switchTab(OverviewTab.THUMBNAILS) }
         binding.tabOverviewOutline.setOnClickListener { switchTab(OverviewTab.OUTLINE) }
         binding.tabOverviewBookmarks.setOnClickListener { switchTab(OverviewTab.BOOKMARKS) }
@@ -163,6 +167,7 @@ class PageOverviewActivity : AppCompatActivity() {
             binding.inputOverviewSearch.setText("")
             lastSearchQuery = ""
             searchResults = emptyList()
+            mergedSearchHits = emptyList()
             searchInFlight = false
             searchGeneration.incrementAndGet()
             binding.btnOverviewClearSearch.visibility = View.GONE
@@ -364,6 +369,7 @@ class PageOverviewActivity : AppCompatActivity() {
                 binding.multiselectSubBar.visibility = if (multiSelectMode) View.VISIBLE else View.GONE
                 binding.overviewGrid.visibility = View.VISIBLE
                 binding.overviewOutlineList.visibility = View.GONE
+                binding.overviewSearchGrid.visibility = View.GONE
                 binding.overviewEmptyState.visibility = View.GONE
             }
             OverviewTab.OUTLINE -> {
@@ -373,6 +379,7 @@ class PageOverviewActivity : AppCompatActivity() {
                 binding.outlineSubBar.visibility = View.VISIBLE
                 binding.btnNameCurrentPage.visibility = View.VISIBLE
                 binding.overviewGrid.visibility = View.GONE
+                binding.overviewSearchGrid.visibility = View.GONE
                 outlineRows = outlineEntries.map { OutlineRow.Heading(it) }
                 outlineListAdapter.notifyDataSetChanged()
                 if (outlineRows.isEmpty()) {
@@ -402,6 +409,7 @@ class PageOverviewActivity : AppCompatActivity() {
                 binding.outlineSubBar.visibility = View.VISIBLE
                 binding.btnNameCurrentPage.visibility = View.GONE
                 binding.overviewGrid.visibility = View.GONE
+                binding.overviewSearchGrid.visibility = View.GONE
                 outlineRows = bookmarkedPages.map { OutlineRow.Bookmark(it) }
                 outlineListAdapter.notifyDataSetChanged()
                 if (outlineRows.isEmpty()) {
@@ -424,14 +432,15 @@ class PageOverviewActivity : AppCompatActivity() {
                 binding.outlineSubBar.visibility = View.GONE
                 binding.searchSubBar.visibility = View.VISIBLE
                 binding.overviewGrid.visibility = View.GONE
+                binding.overviewOutlineList.visibility = View.GONE
                 binding.btnOverviewClearSearch.visibility =
                     if (lastSearchQuery.isNotBlank() || !binding.inputOverviewSearch.text.isNullOrBlank()) View.VISIBLE else View.GONE
-                outlineRows = searchResults.map { OutlineRow.SearchResult(it) }
-                outlineListAdapter.notifyDataSetChanged()
+                mergedSearchHits = PdfTextSearchEngine.mergeHitsByPage(searchResults)
+                searchGridAdapter.notifyDataSetChanged()
                 when {
                     searchInFlight -> {
                         binding.txtOverviewSearchStatus.text = "Searching \"$lastSearchQuery\" across ${pages.size} page(s)..."
-                        binding.overviewOutlineList.visibility = View.GONE
+                        binding.overviewSearchGrid.visibility = View.GONE
                         binding.overviewEmptyState.visibility = View.VISIBLE
                         binding.txtOverviewEmptyTitle.text = "Searching..."
                         binding.txtOverviewEmptySub.text = "Scanning PDF text, page titles, and headings."
@@ -443,7 +452,7 @@ class PageOverviewActivity : AppCompatActivity() {
                         } else {
                             "Searches page titles and Lasso outline headings"
                         }
-                        binding.overviewOutlineList.visibility = View.GONE
+                        binding.overviewSearchGrid.visibility = View.GONE
                         binding.overviewEmptyState.visibility = View.VISIBLE
                         binding.txtOverviewEmptyTitle.text = if (hasPdf) "Search Inside PDF" else "Search Notebook"
                         binding.txtOverviewEmptySub.text = if (hasPdf) {
@@ -452,19 +461,19 @@ class PageOverviewActivity : AppCompatActivity() {
                             "Type a page title or outline heading keyword above and tap Find."
                         }
                     }
-                    outlineRows.isEmpty() -> {
+                    mergedSearchHits.isEmpty() -> {
                         binding.txtOverviewSearchStatus.text = "No matches for \"$lastSearchQuery\""
-                        binding.overviewOutlineList.visibility = View.GONE
+                        binding.overviewSearchGrid.visibility = View.GONE
                         binding.overviewEmptyState.visibility = View.VISIBLE
                         binding.txtOverviewEmptyTitle.text = "No Matches Found"
                         binding.txtOverviewEmptySub.text = "Try a shorter keyword or check spelling."
                     }
                     else -> {
-                        val totalHits = searchResults.sumOf { it.matchCount }
-                        val distinctPages = searchResults.map { it.pageIndex }.toSet().size
+                        val totalHits = mergedSearchHits.sumOf { it.matchCount }
+                        val distinctPages = mergedSearchHits.size
                         binding.txtOverviewSearchStatus.text =
                             "$totalHits ${if (totalHits == 1) "match" else "matches"} across $distinctPages ${if (distinctPages == 1) "page" else "pages"}  •  Tap to jump"
-                        binding.overviewOutlineList.visibility = View.VISIBLE
+                        binding.overviewSearchGrid.visibility = View.VISIBLE
                         binding.overviewEmptyState.visibility = View.GONE
                     }
                 }
@@ -1101,33 +1110,6 @@ class PageOverviewActivity : AppCompatActivity() {
                 }
             }
 
-            val searchThumbFrame = FrameLayout(parent.context).apply {
-                setBackgroundResource(R.drawable.bg_editorial_thumb)
-                val p = (2 * dp).toInt()
-                setPadding(p, p, p, p)
-                visibility = View.GONE
-                layoutParams = LinearLayout.LayoutParams(
-                    (96 * dp).toInt(),
-                    (135 * dp).toInt(),
-                ).apply { marginEnd = (12 * dp).toInt() }
-            }
-            val searchThumbImg = ImageView(parent.context).apply {
-                scaleType = ImageView.ScaleType.FIT_XY
-                setBackgroundColor(Color.WHITE)
-                layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                )
-            }
-            val searchThumbOverlay = SearchMatchHighlightOverlayView(parent.context).apply {
-                layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                )
-            }
-            searchThumbFrame.addView(searchThumbImg)
-            searchThumbFrame.addView(searchThumbOverlay)
-
             val badgeView = TextView(parent.context).apply {
                 textSize = 10.5f
                 setTypeface(null, Typeface.BOLD)
@@ -1192,11 +1174,10 @@ class PageOverviewActivity : AppCompatActivity() {
                 setPadding((10 * dp).toInt(), (5 * dp).toInt(), (10 * dp).toInt(), (5 * dp).toInt())
             }
 
-            row.addView(searchThumbFrame)
             row.addView(badgeView)
             row.addView(textCol)
             row.addView(pagePill)
-            return VH(row, searchThumbFrame, searchThumbImg, searchThumbOverlay, badgeView, titleView, previewImg, subtitleView, pagePill)
+            return VH(row, badgeView, titleView, previewImg, subtitleView, pagePill)
         }
 
         override fun getItemCount(): Int = outlineRows.size
@@ -1213,10 +1194,6 @@ class PageOverviewActivity : AppCompatActivity() {
                     val indentPx = (e.level * 18 * dp).toInt()
                     rowLp.marginStart = indentPx
                     holder.root.layoutParams = rowLp
-                    holder.searchThumbFrame.visibility = View.GONE
-                    holder.searchThumbImg.setImageDrawable(null)
-                    holder.searchThumbImg.tag = null
-                    holder.title.maxLines = 2
 
                     val isPdf = e.source == PageOutlineHelper.OutlineSource.PDF_OUTLINE
                     val isInk = e.source == PageOutlineHelper.OutlineSource.HANDWRITTEN_HEADING
@@ -1276,10 +1253,6 @@ class PageOverviewActivity : AppCompatActivity() {
                     val p = item.page
                     rowLp.marginStart = 0
                     holder.root.layoutParams = rowLp
-                    holder.searchThumbFrame.visibility = View.GONE
-                    holder.searchThumbImg.setImageDrawable(null)
-                    holder.searchThumbImg.tag = null
-                    holder.title.maxLines = 2
 
                     holder.previewImg.setImageDrawable(null)
                     holder.previewImg.visibility = View.GONE
@@ -1314,88 +1287,11 @@ class PageOverviewActivity : AppCompatActivity() {
                         }
                     }
                 }
-                is OutlineRow.SearchResult -> {
-                    val hit = item.hit
-                    rowLp.marginStart = 0
-                    holder.root.layoutParams = rowLp
-
-                    holder.previewImg.setImageDrawable(null)
-                    holder.previewImg.visibility = View.GONE
-                    holder.title.visibility = View.VISIBLE
-                    holder.title.maxLines = 3
-
-                    // Show visual miniature page preview with high-contrast match location highlights!
-                    val targetPage = pages.firstOrNull { it.id == hit.pageId }
-                        ?: pages.getOrNull(hit.pageIndex)
-                    val nb = notebook
-                    if (targetPage != null && nb != null) {
-                        holder.searchThumbFrame.visibility = View.VISIBLE
-                        holder.searchThumbOverlay.setMatchBoxes(hit.matchBoxes)
-                        val cacheKey = NotebookThumbnailCache.buildPageKey(targetPage, editorWidthPx, editorHeightPx)
-                        holder.searchThumbImg.tag = cacheKey
-                        val cached = NotebookThumbnailCache.getCached(cacheKey)
-                        if (cached != null) {
-                            holder.searchThumbImg.setImageBitmap(cached)
-                        } else {
-                            holder.searchThumbImg.setImageDrawable(null)
-                            NotebookThumbnailCache.loadPageThumbnailAsync(
-                                context = this@PageOverviewActivity,
-                                repository = repository,
-                                pdfPath = nb.pdfPath,
-                                page = targetPage,
-                                editorWidthPx = editorWidthPx,
-                                editorHeightPx = editorHeightPx,
-                                isStillNeeded = { holder.searchThumbImg.tag == cacheKey },
-                            ) { loadedKey, bmp ->
-                                if (holder.searchThumbImg.tag == loadedKey && bmp != null && !bmp.isRecycled) {
-                                    holder.searchThumbImg.setImageBitmap(bmp)
-                                }
-                            }
-                        }
-                    } else {
-                        holder.searchThumbFrame.visibility = View.GONE
-                        holder.searchThumbImg.setImageDrawable(null)
-                        holder.searchThumbImg.tag = null
-                    }
-
-                    val isPdfHit = hit.source == PdfTextSearchEngine.MatchSource.PDF_TEXT
-                    holder.badge.text = when (hit.source) {
-                        PdfTextSearchEngine.MatchSource.PDF_TEXT -> "PDF"
-                        PdfTextSearchEngine.MatchSource.PAGE_TITLE -> "Title"
-                        PdfTextSearchEngine.MatchSource.HEADING -> "Ink"
-                    }
-                    holder.badge.setBackgroundResource(
-                        if (isPdfHit) R.drawable.bg_island_active else R.drawable.bg_editorial_pill_btn,
-                    )
-                    holder.badge.setTextColor(if (isPdfHit) white else black)
-                    holder.badge.setOnClickListener(null)
-                    holder.badge.isClickable = false
-
-                    holder.title.text = hit.snippet
-                    val countLabel = if (hit.matchCount == 1) "1 match" else "${hit.matchCount} matches"
-                    val posLabel = PdfTextSearchEngine.describeVerticalPosition(hit.matchBoxes)
-                    val isCur = hit.pageIndex == currentPageIndex()
-                    val parts = mutableListOf<String>()
-                    if (isCur) parts += "Current"
-                    parts += "Page ${hit.pageIndex + 1}"
-                    if (posLabel != null) parts += posLabel
-                    parts += countLabel
-                    holder.subtitle.text = parts.joinToString("  •  ")
-                    holder.pagePill.text = "p. ${hit.pageIndex + 1}"
-
-                    holder.root.setOnClickListener {
-                        finishWithSelectedPage(hit.pageIndex, hit.anchorY)
-                    }
-                    holder.root.setOnLongClickListener(null)
-                }
             }
         }
 
         inner class VH(
             val root: LinearLayout,
-            val searchThumbFrame: FrameLayout,
-            val searchThumbImg: ImageView,
-            val searchThumbOverlay: SearchMatchHighlightOverlayView,
             val badge: TextView,
             val title: TextView,
             val previewImg: ImageView,
@@ -1405,19 +1301,179 @@ class PageOverviewActivity : AppCompatActivity() {
     }
 
     /**
-     * Crisp monochrome E-Ink overlay rendered on top of Search Result page thumbnails,
+     * 2-column large visual PDF preview grid for Search results:
+     * displays each matching page as a crisp full-scale preview with monochrome highlight boxes
+     * overlaid on the exact matching words, labeled cleanly with ONLY the page number underneath.
+     */
+    private inner class SearchGridAdapter : RecyclerView.Adapter<SearchGridAdapter.VH>() {
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+            val dp = resources.displayMetrics.density
+            val black = ContextCompat.getColor(this@PageOverviewActivity, R.color.black)
+
+            val card = LinearLayout(parent.context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                val m = (8 * dp).toInt()
+                layoutParams = RecyclerView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    setMargins(m, m, m, (12 * dp).toInt())
+                }
+            }
+
+            val thumbFrame = FrameLayout(parent.context).apply {
+                setBackgroundResource(R.drawable.bg_editorial_thumb)
+                val p = (2 * dp).toInt()
+                setPadding(p, p, p, p)
+                clipToOutline = true
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    (320 * dp).toInt(),
+                )
+            }
+            val thumbImg = ImageView(parent.context).apply {
+                scaleType = ImageView.ScaleType.FIT_XY
+                setBackgroundColor(Color.WHITE)
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+            }
+            val overlay = SearchMatchHighlightOverlayView(parent.context).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+            }
+            thumbFrame.addView(thumbImg)
+            thumbFrame.addView(overlay)
+
+            val pageLabel = TextView(parent.context).apply {
+                textSize = 15f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(black)
+                gravity = Gravity.CENTER
+                setPadding(0, (6 * dp).toInt(), 0, (2 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                )
+            }
+
+            card.addView(thumbFrame)
+            card.addView(pageLabel)
+            return VH(card, thumbFrame, thumbImg, overlay, pageLabel)
+        }
+
+        override fun getItemCount(): Int = mergedSearchHits.size
+
+        override fun onBindViewHolder(holder: VH, position: Int) {
+            val nb = notebook ?: return
+            val hit = mergedSearchHits[position]
+            val targetPage = pages.firstOrNull { it.id == hit.pageId }
+                ?: pages.getOrNull(hit.pageIndex)
+                ?: return
+
+            val dm = resources.displayMetrics
+            val cols = 2
+            val horizontalPadPx = (28 * dm.density).toInt()
+            val cardMarginsPx = (16 * dm.density).toInt() * cols
+            val colW = ((dm.widthPixels - horizontalPadPx - cardMarginsPx) / cols).coerceAtLeast(180)
+            val pageAspect = if (editorWidthPx > 0 && editorHeightPx > 0) {
+                (editorHeightPx.toFloat() / editorWidthPx.toFloat()).coerceIn(0.65f, 1.85f)
+            } else {
+                1.414f
+            }
+            val maxThumbH = (dm.heightPixels * 0.66f).toInt().coerceAtLeast((500 * dm.density).toInt())
+            val rawH = (colW * pageAspect).toInt().coerceAtLeast((200 * dm.density).toInt())
+            val thumbH = rawH.coerceAtMost(maxThumbH)
+            val thumbW = (thumbH / pageAspect).toInt().coerceIn(140, colW)
+
+            val lp = holder.thumbFrame.layoutParams
+            if (lp.width != thumbW || lp.height != thumbH) {
+                lp.width = thumbW
+                lp.height = thumbH
+                holder.thumbFrame.layoutParams = lp
+            }
+
+            val isCur = targetPage.id == currentPageId
+            val padPx = (2 * dm.density).toInt()
+            holder.thumbFrame.setBackgroundResource(
+                if (isCur) R.drawable.bg_editorial_card_selected else R.drawable.bg_editorial_thumb,
+            )
+            holder.thumbFrame.setPadding(padPx, padPx, padPx, padPx)
+
+            holder.overlay.setMatchBoxes(hit.matchBoxes)
+            holder.pageLabel.text = "Page ${hit.pageIndex + 1}"
+
+            val cacheKey = NotebookThumbnailCache.buildPageKey(targetPage, editorWidthPx, editorHeightPx)
+            holder.thumbImg.tag = cacheKey
+            val cached = NotebookThumbnailCache.getCached(cacheKey)
+            if (cached != null) {
+                holder.thumbImg.setImageBitmap(cached)
+            } else {
+                holder.thumbImg.setImageDrawable(null)
+                NotebookThumbnailCache.loadPageThumbnailAsync(
+                    context = this@PageOverviewActivity,
+                    repository = repository,
+                    pdfPath = nb.pdfPath,
+                    page = targetPage,
+                    editorWidthPx = editorWidthPx,
+                    editorHeightPx = editorHeightPx,
+                    isStillNeeded = { holder.thumbImg.tag == cacheKey },
+                ) { loadedKey, bmp ->
+                    if (holder.thumbImg.tag == loadedKey && bmp != null && !bmp.isRecycled) {
+                        holder.thumbImg.setImageBitmap(bmp)
+                    }
+                }
+            }
+
+            // Quietly pre-warm the next row of search result previews for fast scrolling
+            val pfStart = position + cols
+            val pfEnd = (pfStart + cols - 1).coerceAtMost(mergedSearchHits.lastIndex)
+            for (pfIdx in pfStart..pfEnd) {
+                val pfHit = mergedSearchHits[pfIdx]
+                val pfPage = pages.firstOrNull { it.id == pfHit.pageId } ?: pages.getOrNull(pfHit.pageIndex) ?: continue
+                NotebookThumbnailCache.prefetchPageThumbnail(
+                    context = this@PageOverviewActivity,
+                    repository = repository,
+                    pdfPath = nb.pdfPath,
+                    page = pfPage,
+                    editorWidthPx = editorWidthPx,
+                    editorHeightPx = editorHeightPx,
+                )
+            }
+
+            holder.root.setOnClickListener {
+                finishWithSelectedPage(hit.pageIndex, hit.anchorY)
+            }
+        }
+
+        inner class VH(
+            val root: LinearLayout,
+            val thumbFrame: FrameLayout,
+            val thumbImg: ImageView,
+            val overlay: SearchMatchHighlightOverlayView,
+            val pageLabel: TextView,
+        ) : RecyclerView.ViewHolder(root)
+    }
+
+    /**
+     * Crisp monochrome E-Ink overlay rendered on top of large Search Result page previews,
      * highlighting the exact coordinates where the search query appears on that page.
      */
     private class SearchMatchHighlightOverlayView(context: Context) : View(context) {
         private var boxes: List<PdfTextSearchEngine.MatchBox> = emptyList()
         private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x48000000
+            color = 0x42000000
             style = Paint.Style.FILL
         }
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.BLACK
             style = Paint.Style.STROKE
-            strokeWidth = (1.8f * resources.displayMetrics.density).coerceAtLeast(2f)
+            strokeWidth = (2.2f * resources.displayMetrics.density).coerceAtLeast(2.5f)
         }
         private val drawRect = RectF()
 
@@ -1430,10 +1486,10 @@ class PageOverviewActivity : AppCompatActivity() {
             super.onDraw(canvas)
             if (boxes.isEmpty() || width <= 0 || height <= 0) return
             val dp = resources.displayMetrics.density
-            val pad = 2.5f * dp
-            val minW = 14f * dp
-            val minH = 8f * dp
-            val radius = 2f * dp
+            val pad = 3f * dp
+            val minW = 18f * dp
+            val minH = 10f * dp
+            val radius = 2.5f * dp
             val wf = width.toFloat()
             val hf = height.toFloat()
 

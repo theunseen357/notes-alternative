@@ -252,6 +252,76 @@ class V054FeaturesTest {
         assertNull(PdfTextSearchEngine.describeVerticalPosition(emptyList()))
     }
 
+    // ---- v0.58: Merged Page Search Cards & Tilted-Stylus Back Button Guard ----
+
+    @Test
+    fun pdfTextSearch_mergesMultipleHitsOnSamePageForCleanPreviewGrid() {
+        val b1 = PdfTextSearchEngine.MatchBox(0.1f, 0.05f, 0.5f, 0.09f)
+        val b2 = PdfTextSearchEngine.MatchBox(0.2f, 0.55f, 0.6f, 0.59f)
+        val b3 = PdfTextSearchEngine.MatchBox(0.3f, 0.72f, 0.7f, 0.76f)
+        val hits = listOf(
+            PdfTextSearchEngine.SearchHit(
+                pageIndex = 4,
+                pageId = "p5",
+                matchCount = 1,
+                snippet = "Header",
+                source = PdfTextSearchEngine.MatchSource.PAGE_TITLE,
+                anchorY = -1f,
+                matchBoxes = listOf(b1),
+            ),
+            PdfTextSearchEngine.SearchHit(
+                pageIndex = 4,
+                pageId = "p5",
+                matchCount = 2,
+                snippet = "Body match",
+                source = PdfTextSearchEngine.MatchSource.PDF_TEXT,
+                anchorY = 1364f,
+                matchBoxes = listOf(b2, b3),
+            ),
+            PdfTextSearchEngine.SearchHit(
+                pageIndex = 1,
+                pageId = "p2",
+                matchCount = 1,
+                snippet = "Earlier page",
+                source = PdfTextSearchEngine.MatchSource.PDF_TEXT,
+                anchorY = 400f,
+                matchBoxes = listOf(b2),
+            ),
+        )
+        val merged = PdfTextSearchEngine.mergeHitsByPage(hits)
+        assertEquals(2, merged.size)
+        assertEquals(1, merged[0].pageIndex)
+        assertEquals(4, merged[1].pageIndex)
+        assertEquals(3, merged[1].matchCount)
+        assertEquals(3, merged[1].matchBoxes.size)
+        assertEquals(1364f, merged[1].anchorY, 0.01f)
+    }
+
+    @Test
+    fun tiltedStylusTapGuard_acceptsTiltedLiftOffDriftAndRejectsDeliberateDrags() {
+        val guard = com.inkcraft.onyx.ui.TiltedStylusTapGuard(
+            stylusOutsetPx = 68f,
+            stylusMaxTravelPx = 96f,
+            fingerOutsetPx = 36f,
+            fingerMaxTravelPx = 56f,
+        )
+        // Tilted EMR stylus taps near top-left edge (0..106, 0..88) and drifts 24px past edge on lift-off
+        guard.onDown(rawX = 30f, rawY = 25f, timeMs = 1000L, stylus = true, targetLeft = 0f, targetTop = 0f, targetRight = 106f, targetBottom = 88f)
+        assertTrue(guard.onMove(rawX = 8f, rawY = 4f))
+        assertTrue("Tilted stylus lift-off slightly past top-left button edge should still trigger Back", guard.onUp(rawX = -10f, rawY = -8f, timeMs = 1140L))
+
+        // Deliberate downward drag toward another side-rail button must NOT trigger Back
+        guard.onDown(rawX = 50f, rawY = 40f, timeMs = 2000L, stylus = true, targetLeft = 0f, targetTop = 0f, targetRight = 106f, targetBottom = 88f)
+        assertFalse(guard.onMove(rawX = 50f, rawY = 190f))
+        assertFalse(guard.onUp(rawX = 50f, rawY = 190f, timeMs = 2120L))
+
+        // System gesture cancel must disarm without firing
+        guard.onDown(rawX = 40f, rawY = 20f, timeMs = 3000L, stylus = true, targetLeft = 0f, targetTop = 0f, targetRight = 106f, targetBottom = 88f)
+        guard.onCancel()
+        assertFalse(guard.isArmed)
+        assertFalse(guard.onUp(rawX = 40f, rawY = 20f, timeMs = 3080L))
+    }
+
     // ---- #22: Page Selection Picker Logic & Embedded PDF Bookmarks (/Outlines) ----
 
     @Test

@@ -1152,6 +1152,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         }
 
         binding.btnBack.setOnClickListener { finish() }
+        installTiltedStylusBackButtonGuard()
         binding.txtVerticalNotebookTitle.setOnClickListener { showRenameCurrentNotebookDialog() }
         binding.btnNotebooksSidebar.setOnClickListener {
             if (sidebarOpen) {
@@ -1817,6 +1818,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
         binding.sideRailDividerLeft.visibility = if (sideRailOnRight) View.VISIBLE else View.GONE
         binding.sideRailDividerRight.visibility = if (sideRailOnRight) View.GONE else View.VISIBLE
+        updateSideRailGestureExclusion()
 
         (binding.topStatusCluster.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
             val targetGravity = Gravity.TOP or if (sideRailOnRight) Gravity.START else Gravity.END
@@ -1840,6 +1842,103 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 refreshTopBarOnEink()
             }
         }
+    }
+
+    private fun updateSideRailGestureExclusion() {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) return
+        val rail = binding.sideRail
+        val w = rail.width
+        val h = rail.height
+        if (w <= 0 || h <= 0) return
+        val dp = resources.displayMetrics.density
+        // Exclude top 180dp of Side Rail from Android left/right edge-back system gestures so
+        // tilted EMR stylus taps on Back / Page Counter / Undo / Redo are never swallowed.
+        val exclH = (180f * dp).toInt().coerceAtMost(h)
+        runCatching {
+            rail.systemGestureExclusionRects = listOf(Rect(0, 0, w, exclH))
+        }
+    }
+
+    /**
+     * Makes the top-corner Back button on the Side Rail rock-solid for tilted EMR styluses
+     * (e.g. LAMY AL-star EMR on Boox Go 10.3), compensating for bezel coil-parallax and lift-off
+     * drift AND forwarding edge-divider hits right beside Back (`y <= btnBack.bottom + 4dp`).
+     */
+    private fun installTiltedStylusBackButtonGuard() {
+        val dp = resources.displayMetrics.density
+        val guard = TiltedStylusTapGuard(
+            stylusOutsetPx = 34f * dp,
+            stylusMaxTravelPx = 48f * dp,
+            fingerOutsetPx = 18f * dp,
+            fingerMaxTravelPx = 28f * dp,
+        )
+        val backLoc = IntArray(2)
+        val railLoc = IntArray(2)
+
+        fun handleBackTouch(ev: MotionEvent, allowStartAnywhereOnView: Boolean): Boolean {
+            val back = binding.btnBack
+            back.getLocationOnScreen(backLoc)
+            val bLeft = backLoc[0].toFloat()
+            val bTop = backLoc[1].toFloat()
+            val bRight = bLeft + back.width.toFloat()
+            val bBottom = bTop + back.height.toFloat()
+
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (!allowStartAnywhereOnView) {
+                        binding.sideRail.getLocationOnScreen(railLoc)
+                        val maxTopCornerY = (bBottom + 4f * dp).coerceAtLeast(railLoc[1] + 44f * dp)
+                        if (ev.rawY > maxTopCornerY) return false
+                    }
+                    guard.onDown(
+                        rawX = ev.rawX,
+                        rawY = ev.rawY,
+                        timeMs = ev.eventTime,
+                        stylus = isStylusEvent(ev),
+                        targetLeft = bLeft,
+                        targetTop = bTop,
+                        targetRight = bRight,
+                        targetBottom = bBottom,
+                    )
+                    back.alpha = 0.45f
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!guard.isArmed) return false
+                    val stillArmed = guard.onMove(ev.rawX, ev.rawY)
+                    if (!stillArmed) {
+                        back.alpha = 1f
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!guard.isArmed) return false
+                    back.alpha = 1f
+                    if (guard.onUp(ev.rawX, ev.rawY, ev.eventTime)) {
+                        back.performClick()
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    if (!guard.isArmed) return false
+                    back.alpha = 1f
+                    guard.onCancel()
+                    return true
+                }
+                else -> return guard.isArmed
+            }
+        }
+
+        binding.btnBack.setOnTouchListener { _, ev ->
+            handleBackTouch(ev, allowStartAnywhereOnView = true)
+        }
+        binding.sideRail.setOnTouchListener { _, ev ->
+            handleBackTouch(ev, allowStartAnywhereOnView = false)
+        }
+        binding.sideRail.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            updateSideRailGestureExclusion()
+        }
+        binding.sideRail.post { updateSideRailGestureExclusion() }
     }
 
     private fun showRenameCurrentNotebookDialog() {
