@@ -3171,6 +3171,88 @@ class NoteRepository private constructor(private val appContext: Context) {
         }
     }
 
+    // ---- Offline Handwriting OCR Index Cache (SQLite v9) ----
+
+    data class CachedPageOcrRow(
+        val pageId: String,
+        val languageTag: String,
+        val pageUpdatedAt: Long,
+        val linesJson: String,
+    )
+
+    @Synchronized
+    fun listNotebookPageInkLengths(notebookId: String): Map<String, Int> {
+        val out = HashMap<String, Int>()
+        dbHelper.readableDatabase.rawQuery(
+            "SELECT id, COALESCE(LENGTH(shapes_blob), 0) FROM pages WHERE notebook_id = ?",
+            arrayOf(notebookId),
+        ).use { c ->
+            while (c.moveToNext()) {
+                out[c.getString(0)] = c.getInt(1)
+            }
+        }
+        return out
+    }
+
+    @Synchronized
+    fun loadNotebookOcrCache(notebookId: String, languageTag: String): Map<String, CachedPageOcrRow> {
+        val out = HashMap<String, CachedPageOcrRow>()
+        dbHelper.readableDatabase.rawQuery(
+            """
+            SELECT o.page_id, o.language_tag, o.page_updated_at, o.lines_json
+            FROM page_ocr_index o
+            INNER JOIN pages p ON p.id = o.page_id
+            WHERE p.notebook_id = ? AND o.language_tag = ?
+            """.trimIndent(),
+            arrayOf(notebookId, languageTag),
+        ).use { c ->
+            while (c.moveToNext()) {
+                val row = CachedPageOcrRow(
+                    pageId = c.getString(0),
+                    languageTag = c.getString(1),
+                    pageUpdatedAt = c.getLong(2),
+                    linesJson = c.getString(3) ?: "[]",
+                )
+                out[row.pageId] = row
+            }
+        }
+        return out
+    }
+
+    @Synchronized
+    fun savePageOcrCache(
+        pageId: String,
+        languageTag: String,
+        pageUpdatedAt: Long,
+        linesJson: String,
+    ) {
+        val cv = ContentValues().apply {
+            put("page_id", pageId)
+            put("language_tag", languageTag)
+            put("page_updated_at", pageUpdatedAt)
+            put("lines_json", linesJson)
+            put("indexed_at", System.currentTimeMillis())
+        }
+        runCatching {
+            dbHelper.writableDatabase.insertWithOnConflict(
+                "page_ocr_index",
+                null,
+                cv,
+                android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE,
+            )
+        }
+    }
+
+    @Synchronized
+    fun clearNotebookOcrCache(notebookId: String) {
+        runCatching {
+            dbHelper.writableDatabase.execSQL(
+                "DELETE FROM page_ocr_index WHERE page_id IN (SELECT id FROM pages WHERE notebook_id = ?)",
+                arrayOf(notebookId),
+            )
+        }
+    }
+
     companion object {
         const val TRASH_RETENTION_DAYS = 30
         const val TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * 24L * 60L * 60L * 1000L

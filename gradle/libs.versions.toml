@@ -7,6 +7,7 @@ onyxSdkPen = "1.5.4.4"
 hiddenApiBypass = "6.1"
 zxingCore = "3.5.3"
 pdfboxAndroid = "2.0.27.0"
+mlkitDigitalInk = "19.0.0"
 junit = "4.13.2"
 
 [libraries]
@@ -17,6 +18,7 @@ onyx-sdk-pen = { module = "com.onyx.android.sdk:onyxsdk-pen", version.ref = "ony
 hiddenapibypass = { module = "org.lsposed.hiddenapibypass:hiddenapibypass", version.ref = "hiddenApiBypass" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxingCore" }
 pdfbox-android = { module = "com.tom-roush:pdfbox-android", version.ref = "pdfboxAndroid" }
+mlkit-digital-ink = { module = "com.google.mlkit:digital-ink-recognition", version.ref = "mlkitDigitalInk" }
 junit = { module = "junit:junit", version.ref = "junit" }
 
 [plugins]

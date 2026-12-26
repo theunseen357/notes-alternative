@@ -65,6 +65,7 @@ class NoteDatabase(context: Context) : SQLiteOpenHelper(
         createPageImagesTable(db)
         createPageTapesTable(db)
         createPageHeadingsTable(db)
+        createPageOcrIndexTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -96,6 +97,9 @@ class NoteDatabase(context: Context) : SQLiteOpenHelper(
         }
         if (oldVersion < 8) {
             runCatching { db.execSQL("ALTER TABLE page_images ADD COLUMN locked INTEGER NOT NULL DEFAULT 0") }
+        }
+        if (oldVersion < 9) {
+            createPageOcrIndexTable(db)
         }
     }
 
@@ -154,8 +158,24 @@ class NoteDatabase(context: Context) : SQLiteOpenHelper(
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_page_headings_page ON page_headings(page_id, anchor_y)")
     }
 
+    private fun createPageOcrIndexTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS page_ocr_index (
+                page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+                language_tag TEXT NOT NULL,
+                page_updated_at INTEGER NOT NULL,
+                lines_json TEXT NOT NULL,
+                indexed_at INTEGER NOT NULL,
+                PRIMARY KEY (page_id, language_tag)
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_page_ocr_page ON page_ocr_index(page_id)")
+    }
+
     companion object {
         const val DB_NAME = "inkcraft_onyx.db"
-        private const val DB_VERSION = 8
+        private const val DB_VERSION = 9
     }
 }

@@ -437,6 +437,41 @@ class LassoOverlayView @JvmOverloads constructor(
         return summary
     }
 
+    /**
+     * Selects all ink strokes and/or unlocked pasted images on the currently loaded page in one tap,
+     * immediately displaying the bounding box, handles, and floating Lasso action bar.
+     */
+    fun selectAllOnPage(
+        includeStrokes: Boolean = true,
+        includeImages: Boolean = true,
+    ): SelectionSummary {
+        selectedShapeIndices.clear()
+        selectedImageIds.clear()
+        resetLiveTransform()
+
+        if (includeStrokes) {
+            for (idx in allShapes.indices) {
+                if (!allShapes[idx].isTransparent) {
+                    selectedShapeIndices.add(idx)
+                }
+            }
+        }
+        if (includeImages) {
+            for (img in allImages) {
+                if (!img.locked) {
+                    selectedImageIds.add(img.id)
+                }
+            }
+        }
+
+        recomputeSelectionBounds()
+        val summary = getSelectionSummary()
+        visibility = if (summary.isEmpty) GONE else VISIBLE
+        notifySelection()
+        invalidate()
+        return summary
+    }
+
     fun exitLassoMode() {
         dragSessionGen++
         if (floatingDragging) {

@@ -1213,10 +1213,10 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 }
             }
         }
-        binding.toolLasso.setOnClickListener {
+        binding.toolLasso.setOnClickListener { view ->
             if (studyTapeMode) exitStudyTapeMode()
             if (lassoMode) {
-                exitLassoMode()
+                showLassoQuickPopup(view)
             } else {
                 enterLassoMode(null)
             }
@@ -2159,6 +2159,70 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 }
             }
         showPopupBesideSideRail(popup, anchor)
+    }
+
+    private fun showLassoQuickPopup(anchor: View) {
+        val targetTop = penManager.isSplitModeEnabled && lastEditedTopPane
+        val activeImages = if (targetTop) splitPageImages else currentPageImages
+        val unlockedImageCount = activeImages.count { !it.locked }
+        penManager.createObservable()
+            .map { pm ->
+                pm.isActiveInputOnTopPane = targetTop
+                pm.snapshotActiveShapesForLasso().count { !it.isTransparent }
+            }
+            .subscribe({ strokeCount ->
+                mainHandler.post {
+                    if (isFinishing || isDestroyed || !lassoMode) return@post
+                    val popup = LassoQuickPopup(
+                        context = this,
+                        strokeCount = strokeCount,
+                        unlockedImageCount = unlockedImageCount,
+                        hasClipboard = LassoClipboard.hasContent(),
+                        onSelectAll = { selectAllInActiveLasso(includeStrokes = true, includeImages = true) },
+                        onSelectInkOnly = { selectAllInActiveLasso(includeStrokes = true, includeImages = false) },
+                        onSelectImagesOnly = { selectAllInActiveLasso(includeStrokes = false, includeImages = true) },
+                        onPasteClipboard = { pasteLassoClipboard() },
+                        onExitLasso = { exitLassoMode() },
+                    )
+                    showPopupBesideSideRail(popup, anchor)
+                }
+            }, { it.printStackTrace() })
+    }
+
+    private fun selectAllInActiveLasso(includeStrokes: Boolean, includeImages: Boolean) {
+        if (!lassoMode) return
+        val targetTop = penManager.isSplitModeEnabled && lastEditedTopPane
+        penManager.isActiveInputOnTopPane = targetTop
+        penManager.createObservable()
+            .map { pm ->
+                pm.isActiveInputOnTopPane = targetTop
+                pm.snapshotActiveShapesForLasso()
+            }
+            .subscribe({ shapes ->
+                mainHandler.post {
+                    if (!lassoMode || isFinishing || isDestroyed) return@post
+                    val activeImages = if (targetTop) splitPageImages else currentPageImages
+                    binding.lassoOverlay.loadPageData(
+                        shapes = shapes,
+                        images = activeImages,
+                        currentViewport = penManager.getViewportState(targetTop),
+                        preselectImageId = null,
+                        paneTopY = penManager.getPaneTopY(targetTop).toFloat(),
+                    )
+                    val summary = binding.lassoOverlay.selectAllOnPage(
+                        includeStrokes = includeStrokes,
+                        includeImages = includeImages,
+                    )
+                    if (summary.isEmpty) {
+                        Toast.makeText(this, "Nothing to select on this page", Toast.LENGTH_SHORT).show()
+                        armHardwareLassoDash()
+                    } else {
+                        disarmHardwareLassoDashAndPauseRaw()
+                        binding.lassoOverlay.invalidate()
+                        refreshLassoActionBarOnEink()
+                    }
+                }
+            }, { it.printStackTrace() })
     }
 
     // ---- Unified Hardware-Speed Lasso Mode (Strokes + Images: Move, Resize, Crop, Recolor, Duplicate, Copy/Paste, Delete) ----
@@ -6198,6 +6262,14 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             // avoid firing a redundant second full-canvas renderToScreen() on close.
             if (!lassoMode) {
                 resumeRawDrawing(true, true, 160)
+            } else if (binding.lassoOverlay.visibility != View.VISIBLE) {
+                mainHandler.postDelayed({
+                    if (!isFinishing && !isDestroyed && lassoMode && activePopup == null &&
+                        binding.lassoOverlay.visibility != View.VISIBLE
+                    ) {
+                        armHardwareLassoDash()
+                    }
+                }, 160L)
             }
         }
     }

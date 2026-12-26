@@ -35,6 +35,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.inkcraft.onyx.R
 import com.inkcraft.onyx.data.AppUiPrefs
 import com.inkcraft.onyx.data.CustomTemplateStore
+import com.inkcraft.onyx.data.HandwritingOcrEngine
 import com.inkcraft.onyx.data.NoteRepository
 import com.inkcraft.onyx.data.NotebookThumbnailCache
 import com.inkcraft.onyx.data.PdfTextSearchEngine
@@ -104,6 +105,9 @@ class PageOverviewActivity : AppCompatActivity() {
     private var mergedSearchHits: List<PdfTextSearchEngine.SearchHit> = emptyList()
     private var searchInFlight: Boolean = false
     private val searchGeneration = AtomicInteger(0)
+    private var handwritingModelStatus: HandwritingOcrEngine.ModelStatus? = null
+    private var handwritingDownloadInFlight: Boolean = false
+    private var handwritingDownloadMessage: String = ""
 
     private val adapter = PageOverviewAdapter()
     private val outlineListAdapter = OutlineListAdapter()
@@ -163,6 +167,7 @@ class PageOverviewActivity : AppCompatActivity() {
         binding.tabOverviewBookmarks.setOnClickListener { switchTab(OverviewTab.BOOKMARKS) }
         binding.tabOverviewSearch.setOnClickListener { switchTab(OverviewTab.SEARCH) }
         binding.btnOverviewRunSearch.setOnClickListener { triggerNotebookSearch() }
+        binding.btnHandwritingOcrAction.setOnClickListener { handleHandwritingOcrActionTap() }
         binding.btnOverviewClearSearch.setOnClickListener {
             binding.inputOverviewSearch.setText("")
             lastSearchQuery = ""
@@ -224,6 +229,7 @@ class PageOverviewActivity : AppCompatActivity() {
         syncGridButtonsUi()
         syncHeaderCounter()
         syncTabsAndContent(invalidateEink = false)
+        refreshHandwritingModelStatusAsync()
 
         val scrollIdx = currentPageIndex()
         if (scrollIdx in pages.indices) {
@@ -435,30 +441,37 @@ class PageOverviewActivity : AppCompatActivity() {
                 binding.overviewOutlineList.visibility = View.GONE
                 binding.btnOverviewClearSearch.visibility =
                     if (lastSearchQuery.isNotBlank() || !binding.inputOverviewSearch.text.isNullOrBlank()) View.VISIBLE else View.GONE
+                syncHandwritingOcrBarUi()
                 mergedSearchHits = PdfTextSearchEngine.mergeHitsByPage(searchResults)
                 searchGridAdapter.notifyDataSetChanged()
+                val hwReady = handwritingModelStatus?.anyDownloaded == true
                 when {
                     searchInFlight -> {
                         binding.txtOverviewSearchStatus.text = "Searching \"$lastSearchQuery\" across ${pages.size} page(s)..."
                         binding.overviewSearchGrid.visibility = View.GONE
                         binding.overviewEmptyState.visibility = View.VISIBLE
                         binding.txtOverviewEmptyTitle.text = "Searching..."
-                        binding.txtOverviewEmptySub.text = "Scanning PDF text, page titles, and headings."
+                        binding.txtOverviewEmptySub.text = if (hwReady) {
+                            "Scanning handwriting, PDF text, page titles, and headings."
+                        } else {
+                            "Scanning PDF text, page titles, and headings."
+                        }
                     }
                     lastSearchQuery.isBlank() -> {
                         val hasPdf = notebook?.isPdfNotebook == true
-                        binding.txtOverviewSearchStatus.text = if (hasPdf) {
-                            "Supports English & Hebrew full-text PDF search, titles & headings"
-                        } else {
-                            "Searches page titles and Lasso outline headings"
+                        binding.txtOverviewSearchStatus.text = when {
+                            hwReady && hasPdf -> "Offline handwriting (${handwritingModelStatus?.shortLabel()}) + full-text PDF search"
+                            hwReady -> "Offline handwriting search ready (${handwritingModelStatus?.shortLabel()})"
+                            hasPdf -> "PDF search active  •  Download HE + EN below to also search handwriting"
+                            else -> "Download offline HE + EN pack below (~40 MB) to search handwritten notes"
                         }
                         binding.overviewSearchGrid.visibility = View.GONE
                         binding.overviewEmptyState.visibility = View.VISIBLE
-                        binding.txtOverviewEmptyTitle.text = if (hasPdf) "Search Inside PDF" else "Search Notebook"
-                        binding.txtOverviewEmptySub.text = if (hasPdf) {
-                            "Type any word or formula keyword above (English or Hebrew) and tap Find to jump straight to matching pages."
+                        binding.txtOverviewEmptyTitle.text = if (hasPdf) "Search Handwriting & PDF" else "Search Handwriting"
+                        binding.txtOverviewEmptySub.text = if (hwReady) {
+                            "Type any Hebrew or English word above and tap Find — matching pages highlight the exact location."
                         } else {
-                            "Type a page title or outline heading keyword above and tap Find."
+                            "Tap 'Download HE + EN' above once to enable 100% offline handwriting search across all pages."
                         }
                     }
                     mergedSearchHits.isEmpty() -> {
@@ -466,7 +479,11 @@ class PageOverviewActivity : AppCompatActivity() {
                         binding.overviewSearchGrid.visibility = View.GONE
                         binding.overviewEmptyState.visibility = View.VISIBLE
                         binding.txtOverviewEmptyTitle.text = "No Matches Found"
-                        binding.txtOverviewEmptySub.text = "Try a shorter keyword or check spelling."
+                        binding.txtOverviewEmptySub.text = if (hwReady) {
+                            "Try a shorter keyword or check spelling."
+                        } else {
+                            "Tap 'Download HE + EN' above to search inside your handwritten notes offline."
+                        }
                     }
                     else -> {
                         val totalHits = mergedSearchHits.sumOf { it.matchCount }
@@ -503,23 +520,210 @@ class PageOverviewActivity : AppCompatActivity() {
         val gen = searchGeneration.incrementAndGet()
         syncTabsAndContent(invalidateEink = true)
 
+        val nbId = notebook?.id.orEmpty()
         val pagesSnap = pages.toList()
         val headingsSnap = headings.toList()
         val pdfFile = notebook?.pdfPath?.takeIf { it.isNotBlank() }?.let { File(it) }
         ioExecutor.execute {
             runCatching { PDFBoxResourceLoader.init(applicationContext) }
-            val hits = PdfTextSearchEngine.searchNotebook(
+            val pdfAndMetaHits = PdfTextSearchEngine.searchNotebook(
                 pages = pagesSnap,
                 headings = headingsSnap,
                 pdfFile = pdfFile,
                 query = raw,
                 isCancelled = { searchGeneration.get() != gen },
             )
+            if (searchGeneration.get() != gen) return@execute
+
+            val hwStatus = HandwritingOcrEngine.queryModelStatus()
+            val handwritingHits = if (hwStatus.anyDownloaded && nbId.isNotBlank()) {
+                HandwritingOcrEngine.searchNotebookHandwriting(
+                    repository = repository,
+                    notebookId = nbId,
+                    pages = pagesSnap,
+                    query = raw,
+                    onProgress = { done, total ->
+                        mainHandler.post {
+                            if (!isFinishing && !isDestroyed && searchGeneration.get() == gen && searchInFlight) {
+                                binding.txtOverviewSearchStatus.text =
+                                    "Indexing handwriting ($done/$total)..."
+                            }
+                        }
+                    },
+                    isCancelled = { searchGeneration.get() != gen },
+                )
+            } else {
+                emptyList()
+            }
+            val combined = ArrayList<PdfTextSearchEngine.SearchHit>(pdfAndMetaHits.size + handwritingHits.size)
+            combined += pdfAndMetaHits
+            combined += handwritingHits
+
             mainHandler.post {
                 if (isFinishing || isDestroyed || searchGeneration.get() != gen) return@post
+                handwritingModelStatus = hwStatus
                 searchInFlight = false
-                searchResults = hits
+                searchResults = combined
                 syncTabsAndContent(invalidateEink = true)
+            }
+        }
+    }
+
+    private fun refreshHandwritingModelStatusAsync() {
+        ioExecutor.execute {
+            val status = HandwritingOcrEngine.queryModelStatus()
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                handwritingModelStatus = status
+                if (activeTab == OverviewTab.SEARCH) {
+                    syncTabsAndContent(invalidateEink = true)
+                }
+            }
+        }
+    }
+
+    private fun syncHandwritingOcrBarUi() {
+        val status = handwritingModelStatus
+        val black = ContextCompat.getColor(this, R.color.black)
+        val white = ContextCompat.getColor(this, R.color.white)
+        when {
+            handwritingDownloadInFlight -> {
+                binding.txtHandwritingOcrStatus.text = handwritingDownloadMessage.ifBlank {
+                    "Downloading offline handwriting models..."
+                }
+                binding.btnHandwritingOcrAction.text = "Downloading..."
+                binding.btnHandwritingOcrAction.setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+                binding.btnHandwritingOcrAction.setTextColor(black)
+                binding.btnHandwritingOcrAction.isEnabled = false
+            }
+            status == null -> {
+                binding.txtHandwritingOcrStatus.text = "Handwriting OCR: Checking offline models..."
+                binding.btnHandwritingOcrAction.text = "Models"
+                binding.btnHandwritingOcrAction.setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+                binding.btnHandwritingOcrAction.setTextColor(black)
+                binding.btnHandwritingOcrAction.isEnabled = false
+            }
+            !status.anyDownloaded -> {
+                binding.txtHandwritingOcrStatus.text =
+                    "Handwriting OCR: Download once (~40 MB) for 100% offline HE + EN search"
+                binding.btnHandwritingOcrAction.text = "Download HE + EN"
+                binding.btnHandwritingOcrAction.setBackgroundResource(R.drawable.bg_island_active)
+                binding.btnHandwritingOcrAction.setTextColor(white)
+                binding.btnHandwritingOcrAction.isEnabled = true
+            }
+            else -> {
+                binding.txtHandwritingOcrStatus.text =
+                    "Handwriting OCR: Offline ready (${status.shortLabel()})"
+                binding.btnHandwritingOcrAction.text = "Models"
+                binding.btnHandwritingOcrAction.setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+                binding.btnHandwritingOcrAction.setTextColor(black)
+                binding.btnHandwritingOcrAction.isEnabled = true
+            }
+        }
+    }
+
+    private fun handleHandwritingOcrActionTap() {
+        if (handwritingDownloadInFlight) return
+        val status = handwritingModelStatus ?: return
+        if (!status.anyDownloaded) {
+            startDownloadHandwritingModels(listOf(HandwritingOcrEngine.LANG_HE, HandwritingOcrEngine.LANG_EN))
+            return
+        }
+        val items = mutableListOf<EditorialSheetHelper.SheetAction>()
+        if (!status.hebrewDownloaded) {
+            items += EditorialSheetHelper.SheetAction(
+                title = "Download Hebrew Model (~20 MB)",
+                subtitle = "100% offline Hebrew handwriting search",
+                onClick = { startDownloadHandwritingModels(listOf(HandwritingOcrEngine.LANG_HE)) },
+            )
+        }
+        if (!status.englishDownloaded) {
+            items += EditorialSheetHelper.SheetAction(
+                title = "Download English Model (~20 MB)",
+                subtitle = "100% offline English handwriting search",
+                onClick = { startDownloadHandwritingModels(listOf(HandwritingOcrEngine.LANG_EN)) },
+            )
+        }
+        items += EditorialSheetHelper.SheetAction(
+            title = "Re-index This Notebook's Handwriting",
+            subtitle = "Clears cached OCR for this notebook and re-scans on next search",
+            onClick = {
+                val nbId = notebook?.id ?: return@SheetAction
+                ioExecutor.execute {
+                    repository.clearNotebookOcrCache(nbId)
+                    mainHandler.post {
+                        if (isFinishing || isDestroyed) return@post
+                        Toast.makeText(this, "Handwriting index cleared — searching fresh...", Toast.LENGTH_SHORT).show()
+                        if (lastSearchQuery.isNotBlank()) {
+                            triggerNotebookSearch()
+                        }
+                    }
+                }
+            },
+        )
+        items += EditorialSheetHelper.SheetAction(
+            title = "Remove Offline Handwriting Models",
+            subtitle = "Frees ~20–40 MB on device (re-downloadable anytime)",
+            destructive = true,
+            onClick = {
+                ioExecutor.execute {
+                    val updated = HandwritingOcrEngine.deleteLanguageModels(HandwritingOcrEngine.SUPPORTED_LANGUAGES)
+                    mainHandler.post {
+                        if (isFinishing || isDestroyed) return@post
+                        handwritingModelStatus = updated
+                        syncTabsAndContent(invalidateEink = true)
+                        Toast.makeText(this, "Offline handwriting models removed", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+        )
+        EditorialSheetHelper.buildActionSheetDialog(
+            activity = this,
+            title = "Offline Handwriting OCR (${status.shortLabel()})",
+            actions = items,
+        ).show()
+    }
+
+    private fun startDownloadHandwritingModels(tags: List<String>) {
+        if (handwritingDownloadInFlight) return
+        handwritingDownloadInFlight = true
+        handwritingDownloadMessage = "Connecting to download offline handwriting pack..."
+        syncHandwritingOcrBarUi()
+        refreshScreenOnEink()
+
+        ioExecutor.execute {
+            val res = HandwritingOcrEngine.downloadLanguageModels(tags) { stepMsg ->
+                mainHandler.post {
+                    if (!isFinishing && !isDestroyed) {
+                        handwritingDownloadMessage = stepMsg
+                        syncHandwritingOcrBarUi()
+                    }
+                }
+            }
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                handwritingDownloadInFlight = false
+                handwritingDownloadMessage = ""
+                res.onSuccess { updated ->
+                    handwritingModelStatus = updated
+                    Toast.makeText(
+                        this,
+                        "Offline handwriting search ready (${updated.shortLabel()})",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    syncTabsAndContent(invalidateEink = true)
+                    val curInput = binding.inputOverviewSearch.text?.toString()?.trim().orEmpty()
+                    if (curInput.isNotEmpty()) {
+                        triggerNotebookSearch()
+                    }
+                }.onFailure { err ->
+                    syncTabsAndContent(invalidateEink = true)
+                    Toast.makeText(
+                        this,
+                        "Download failed (check Wi-Fi): ${err.message ?: "Unknown error"}",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
             }
         }
     }

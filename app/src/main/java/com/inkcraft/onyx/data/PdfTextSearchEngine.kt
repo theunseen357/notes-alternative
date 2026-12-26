@@ -29,6 +29,7 @@ object PdfTextSearchEngine {
 
     enum class MatchSource {
         PDF_TEXT,
+        HANDWRITING,
         PAGE_TITLE,
         HEADING,
     }

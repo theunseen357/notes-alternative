@@ -322,6 +322,108 @@ class V054FeaturesTest {
         assertFalse(guard.onUp(rawX = 40f, rawY = 20f, timeMs = 3080L))
     }
 
+    // ---- v0.60: Offline Handwriting OCR Segmentation, Fuzzy Search & Serialization ----
+
+    @Test
+    fun handwritingOcr_segmentsLinesIgnoresMarkersAndSplitsColumns() {
+        fun stroke(
+            x0: Float,
+            y0: Float,
+            x1: Float,
+            y1: Float,
+            t: Long,
+            shapeType: Int = com.inkcraft.onyx.pen.data.ShapeFactory.SHAPE_BRUSH_SCRIBBLE,
+        ): com.inkcraft.onyx.data.HandwritingOcrEngine.RawInkStroke {
+            val pts = listOf(
+                com.inkcraft.onyx.data.HandwritingOcrEngine.RawInkPoint(x0, y0, t),
+                com.inkcraft.onyx.data.HandwritingOcrEngine.RawInkPoint(x1, y1, t + 20L),
+            )
+            return com.inkcraft.onyx.data.HandwritingOcrEngine.RawInkStroke(
+                points = pts,
+                shapeType = shapeType,
+                left = minOf(x0, x1),
+                top = minOf(y0, y1),
+                right = maxOf(x0, x1),
+                bottom = maxOf(y0, y1),
+                startTimeMs = t,
+            )
+        }
+
+        val pageW = 1000f
+        val pageH = 1400f
+        val strokes = listOf(
+            // Line 1 left column (2 strokes, reversed write time order to verify timestamp sorting)
+            stroke(120f, 150f, 170f, 195f, 200L),
+            stroke(80f, 152f, 115f, 196f, 100L),
+            // Highlighter over Line 1 -> MUST be ignored!
+            stroke(70f, 155f, 240f, 190f, 250L, com.inkcraft.onyx.pen.data.ShapeFactory.SHAPE_MARKER_SCRIBBLE),
+            // Line 1 right column (gap > 400px -> separate chunk!)
+            stroke(680f, 148f, 760f, 194f, 300L),
+            // Wide horizontal divider rule -> MUST be ignored!
+            stroke(50f, 300f, 950f, 306f, 350L),
+            // Line 2
+            stroke(100f, 520f, 190f, 565f, 400L),
+        )
+
+        val chunks = com.inkcraft.onyx.data.HandwritingOcrEngine.groupStrokesIntoLineChunks(strokes, pageW, pageH)
+        assertEquals("Should produce 3 text chunks (2 columns on line 1 + 1 on line 2)", 3, chunks.size)
+        assertEquals("Line 1 left column should contain 2 strokes sorted by timestamp", 2, chunks[0].strokes.size)
+        assertEquals(100L, chunks[0].strokes[0].startTimeMs)
+        assertEquals(200L, chunks[0].strokes[1].startTimeMs)
+        assertTrue("Right column chunk should sit right of left column", chunks[1].normLeft > 0.60f)
+        assertTrue("Line 2 chunk should sit lower on page", chunks[2].normTop > 0.35f)
+    }
+
+    @Test
+    fun handwritingOcr_matchesHebrewEnglishCandidatesFuzzyAndRoundTripsCache() {
+        val engine = com.inkcraft.onyx.data.HandwritingOcrEngine
+        // Hebrew word "laplace" (\u05DC\u05E4\u05DC\u05E1) and fuzzy 1-typo variant (\u05DC\u05E4\u05DC\u05E7)
+        val heWord = "\u05DC\u05E4\u05DC\u05E1"
+        val heTypo = "\u05DC\u05E4\u05DC\u05E7"
+        val hePrefix = "\u05D4\u05EA\u05DE\u05E8\u05EA" // "hatmarat"
+
+        val lines = listOf(
+            com.inkcraft.onyx.data.HandwritingOcrEngine.IndexedOcrLine(
+                left = 0.20f,
+                top = 0.15f,
+                right = 0.85f,
+                bottom = 0.20f,
+                candidates = listOf("$hePrefix $heTypo", "$hePrefix $heWord"),
+            ),
+            com.inkcraft.onyx.data.HandwritingOcrEngine.IndexedOcrLine(
+                left = 0.10f,
+                top = 0.60f,
+                right = 0.80f,
+                bottom = 0.65f,
+                candidates = listOf("Inverting Amplifler Gain"), // 1-char typo: Amplifler vs Amplifier
+            ),
+        )
+
+        // Lossless cache round-trip
+        val encoded = engine.serializeLinesJson(lines)
+        val decoded = engine.parseLinesJson(encoded)
+        assertEquals(2, decoded.size)
+        assertEquals(lines[0].candidates, decoded[0].candidates)
+        assertEquals(lines[1].left, decoded[1].left, 0.001f)
+
+        // Hebrew exact candidate #2 match with RTL right-to-left sub-box projection
+        val heHit = engine.matchIndexedLines(decoded, heWord)
+        assertNotNull("Should match Hebrew word across Top-K candidates", heHit)
+        assertEquals(1, heHit!!.matchBoxes.size)
+        assertTrue("Second Hebrew word in RTL line should project left of right edge", heHit.matchBoxes[0].right < 0.72f)
+
+        // Fuzzy 1-character typo match on English handwriting ("Amplifler" matches "amplifier")
+        val enHit = engine.matchIndexedLines(decoded, "amplifier")
+        assertNotNull("Should fuzzy-match 1-char OCR typo on handwriting", enHit)
+        assertEquals(1, enHit!!.matchBoxes.size)
+        assertTrue("Middle word in LTR line should project within line bounds", enHit.matchBoxes[0].left > 0.20f && enHit.matchBoxes[0].right < 0.75f)
+
+        // Language router optimization
+        val both = listOf(engine.LANG_HE, engine.LANG_EN)
+        assertEquals(listOf(engine.LANG_HE), engine.chooseLanguagesForQuery(heWord, both))
+        assertEquals(listOf(engine.LANG_EN, engine.LANG_HE), engine.chooseLanguagesForQuery("Laplace", both))
+    }
+
     // ---- #22: Page Selection Picker Logic & Embedded PDF Bookmarks (/Outlines) ----
 
     @Test
