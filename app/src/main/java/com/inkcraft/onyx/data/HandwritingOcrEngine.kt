@@ -103,14 +103,30 @@ object HandwritingOcrEngine {
     // ---- Offline ML Kit Model Management ----
 
     private fun buildModel(languageTag: String): DigitalInkRecognitionModel? {
-        val identifier = runCatching {
-            DigitalInkRecognitionModelIdentifier.fromLanguageTag(languageTag)
-        }.getOrNull() ?: return null
-        return DigitalInkRecognitionModel.builder(identifier).build()
+        val identifier = when (languageTag) {
+            LANG_HE -> DigitalInkRecognitionModelIdentifier.HE
+            LANG_EN -> DigitalInkRecognitionModelIdentifier.EN_US
+            else -> runCatching {
+                DigitalInkRecognitionModelIdentifier.fromLanguageTag(languageTag)
+            }.getOrNull()
+        } ?: return null
+        return runCatching {
+            DigitalInkRecognitionModel.builder(identifier).build()
+        }.getOrNull()
+    }
+
+    internal fun buildRecognitionContext(widthPx: Float, heightPx: Float): RecognitionContext {
+        val safeW = if (widthPx.isFinite()) widthPx.coerceAtLeast(16f) else 100f
+        val safeH = if (heightPx.isFinite()) heightPx.coerceAtLeast(16f) else 40f
+        return RecognitionContext.builder()
+            .setPreContext("")
+            .setWritingArea(WritingArea(safeW, safeH))
+            .build()
     }
 
     fun queryModelStatus(): ModelStatus {
-        val mgr = RemoteModelManager.getInstance()
+        val mgr = runCatching { RemoteModelManager.getInstance() }.getOrNull()
+            ?: return ModelStatus(hebrewDownloaded = false, englishDownloaded = false)
         val he = isModelDownloadedSafe(mgr, LANG_HE)
         val en = isModelDownloadedSafe(mgr, LANG_EN)
         return ModelStatus(hebrewDownloaded = he, englishDownloaded = en)
@@ -149,7 +165,8 @@ object HandwritingOcrEngine {
     }
 
     fun deleteLanguageModels(languageTags: List<String>): ModelStatus {
-        val mgr = RemoteModelManager.getInstance()
+        val mgr = runCatching { RemoteModelManager.getInstance() }.getOrNull()
+            ?: return ModelStatus(hebrewDownloaded = false, englishDownloaded = false)
         for (tag in languageTags) {
             val model = buildModel(tag) ?: continue
             runCatching {
@@ -212,9 +229,13 @@ object HandwritingOcrEngine {
             for ((lang, langPages) in byLang) {
                 if (isCancelled?.invoke() == true) return emptyList()
                 val model = buildModel(lang) ?: continue
-                val recognizer = DigitalInkRecognition.getClient(
-                    DigitalInkRecognizerOptions.builder(model).build(),
-                )
+                val recognizer = runCatching {
+                    DigitalInkRecognition.getClient(
+                        DigitalInkRecognizerOptions.builder(model)
+                            .setMaxResultCount(MAX_CANDIDATES_PER_LINE)
+                            .build(),
+                    )
+                }.getOrNull() ?: continue
                 try {
                     val langCache = cachesByLang.getOrPut(lang) { HashMap() }
                     for (page in langPages) {
@@ -222,12 +243,14 @@ object HandwritingOcrEngine {
                         done++
                         onProgress?.invoke(done, totalToIndex)
 
-                        val shapes = repository.loadPageShapes(page.id)
-                        val pageW = page.widthPx.takeIf { it > 0 }?.toFloat() ?: 1754f
-                        val pageH = page.heightPx.takeIf { it > 0 }?.toFloat() ?: 2480f
-                        val rawStrokes = extractRawInkStrokes(shapes)
-                        val chunks = groupStrokesIntoLineChunks(rawStrokes, pageW, pageH)
-                        val lines = recognizeChunksWithClient(recognizer, chunks, isCancelled)
+                        val lines = runCatching {
+                            val shapes = repository.loadPageShapes(page.id)
+                            val pageW = page.widthPx.takeIf { it > 0 }?.toFloat() ?: 1754f
+                            val pageH = page.heightPx.takeIf { it > 0 }?.toFloat() ?: 2480f
+                            val rawStrokes = extractRawInkStrokes(shapes)
+                            val chunks = groupStrokesIntoLineChunks(rawStrokes, pageW, pageH)
+                            recognizeChunksWithClient(recognizer, chunks, isCancelled)
+                        }.getOrDefault(emptyList())
                         if (isCancelled?.invoke() == true) return emptyList()
 
                         langCache[page.id] = lines
@@ -343,10 +366,8 @@ object HandwritingOcrEngine {
             val ink = buildMlKitInk(chunk) ?: continue
             val w = (chunk.rawRight - chunk.rawLeft).coerceAtLeast(16f)
             val h = (chunk.rawBottom - chunk.rawTop).coerceAtLeast(16f)
-            val ctx = RecognitionContext.builder()
-                .setWritingArea(WritingArea(w, h))
-                .build()
             val recResult = runCatching {
+                val ctx = buildRecognitionContext(w, h)
                 Tasks.await(recognizer.recognize(ink, ctx), 10, TimeUnit.SECONDS)
             }.getOrNull() ?: continue
 
@@ -380,7 +401,11 @@ object HandwritingOcrEngine {
             if (stroke.points.isEmpty()) continue
             val sb = Ink.Stroke.builder()
             var prevT = -1L
+            var addedPts = 0
             for (pt in stroke.points) {
+                val lx = pt.x - ox
+                val ly = pt.y - oy
+                if (!lx.isFinite() || !ly.isFinite()) continue
                 val t = if (pt.t > 0L && pt.t >= prevT && pt.t >= synthT - 60_000L) {
                     if (pt.t > prevT) pt.t else prevT + 4L
                 } else {
@@ -389,11 +414,14 @@ object HandwritingOcrEngine {
                 }
                 prevT = t
                 if (t > synthT) synthT = t
-                sb.addPoint(Ink.Point.create(pt.x - ox, pt.y - oy, t))
+                sb.addPoint(Ink.Point.create(lx, ly, t))
+                addedPts++
             }
-            inkBuilder.addStroke(sb.build())
-            synthT += 120L
-            strokeCount++
+            if (addedPts > 0) {
+                inkBuilder.addStroke(sb.build())
+                synthT += 120L
+                strokeCount++
+            }
         }
         return if (strokeCount > 0) inkBuilder.build() else null
     }

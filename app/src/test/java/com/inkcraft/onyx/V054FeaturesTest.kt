@@ -440,6 +440,23 @@ class V054FeaturesTest {
         assertEquals("0 mm", com.inkcraft.onyx.model.LassoTransformMath.formatPushSpaceDeltaLabel(0f, 2480f))
     }
 
+    // ---- v0.62: Regression Test for ML Kit 19.0.0 RecognitionContext.preContext Requirement ----
+
+    @Test
+    fun handwritingOcr_buildsValidMlKitRecognitionContextWithoutThrowing() {
+        val ctx = com.inkcraft.onyx.data.HandwritingOcrEngine.buildRecognitionContext(420f, 88f)
+        assertEquals("", ctx.preContext)
+        assertNotNull(ctx.writingArea)
+        assertEquals(420f, ctx.writingArea!!.width, 0.01f)
+        assertEquals(88f, ctx.writingArea!!.height, 0.01f)
+
+        // Handles degenerate / NaN bounds safely
+        val safeCtx = com.inkcraft.onyx.data.HandwritingOcrEngine.buildRecognitionContext(Float.NaN, 0f)
+        assertEquals("", safeCtx.preContext)
+        assertTrue(safeCtx.writingArea!!.width >= 16f)
+        assertTrue(safeCtx.writingArea!!.height >= 16f)
+    }
+
     // ---- #22: Page Selection Picker Logic & Embedded PDF Bookmarks (/Outlines) ----
 
     @Test

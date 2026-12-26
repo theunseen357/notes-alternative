@@ -525,46 +525,64 @@ class PageOverviewActivity : AppCompatActivity() {
         val headingsSnap = headings.toList()
         val pdfFile = notebook?.pdfPath?.takeIf { it.isNotBlank() }?.let { File(it) }
         ioExecutor.execute {
-            runCatching { PDFBoxResourceLoader.init(applicationContext) }
-            val pdfAndMetaHits = PdfTextSearchEngine.searchNotebook(
-                pages = pagesSnap,
-                headings = headingsSnap,
-                pdfFile = pdfFile,
-                query = raw,
-                isCancelled = { searchGeneration.get() != gen },
-            )
-            if (searchGeneration.get() != gen) return@execute
+            try {
+                runCatching { PDFBoxResourceLoader.init(applicationContext) }
+                val pdfAndMetaHits = runCatching {
+                    PdfTextSearchEngine.searchNotebook(
+                        pages = pagesSnap,
+                        headings = headingsSnap,
+                        pdfFile = pdfFile,
+                        query = raw,
+                        isCancelled = { searchGeneration.get() != gen },
+                    )
+                }.getOrDefault(emptyList())
+                if (searchGeneration.get() != gen) return@execute
 
-            val hwStatus = HandwritingOcrEngine.queryModelStatus()
-            val handwritingHits = if (hwStatus.anyDownloaded && nbId.isNotBlank()) {
-                HandwritingOcrEngine.searchNotebookHandwriting(
-                    repository = repository,
-                    notebookId = nbId,
-                    pages = pagesSnap,
-                    query = raw,
-                    onProgress = { done, total ->
-                        mainHandler.post {
-                            if (!isFinishing && !isDestroyed && searchGeneration.get() == gen && searchInFlight) {
-                                binding.txtOverviewSearchStatus.text =
-                                    "Indexing handwriting ($done/$total)..."
-                            }
-                        }
-                    },
-                    isCancelled = { searchGeneration.get() != gen },
-                )
-            } else {
-                emptyList()
-            }
-            val combined = ArrayList<PdfTextSearchEngine.SearchHit>(pdfAndMetaHits.size + handwritingHits.size)
-            combined += pdfAndMetaHits
-            combined += handwritingHits
+                val hwStatus = HandwritingOcrEngine.queryModelStatus()
+                val handwritingHits = if (hwStatus.anyDownloaded && nbId.isNotBlank()) {
+                    runCatching {
+                        HandwritingOcrEngine.searchNotebookHandwriting(
+                            repository = repository,
+                            notebookId = nbId,
+                            pages = pagesSnap,
+                            query = raw,
+                            onProgress = { done, total ->
+                                mainHandler.post {
+                                    if (!isFinishing && !isDestroyed && searchGeneration.get() == gen && searchInFlight) {
+                                        binding.txtOverviewSearchStatus.text =
+                                            "Indexing handwriting ($done/$total)..."
+                                    }
+                                }
+                            },
+                            isCancelled = { searchGeneration.get() != gen },
+                        )
+                    }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                val combined = ArrayList<PdfTextSearchEngine.SearchHit>(pdfAndMetaHits.size + handwritingHits.size)
+                combined += pdfAndMetaHits
+                combined += handwritingHits
 
-            mainHandler.post {
-                if (isFinishing || isDestroyed || searchGeneration.get() != gen) return@post
-                handwritingModelStatus = hwStatus
-                searchInFlight = false
-                searchResults = combined
-                syncTabsAndContent(invalidateEink = true)
+                mainHandler.post {
+                    if (isFinishing || isDestroyed || searchGeneration.get() != gen) return@post
+                    handwritingModelStatus = hwStatus
+                    searchInFlight = false
+                    searchResults = combined
+                    syncTabsAndContent(invalidateEink = true)
+                }
+            } catch (t: Throwable) {
+                t.printStackTrace()
+                mainHandler.post {
+                    if (isFinishing || isDestroyed || searchGeneration.get() != gen) return@post
+                    searchInFlight = false
+                    syncTabsAndContent(invalidateEink = true)
+                    Toast.makeText(
+                        this,
+                        "Search error: ${t.message ?: "Unknown error"}",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
             }
         }
     }
