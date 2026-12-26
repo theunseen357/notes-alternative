@@ -12,6 +12,23 @@ import java.util.List;
 public final class PageHistory<T> {
     private static final int DEFAULT_MAX_DEPTH = 60;
 
+    /**
+     * Immutable point-in-time snapshot of Undo and Redo stacks (oldest -> newest / top-of-stack last).
+     */
+    public static final class Snapshot<T> {
+        public final List<List<T>> undoStates;
+        public final List<List<T>> redoStates;
+
+        public Snapshot(List<List<T>> undoStates, List<List<T>> redoStates) {
+            this.undoStates = undoStates != null ? undoStates : new ArrayList<>();
+            this.redoStates = redoStates != null ? redoStates : new ArrayList<>();
+        }
+
+        public boolean isEmpty() {
+            return undoStates.isEmpty() && redoStates.isEmpty();
+        }
+    }
+
     private final int maxDepth;
     private final Deque<List<T>> undoStack = new ArrayDeque<>();
     private final Deque<List<T>> redoStack = new ArrayDeque<>();
@@ -78,5 +95,43 @@ public final class PageHistory<T> {
         }
         undoStack.addLast(new ArrayList<>(currentState));
         return new ArrayList<>(redoStack.removeLast());
+    }
+
+    public synchronized Snapshot<T> exportSnapshot() {
+        List<List<T>> undoCopy = new ArrayList<>(undoStack.size());
+        for (List<T> st : undoStack) {
+            undoCopy.add(new ArrayList<>(st));
+        }
+        List<List<T>> redoCopy = new ArrayList<>(redoStack.size());
+        for (List<T> st : redoStack) {
+            redoCopy.add(new ArrayList<>(st));
+        }
+        return new Snapshot<>(undoCopy, redoCopy);
+    }
+
+    public synchronized void restoreSnapshot(Snapshot<T> snapshot) {
+        undoStack.clear();
+        redoStack.clear();
+        if (snapshot == null) {
+            return;
+        }
+        if (snapshot.undoStates != null) {
+            int start = Math.max(0, snapshot.undoStates.size() - maxDepth);
+            for (int i = start; i < snapshot.undoStates.size(); i++) {
+                List<T> st = snapshot.undoStates.get(i);
+                if (st != null) {
+                    undoStack.addLast(new ArrayList<>(st));
+                }
+            }
+        }
+        if (snapshot.redoStates != null) {
+            int start = Math.max(0, snapshot.redoStates.size() - maxDepth);
+            for (int i = start; i < snapshot.redoStates.size(); i++) {
+                List<T> st = snapshot.redoStates.get(i);
+                if (st != null) {
+                    redoStack.addLast(new ArrayList<>(st));
+                }
+            }
+        }
     }
 }

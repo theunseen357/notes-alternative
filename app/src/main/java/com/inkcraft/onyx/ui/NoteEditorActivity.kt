@@ -37,6 +37,7 @@ import com.inkcraft.onyx.data.CustomTemplateStore
 import com.inkcraft.onyx.data.LassoClipboard
 import com.inkcraft.onyx.data.NoteExporter
 import com.inkcraft.onyx.data.NoteRepository
+import com.inkcraft.onyx.data.NotebookHistoryStore
 import com.inkcraft.onyx.data.NotebookThumbnailCache
 import com.inkcraft.onyx.data.OpenNotebooksManager
 import com.inkcraft.onyx.data.SnipClipboard
@@ -3200,14 +3201,17 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             return
         }
         val pdfPath = notebook?.pdfPath
+        val nbId = notebook?.id ?: page.notebookId
         penManager.setLogicalPageHeightPx(computeLogicalPageHeightPx())
         ioExecutor.execute {
             val shapes = repository.loadPageShapes(page.id)
             val images = repository.listPageImages(page.id)
             val tapes = repository.listPageTapes(page.id)
+            val restoredHistory = NotebookHistoryStore.loadHistory(applicationContext, nbId, page.id, shapes)
             penManager.createObservable()
                 .map { pm ->
                     pm.loadPageContent(shapes, page.template, page.customTemplateId, pdfPath, page.pdfPageIndex, images, tapes)
+                    pm.restoreHistorySnapshot(false, restoredHistory)
                     pm.applyCurrentPenState()
                     pm
                 }
@@ -3283,6 +3287,12 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
             val clampedIdx = scrollToPageIdx.coerceIn(0, pagesSnapshot.lastIndex)
             val initialVp = ViewportState(1f, 0f, -(clampedIdx * a4H).toFloat())
+            val restoredHistory = NotebookHistoryStore.loadHistory(
+                context = applicationContext,
+                notebookId = nb.id,
+                pageKey = NotebookHistoryStore.CONTINUOUS_PAGE_KEY,
+                currentShapes = allVirtualShapes,
+            )
             penManager.createObservable()
                 .map { pm ->
                     pm.loadContinuousNotebookContent(
@@ -3293,6 +3303,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                         allVirtualTapes,
                         initialVp,
                     )
+                    pm.restoreHistorySnapshot(false, restoredHistory)
                     pm.applyCurrentPenState()
                     pm
                 }
@@ -3605,9 +3616,11 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             val a4H = penManager.continuousA4PageHeight
             penManager.createObservable()
                 .map { pm ->
-                    Triple(pm.snapshotShapesForSave(), pm.canvasWidth, a4H)
+                    Triple(pm.snapshotShapesAndHistory(false), pm.canvasWidth, a4H)
                 }
-                .subscribe({ (allVirtualShapes, w, pageH) ->
+                .subscribe({ (snap, w, pageH) ->
+                    val allVirtualShapes = snap.shapes
+                    val historySnapshot = snap.history
                     currentPageDirty = false
                     val now = System.currentTimeMillis()
                     val (saveW, _) = PagePreviewGeometry.resolveSaveDimensions(
@@ -3622,6 +3635,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                         pagesSnapshot.forEachIndexed { idx, p ->
                             repository.savePageShapes(nbId, p.id, buckets[idx], saveW, pageH)
                         }
+                        NotebookHistoryStore.saveHistory(
+                            context = applicationContext,
+                            notebookId = nbId,
+                            pageKey = NotebookHistoryStore.CONTINUOUS_PAGE_KEY,
+                            currentShapes = allVirtualShapes,
+                            snapshot = historySnapshot,
+                        )
                         NotebookThumbnailCache.invalidateNotebook(this, nbId)
                         mainHandler.post {
                             pages.indices.forEach { i ->
@@ -3639,9 +3659,11 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         val pageId = page.id
         penManager.createObservable()
             .map { pm ->
-                Triple(pm.snapshotShapesForSave(), pm.canvasWidth, pm.canvasHeight)
+                Triple(pm.snapshotShapesAndHistory(false), pm.canvasWidth, pm.canvasHeight)
             }
-            .subscribe({ (shapes, w, h) ->
+            .subscribe({ (snap, w, h) ->
+                val shapes = snap.shapes
+                val historySnapshot = snap.history
                 currentPageDirty = false
                 val now = System.currentTimeMillis()
                 val (saveW, saveH) = PagePreviewGeometry.resolveSaveDimensions(
@@ -3656,6 +3678,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 }
                 ioExecutor.execute {
                     repository.savePageShapes(nbId, pageId, shapes, saveW, saveH)
+                    NotebookHistoryStore.saveHistory(
+                        context = applicationContext,
+                        notebookId = nbId,
+                        pageKey = pageId,
+                        currentShapes = shapes,
+                        snapshot = historySnapshot,
+                    )
                     NotebookThumbnailCache.invalidateNotebook(this, nbId)
                     mainHandler.post {
                         if (splitNotebook?.id == nbId &&
@@ -3690,11 +3719,19 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                     existingPageWidthPx = pagesSnapshot.first().widthPx,
                     existingPageHeightPx = a4H,
                 )
-                val buckets = partitionVirtualShapesByPage(penManager.snapshotShapesForSave(), pagesSnapshot.size, a4H)
+                val snap = penManager.snapshotShapesAndHistory(false)
+                val buckets = partitionVirtualShapesByPage(snap.shapes, pagesSnapshot.size, a4H)
                 currentPageDirty = false
                 pagesSnapshot.forEachIndexed { idx, p ->
                     repository.savePageShapes(nb.id, p.id, buckets[idx], saveW, a4H)
                 }
+                NotebookHistoryStore.saveHistory(
+                    context = applicationContext,
+                    notebookId = nb.id,
+                    pageKey = NotebookHistoryStore.CONTINUOUS_PAGE_KEY,
+                    currentShapes = snap.shapes,
+                    snapshot = snap.history,
+                )
                 NotebookThumbnailCache.invalidateNotebook(this, nb.id)
             } catch (t: Throwable) {
                 t.printStackTrace()
@@ -3703,7 +3740,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         }
         val page = pages.getOrNull(currentPageIdx) ?: return
         try {
-            val shapes = penManager.snapshotShapesForSave()
+            val snap = penManager.snapshotShapesAndHistory(false)
             val (saveW, saveH) = PagePreviewGeometry.resolveSaveDimensions(
                 canvasWidthPx = penManager.canvasWidth,
                 canvasHeightPx = penManager.canvasHeight,
@@ -3712,7 +3749,14 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 existingPageHeightPx = page.heightPx,
             )
             currentPageDirty = false
-            repository.savePageShapes(nb.id, page.id, shapes, saveW, saveH)
+            repository.savePageShapes(nb.id, page.id, snap.shapes, saveW, saveH)
+            NotebookHistoryStore.saveHistory(
+                context = applicationContext,
+                notebookId = nb.id,
+                pageKey = page.id,
+                currentShapes = snap.shapes,
+                snapshot = snap.history,
+            )
             NotebookThumbnailCache.invalidateNotebook(this, nb.id)
         } catch (t: Throwable) {
             t.printStackTrace()
@@ -4858,9 +4902,11 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         val nbId = snb.id
         penManager.createObservable()
             .map { pm ->
-                Triple(pm.snapshotSplitShapesForSave(), pm.canvasWidth, pm.canvasHeight)
+                Triple(pm.snapshotShapesAndHistory(true), pm.canvasWidth, pm.canvasHeight)
             }
-            .subscribe({ (shapes, w, h) ->
+            .subscribe({ (snap, w, h) ->
+                val shapes = snap.shapes
+                val historySnapshot = snap.history
                 splitPageDirty = false
                 val now = System.currentTimeMillis()
                 val (saveW, saveH) = PagePreviewGeometry.resolveSaveDimensions(
@@ -4875,6 +4921,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 }
                 ioExecutor.execute {
                     repository.savePageShapes(nbId, pageId, shapes, saveW, saveH)
+                    NotebookHistoryStore.saveHistory(
+                        context = applicationContext,
+                        notebookId = nbId,
+                        pageKey = pageId,
+                        currentShapes = shapes,
+                        snapshot = historySnapshot,
+                    )
                     NotebookThumbnailCache.invalidateNotebook(this, nbId)
                     mainHandler.post {
                         if (notebook?.id == nbId &&
@@ -4900,7 +4953,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         val snb = splitNotebook ?: return
         val page = splitPages.getOrNull(splitPageIdx) ?: return
         try {
-            val shapes = penManager.snapshotSplitShapesForSave()
+            val snap = penManager.snapshotShapesAndHistory(true)
             val (saveW, saveH) = PagePreviewGeometry.resolveSaveDimensions(
                 canvasWidthPx = penManager.canvasWidth,
                 canvasHeightPx = penManager.canvasHeight,
@@ -4909,7 +4962,14 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 existingPageHeightPx = page.heightPx,
             )
             splitPageDirty = false
-            repository.savePageShapes(snb.id, page.id, shapes, saveW, saveH)
+            repository.savePageShapes(snb.id, page.id, snap.shapes, saveW, saveH)
+            NotebookHistoryStore.saveHistory(
+                context = applicationContext,
+                notebookId = snb.id,
+                pageKey = page.id,
+                currentShapes = snap.shapes,
+                snapshot = snap.history,
+            )
             NotebookThumbnailCache.invalidateNotebook(this, snb.id)
         } catch (t: Throwable) {
             t.printStackTrace()
@@ -4989,6 +5049,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 val shapes = repository.loadPageShapes(page.id)
                 val images = repository.listPageImages(page.id)
                 val tapes = repository.listPageTapes(page.id)
+                val restoredHistory = NotebookHistoryStore.loadHistory(applicationContext, topNb.id, page.id, shapes)
                 penManager.createObservable()
                     .map { pm ->
                         if (gen == splitRenderGeneration && splitNotebook != null) {
@@ -5002,6 +5063,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                                 topBarH,
                                 excludeViews,
                             )
+                            pm.restoreHistorySnapshot(true, restoredHistory)
                             pm.updatePageTapesAndRender(true, tapes)
                         }
                         pm

@@ -59,6 +59,45 @@ public final class ShapeCodec {
     private ShapeCodec() {
     }
 
+    /**
+     * Deterministic 64-bit FNV-1a content fingerprint for a single [Shape], quantizing coordinates
+     * to 0.1 px so Continuous Scroll Y-offset round-trips (`(y - offset) + offset`) always hash
+     * identically while preserving collision-free identity across distinct strokes.
+     */
+    public static long computeShapeHash64(Shape shape) {
+        if (shape == null) {
+            return 0L;
+        }
+        long h = 0xcbf29ce484222325L;
+        final long prime = 0x100000001b3L;
+        h = (h ^ ShapeUtils.resolveShapeType(shape)) * prime;
+        h = (h ^ shape.getTexture()) * prime;
+        h = (h ^ shape.getStrokeColor()) * prime;
+        h = (h ^ Math.round(shape.getStrokeWidth() * 100f)) * prime;
+
+        TouchPointList list = shape.getTouchPointList();
+        List<TouchPoint> pts = list != null ? list.getPoints() : null;
+        int count = pts != null ? pts.size() : 0;
+        h = (h ^ count) * prime;
+        if (pts != null) {
+            for (int i = 0; i < count; i++) {
+                TouchPoint p = pts.get(i);
+                if (p == null) {
+                    h = (h ^ 0x55AA55AAL) * prime;
+                } else {
+                    h = (h ^ Math.round(p.x * 10f)) * prime;
+                    h = (h ^ Math.round(p.y * 10f)) * prime;
+                    h = (h ^ Math.round(p.pressure * 100f)) * prime;
+                    h = (h ^ Math.round(p.size * 100f)) * prime;
+                    h = (h ^ p.tiltX) * prime;
+                    h = (h ^ p.tiltY) * prime;
+                    h = (h ^ p.timestamp) * prime;
+                }
+            }
+        }
+        return h;
+    }
+
     public static byte[] encodeShapes(List<Shape> shapes) {
         byte[] raw = encodeShapesRaw(shapes);
         if (raw.length < GZIP_MIN_BYTES) {

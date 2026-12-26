@@ -272,14 +272,16 @@ class NoteRepository private constructor(private val appContext: Context) {
             }
         }
         val referencedPdfs = mutableSetOf<String>()
-        db.rawQuery("SELECT pdf_path FROM notebooks WHERE pdf_path IS NOT NULL", null).use { c ->
+        val activeNotebookIds = mutableSetOf<String>()
+        db.rawQuery("SELECT id, pdf_path FROM notebooks", null).use { c ->
             while (c.moveToNext()) {
-                val p = c.getString(0) ?: continue
+                activeNotebookIds += c.getString(0)
+                val p = c.getString(1) ?: continue
                 referencedPdfs += File(p).name
             }
         }
 
-        var orphanCount = 0
+        var orphanCount = NotebookHistoryStore.pruneOrphanNotebookHistories(appContext, activeNotebookIds)
         var orphanBytes = 0L
         imageStorageDir.listFiles()?.forEach { f ->
             if (f.isFile && f.name !in referencedImages) {
@@ -1773,6 +1775,7 @@ class NoteRepository private constructor(private val appContext: Context) {
         }
         imagePaths.forEach { path -> runCatching { File(path).delete() } }
         headingPaths.forEach { path -> runCatching { File(path).delete() } }
+        NotebookHistoryStore.deleteNotebookHistory(appContext, notebookId)
         deleteNotebookFromCustomFolderAsync(notebookId)
     }
 
@@ -2195,6 +2198,7 @@ class NoteRepository private constructor(private val appContext: Context) {
         }
         imagePaths.forEach { path -> runCatching { File(path).delete() } }
         headingPaths.forEach { path -> runCatching { File(path).delete() } }
+        NotebookHistoryStore.deletePageHistory(appContext, notebookId, pageId)
         syncNotebookToCustomFolderAsync(notebookId)
         return true
     }
@@ -2317,6 +2321,7 @@ class NoteRepository private constructor(private val appContext: Context) {
         }
         imagePaths.forEach { path -> runCatching { File(path).delete() } }
         headingPaths.forEach { path -> runCatching { File(path).delete() } }
+        toDelete.forEach { p -> NotebookHistoryStore.deletePageHistory(appContext, notebookId, p.id) }
         syncNotebookToCustomFolderAsync(notebookId)
         return toDelete.size
     }

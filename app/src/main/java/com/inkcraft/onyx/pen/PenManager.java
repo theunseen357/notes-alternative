@@ -2264,6 +2264,20 @@ public class PenManager {
         c.restoreToCount(save);
     }
 
+    public static final class ShapesAndHistorySnapshot {
+        @NonNull
+        public final List<Shape> shapes;
+        @NonNull
+        public final PageHistory.Snapshot<Shape> history;
+
+        public ShapesAndHistorySnapshot(
+                @NonNull List<Shape> shapes,
+                @NonNull PageHistory.Snapshot<Shape> history) {
+            this.shapes = shapes;
+            this.history = history;
+        }
+    }
+
     @WorkerThread
     public List<Shape> snapshotShapesForSave() {
         return new ArrayList<>(drawShape);
@@ -2272,6 +2286,29 @@ public class PenManager {
     @WorkerThread
     public List<Shape> snapshotSplitShapesForSave() {
         return new ArrayList<>(splitDrawShape);
+    }
+
+    @WorkerThread
+    public ShapesAndHistorySnapshot snapshotShapesAndHistory(boolean topPane) {
+        if (topPane) {
+            return new ShapesAndHistorySnapshot(
+                    new ArrayList<>(splitDrawShape),
+                    splitPageHistory.exportSnapshot());
+        }
+        return new ShapesAndHistorySnapshot(
+                new ArrayList<>(drawShape),
+                pageHistory.exportSnapshot());
+    }
+
+    @WorkerThread
+    public void restoreHistorySnapshot(boolean topPane, @Nullable PageHistory.Snapshot<Shape> snapshot) {
+        if (topPane) {
+            splitPageHistory.restoreSnapshot(snapshot);
+            notifySplitPageState(false);
+        } else {
+            pageHistory.restoreSnapshot(snapshot);
+            notifyPageState(false);
+        }
     }
 
     @WorkerThread
