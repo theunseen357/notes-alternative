@@ -50,6 +50,7 @@ import com.inkcraft.onyx.data.NoteExporter
 import com.inkcraft.onyx.data.NoteRepository
 import com.inkcraft.onyx.data.NotebookThumbnailCache
 import com.inkcraft.onyx.data.StorageSettings
+import com.inkcraft.onyx.model.PdfTitleCleaner
 import com.inkcraft.onyx.model.SettingsTabNavigation
 import com.inkcraft.onyx.model.StorageSettingsTab
 import com.inkcraft.onyx.net.GoogleDriveAuthManager
@@ -127,7 +128,7 @@ class LibraryActivity : AppCompatActivity() {
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
         if (uri != null) {
-            val name = queryDisplayName(uri) ?: "PDF Document"
+            val name = PdfTitleCleaner.cleanImportedPdfTitle(queryDisplayName(uri))
             importPdfUri(uri, name)
         }
     }
@@ -366,7 +367,7 @@ class LibraryActivity : AppCompatActivity() {
         val displayName = queryDisplayName(uri)
             ?: uri.lastPathSegment?.substringAfterLast('/')
             ?: "PDF Document"
-        val cleanTitle = displayName.removeSuffix(".pdf").removeSuffix(".PDF").trim().ifEmpty { "PDF Document" }
+        val cleanTitle = PdfTitleCleaner.cleanImportedPdfTitle(displayName)
         binding.root.post {
             if (!isFinishing && !isDestroyed) {
                 showIncomingPdfSaveSheet(uri, cleanTitle)
@@ -1285,7 +1286,8 @@ class LibraryActivity : AppCompatActivity() {
         setStatusBanner("Importing \"${file.name}\"...")
         ioExecutor.execute {
             try {
-                val nb = repository.importPdfNotebook(null, file, file.nameWithoutExtension, activeFolder?.id)
+                val cleanName = PdfTitleCleaner.cleanImportedPdfTitle(file.name)
+                val nb = repository.importPdfNotebook(null, file, cleanName, activeFolder?.id)
                 mainHandler.post {
                     setStatusBanner(null)
                     openNotebook(nb)
@@ -1439,7 +1441,7 @@ class LibraryActivity : AppCompatActivity() {
             val uri = uris.first()
             val name = queryDisplayName(uri) ?: "Boox Note"
             if (name.lowercase(Locale.US).endsWith(".pdf")) {
-                importPdfUri(uri, name)
+                importPdfUri(uri, PdfTitleCleaner.cleanImportedPdfTitle(name))
             } else {
                 val cleanTitle = name.removeSuffix(".note").removeSuffix(".zip")
                 promptBooxImportPlacement(name) { placement ->
@@ -1480,7 +1482,7 @@ class LibraryActivity : AppCompatActivity() {
                 var activeSink: StreamingBooxSink? = null
                 try {
                     if (name.lowercase(Locale.US).endsWith(".pdf")) {
-                        repository.importPdfNotebook(uri, null, name, defaultBatchFolderId)
+                        repository.importPdfNotebook(uri, null, PdfTitleCleaner.cleanImportedPdfTitle(name), defaultBatchFolderId)
                         importedCount++
                     } else {
                         val batchCreated = mutableListOf<NotebookRecord>()
