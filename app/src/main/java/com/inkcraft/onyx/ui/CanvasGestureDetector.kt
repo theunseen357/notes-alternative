@@ -70,6 +70,7 @@ class CanvasGestureDetector(
     private var anyPointerLiftedDuringTap = false
     private var multiTapInvalidated = false
     private var pinchCandidateAllowed = false
+    private val multiTapPointerDownPos = HashMap<Int, Pair<Float, Float>>(4)
 
     private var lastMultiTapEndTime = 0L
     private var lastMultiTapFingers = 0
@@ -197,6 +198,8 @@ class CanvasGestureDetector(
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x
                 downY = event.y
+                multiTapPointerDownPos.clear()
+                multiTapPointerDownPos[event.getPointerId(0)] = event.x to event.y
                 multiTapPeakFingers = 1
                 multiTapStartTime = now
                 multiTapFirstPointerAgeMs = 0L
@@ -208,6 +211,11 @@ class CanvasGestureDetector(
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
+                val actionIdx = event.actionIndex
+                if (actionIdx in 0 until event.pointerCount) {
+                    multiTapPointerDownPos[event.getPointerId(actionIdx)] =
+                        event.getX(actionIdx) to event.getY(actionIdx)
+                }
                 val count = event.pointerCount
                 if (mode == Mode.PINCH_PAN) {
                     if (count == 2) {
@@ -240,6 +248,7 @@ class CanvasGestureDetector(
                         multiTapStartFocusX = fx
                         multiTapStartFocusY = fy
                         multiTapStartSpan = span
+                        multiTapMaxSpanDeltaPx = 0f
                     }
                     lastFocusX = fx
                     lastFocusY = fy
@@ -265,15 +274,27 @@ class CanvasGestureDetector(
                     }
 
                     Mode.MULTI_TAP_CANDIDATE -> {
-                        if (event.pointerCount >= 2) {
+                        // Track true per-pointer fingertip travel so lifting 1 of 3 fingers early
+                        // never creates a bogus centroid/span jump that invalidates 3-finger Redo!
+                        var maxPointerDrift = 0f
+                        for (i in 0 until event.pointerCount) {
+                            val downPos = multiTapPointerDownPos[event.getPointerId(i)] ?: continue
+                            val d = hypot(event.getX(i) - downPos.first, event.getY(i) - downPos.second)
+                            if (d > maxPointerDrift) maxPointerDrift = d
+                        }
+                        if (maxPointerDrift > multiTapMaxMovePx) multiTapMaxMovePx = maxPointerDrift
+                        if (maxPointerDrift > PalmRejectionGuard.TAP_MAX_MOVE_PX) {
+                            multiTapInvalidated = true
+                        }
+                        if (!anyPointerLiftedDuringTap &&
+                            event.pointerCount >= 2 &&
+                            event.pointerCount == multiTapPeakFingers
+                        ) {
                             val (fx, fy, span) = computeFocusAndSpan(event)
                             val moved = hypot(fx - multiTapStartFocusX, fy - multiTapStartFocusY)
                             val spanDelta = abs(span - multiTapStartSpan)
-                            if (moved > multiTapMaxMovePx) multiTapMaxMovePx = moved
                             if (spanDelta > multiTapMaxSpanDeltaPx) multiTapMaxSpanDeltaPx = spanDelta
-                            if (moved > PalmRejectionGuard.TAP_MAX_MOVE_PX ||
-                                spanDelta > PalmRejectionGuard.TAP_MAX_SPAN_DELTA_PX
-                            ) {
+                            if (spanDelta > PalmRejectionGuard.TAP_MAX_SPAN_DELTA_PX) {
                                 multiTapInvalidated = true
                             }
                             if (event.pointerCount == 2 && pinchCandidateAllowed && !viewportBlockedByStylus) {
@@ -446,6 +467,7 @@ class CanvasGestureDetector(
         anyPointerLiftedDuringTap = false
         multiTapInvalidated = false
         pinchCandidateAllowed = false
+        multiTapPointerDownPos.clear()
         gestureStartTimeMs = 0L
     }
 

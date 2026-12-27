@@ -743,6 +743,40 @@ class V054FeaturesTest {
         assertTrue(guard.isValidDoubleTapPair(2, 2, gapBetweenTapsMs = 460L, focusDriftPx = 180f))
         assertFalse("Sub-15ms capacitive chatter must NOT pair", guard.isValidDoubleTapPair(2, 2, gapBetweenTapsMs = 8L, focusDriftPx = 20f))
         assertFalse("Two hand landings >260px apart across page must NOT pair", guard.isValidDoubleTapPair(2, 2, gapBetweenTapsMs = 180L, focusDriftPx = 340f))
+
+        // v0.78: Dedicated 3-finger Redo tolerances allow natural 3-finger landing skew, wider span & slightly longer contact
+        assertTrue(
+            "Natural 3-finger tap with slight finger-arrival skew and wider 3-finger span should pass",
+            guard.isValidMultiFingerTap(
+                fingerCount = 3,
+                tapDurationMs = 360L,
+                firstPointerAgeAtMultiMs = 210L,
+                maxMovePx = 48f,
+                spanPx = 700f,
+                invalidated = false,
+                maxSpanDeltaPx = 50f,
+            ),
+        )
+        assertTrue(
+            "3-finger double-tap Redo pair should match",
+            guard.isValidDoubleTapPair(3, 3, gapBetweenTapsMs = 160L, focusDriftPx = 90f),
+        )
+        assertFalse(
+            "Mismatched 2-finger then 3-finger taps must NOT pair",
+            guard.isValidDoubleTapPair(2, 3, gapBetweenTapsMs = 120L, focusDriftPx = 20f),
+        )
+        assertFalse(
+            "3-finger tap exceeding 380ms duration must be rejected",
+            guard.isValidMultiFingerTap(3, tapDurationMs = 420L, firstPointerAgeAtMultiMs = 80L, maxMovePx = 12f, spanPx = 360f, invalidated = false),
+        )
+        assertFalse(
+            "3-finger tap exceeding 760px span (palm-to-wrist) must be rejected",
+            guard.isValidMultiFingerTap(3, tapDurationMs = 120L, firstPointerAgeAtMultiMs = 60L, maxMovePx = 12f, spanPx = 820f, invalidated = false),
+        )
+        assertFalse(
+            "3-finger tap with sliding finger drift (>72px) must be rejected",
+            guard.isValidMultiFingerTap(3, tapDurationMs = 120L, firstPointerAgeAtMultiMs = 60L, maxMovePx = 95f, spanPx = 360f, invalidated = false),
+        )
     }
 
     // ---- #22: Page Selection Picker Logic & Embedded PDF Bookmarks (/Outlines) ----

@@ -24,6 +24,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.NonNull
@@ -1026,19 +1027,27 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                     kotlin.math.abs(finalViewport.scale - gestureBaseViewport.scale) > 0.005f ||
                         finalViewport.isScaled ||
                         gestureBaseViewport.isScaled
-                val useFullGc = didZoomOrIsZoomed || fullRefreshAfterMotion
+                val didPan =
+                    kotlin.math.hypot(
+                        (finalViewport.offsetX - gestureBaseViewport.offsetX).toDouble(),
+                        (finalViewport.offsetY - gestureBaseViewport.offsetY).toDouble(),
+                    ) > 8.0
+                val needsFullGc = didZoomOrIsZoomed || (splitNotebook != null && didPan)
+                val useFullGc = needsFullGc || fullRefreshAfterMotion
                 if (panPreviewMounted) {
                     applyPanPreviewTransform(finalViewport)
                 }
                 penManager.createObservable()
                     .map { pm ->
-                        pm.commitViewportAndRender(topPane, finalViewport, useFullGc)
+                        // Always update SurfaceView silently underneath viewportPanClip and keep
+                        // hardware PEN_DRAWING paused until AFTER post-motion Regal/GC deghosting!
+                        pm.commitViewportAndRender(topPane, finalViewport, true, false)
                         pm
                     }
                     .subscribe({
                         mainHandler.post {
                             // Drop floating GPU preview AFTER razor-sharp zoomed vector SurfaceView is ready,
-                            // then run ONE crisp GC16 full refresh after zoom (or Regal for 1x scroll).
+                            // then run ONE crisp GC16 full refresh after zoom or Split Screen pan (or Regal for 1x scroll).
                             hideAndRecyclePanPreview()
                             val committedVp = penManager.getViewportState(topPane)
                             syncZoomPill(committedVp)
@@ -1046,7 +1055,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                                 updateContinuousScrollProgressAfterViewport(committedVp)
                             }
                             runPostMotionDeghostCleanup(
-                                forceFullGc = didZoomOrIsZoomed,
+                                forceFullGc = needsFullGc,
                                 surfaceAlreadyUpdated = useFullGc,
                             ) {
                                 if (studyTapeMode) {
@@ -1179,18 +1188,22 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 runCatching { EpdController.clearTransientUpdate(true) }
                 penManager.createObservable()
                     .map { pm ->
+                        pm.setRawDrawingRenderEnabled(false)
                         pm.renderToScreenWithMode(UpdateMode.REGAL)
                         pm
                     }
                     .subscribe({
                         mainHandler.post {
-                            runCatching { EpdController.repaintEveryThing(UpdateMode.REGAL) }
-                            onFinished?.invoke()
+                            runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.REGAL) }
+                            if (onFinished != null) {
+                                // Let Carta 1200 finish the Regal deghost frame before re-arming PEN_DRAWING
+                                mainHandler.postDelayed({ onFinished() }, 95L)
+                            }
                         }
                     }, {
                         it.printStackTrace()
                         mainHandler.post {
-                            runCatching { EpdController.repaintEveryThing(UpdateMode.REGAL) }
+                            runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.REGAL) }
                             onFinished?.invoke()
                         }
                     })
@@ -1250,6 +1263,14 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         }
         binding.btnSidebarClose.setOnClickListener { closeNotebooksSidebar(resumeDrawing = true) }
         binding.sidebarScrim.setOnClickListener { closeNotebooksSidebar(resumeDrawing = true) }
+        binding.btnSidebarSplitSwap.setOnClickListener {
+            closeNotebooksSidebar(resumeDrawing = false)
+            swapSplitTopAndBottom()
+        }
+        binding.btnSidebarSplitExit.setOnClickListener {
+            closeNotebooksSidebar(resumeDrawing = false)
+            closeSplitScreen()
+        }
         binding.btnSidebarFolderUp.setOnClickListener {
             val cur = sidebarActiveFolder
             sidebarActiveFolder = cur?.parentId?.let { pId -> repository.getFolder(pId) }
@@ -1558,7 +1579,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 .subscribe({
                     mainHandler.post {
                         binding.lassoOverlay.finishFloatingDragCleanup()
-                        runPostMotionDeghostCleanup()
+                        runPostMotionDeghostCleanup(surfaceAlreadyUpdated = true)
                     }
                 }, {
                     it.printStackTrace()
@@ -5171,6 +5192,53 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         val padStartPx = (12 * resources.displayMetrics.density).toInt()
         val padEndPx = (8 * resources.displayMetrics.density).toInt()
 
+        // 0. Active Split Screen Summary Card (shows both open panes + Swap / Exit Split)
+        val activeSplitNb = splitNotebook
+        val isSplitActive = activeSplitNb != null
+        if (activeSplitNb != null) {
+            binding.sidebarSplitStatusCard.visibility = View.VISIBLE
+            binding.sidebarSplitDivider.visibility = View.VISIBLE
+            binding.txtSidebarSplitTopTitle.text = activeSplitNb.title
+            binding.txtSidebarSplitTopPage.text = "${splitPageIdx + 1}/${splitPages.size.coerceAtLeast(1)}"
+            binding.txtSidebarSplitBottomTitle.text = notebook?.title ?: "Untitled"
+            binding.txtSidebarSplitBottomPage.text = "${currentPageIdx + 1}/${pages.size.coerceAtLeast(1)}"
+        } else {
+            binding.sidebarSplitStatusCard.visibility = View.GONE
+            binding.sidebarSplitDivider.visibility = View.GONE
+        }
+
+        fun applySplitBadge(badgeView: TextView, isTop: Boolean, isBottom: Boolean, onDarkCard: Boolean, showOpenTag: Boolean) {
+            when {
+                isSplitActive && isTop && isBottom -> {
+                    badgeView.visibility = View.VISIBLE
+                    badgeView.text = "TOP + BOT"
+                    badgeView.setBackgroundResource(if (onDarkCard) R.drawable.bg_editorial_pill_btn else R.drawable.bg_island_active)
+                    badgeView.setTextColor(if (onDarkCard) black else white)
+                }
+                isSplitActive && isTop -> {
+                    badgeView.visibility = View.VISIBLE
+                    badgeView.text = "TOP"
+                    badgeView.setBackgroundResource(if (onDarkCard) R.drawable.bg_editorial_pill_btn else R.drawable.bg_island_active)
+                    badgeView.setTextColor(if (onDarkCard) black else white)
+                }
+                isSplitActive && isBottom -> {
+                    badgeView.visibility = View.VISIBLE
+                    badgeView.text = "BOT"
+                    badgeView.setBackgroundResource(if (onDarkCard) R.drawable.bg_editorial_pill_btn else R.drawable.bg_island_active)
+                    badgeView.setTextColor(if (onDarkCard) black else white)
+                }
+                showOpenTag -> {
+                    badgeView.visibility = View.VISIBLE
+                    badgeView.text = "OPEN"
+                    badgeView.setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+                    badgeView.setTextColor(black)
+                }
+                else -> {
+                    badgeView.visibility = View.GONE
+                }
+            }
+        }
+
         // 1. Open Tabs (Parallel Notebooks)
         val openTabs = OpenNotebooksManager.listOpenTabs()
         binding.txtSidebarOpenHeader.text = "OPEN IN PARALLEL (${openTabs.size})"
@@ -5179,18 +5247,28 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         for (tab in openTabs) {
             val item = ItemSidebarEntryBinding.inflate(layoutInflater, binding.sidebarOpenTabsContainer, false)
             val isCurrent = tab.notebookId == currentNbId
-            val isTopSplit = tab.notebookId == splitNotebook?.id
+            val isTopSplit = tab.notebookId == activeSplitNb?.id
             item.sidebarItemRoot.setBackgroundResource(
-                if (isCurrent) R.drawable.bg_island_active else R.drawable.bg_editorial_tile,
+                when {
+                    isCurrent -> R.drawable.bg_island_active
+                    isTopSplit -> R.drawable.bg_editorial_card_selected
+                    else -> R.drawable.bg_editorial_tile
+                },
             )
             item.sidebarItemRoot.setPadding(padStartPx, 0, padEndPx, 0)
             item.sidebarItemIcon.setImageResource(if (tab.isPdf) R.drawable.ic_pdf else R.drawable.ic_note)
             item.sidebarItemIcon.setColorFilter(if (isCurrent) white else black)
             item.sidebarItemTitle.text = tab.title
             item.sidebarItemTitle.setTextColor(if (isCurrent) white else black)
-            val splitTag = if (isTopSplit) "  •  Top Split" else ""
-            item.sidebarItemSubtitle.text = "Page ${tab.currentPageIndex + 1} / ${tab.pageCount}$splitTag"
+            item.sidebarItemSubtitle.text = "Page ${tab.currentPageIndex + 1} / ${tab.pageCount}"
             item.sidebarItemSubtitle.setTextColor(if (isCurrent) 0xFFDDDDDD.toInt() else muted)
+            applySplitBadge(
+                badgeView = item.sidebarItemBadge,
+                isTop = isTopSplit,
+                isBottom = isCurrent,
+                onDarkCard = isCurrent,
+                showOpenTag = false,
+            )
 
             item.sidebarItemRoot.setOnClickListener {
                 if (isCurrent) {
@@ -5268,17 +5346,24 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             val item = ItemSidebarEntryBinding.inflate(layoutInflater, binding.sidebarLibraryContainer, false)
             val alreadyOpen = nb.id in openIds
             val isBottomActive = nb.id == currentNbId
-            val isTopSplit = nb.id == splitNotebook?.id
+            val isTopSplit = nb.id == activeSplitNb?.id
+            val isActiveSplitMember = isSplitActive && (isBottomActive || isTopSplit)
+            item.sidebarItemRoot.setBackgroundResource(
+                if (isActiveSplitMember) R.drawable.bg_editorial_card_selected else R.drawable.bg_editorial_tile,
+            )
+            item.sidebarItemRoot.setPadding(padStartPx, 0, padEndPx, 0)
             item.sidebarItemIcon.setImageResource(if (nb.isPdfNotebook) R.drawable.ic_pdf else R.drawable.ic_note)
             item.sidebarItemIcon.setColorFilter(black)
             item.sidebarItemTitle.text = nb.title
             val kind = if (nb.isPdfNotebook) "PDF" else CustomTemplateStore.getDisplayLabel(this, nb.defaultTemplate, nb.defaultCustomTemplateId)
-            val statusTag = when {
-                isTopSplit -> "  •  Top Split"
-                alreadyOpen -> "  •  Open"
-                else -> ""
-            }
-            item.sidebarItemSubtitle.text = "$kind  •  ${nb.pageCount}p$statusTag"
+            item.sidebarItemSubtitle.text = "$kind  •  ${nb.pageCount}p"
+            applySplitBadge(
+                badgeView = item.sidebarItemBadge,
+                isTop = isTopSplit,
+                isBottom = isBottomActive,
+                onDarkCard = false,
+                showOpenTag = alreadyOpen && !isActiveSplitMember,
+            )
             item.sidebarItemAction.visibility = View.GONE
             item.sidebarItemSplit.visibility = View.VISIBLE
             item.sidebarItemSplit.setColorFilter(black)
@@ -6436,11 +6521,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         ) {
             penManager.createObservable()
                 .map { pm -> pm.tryScribbleEraseOrCommitShape(pagePoints, shape) }
-                .subscribe({ erased ->
-                    if (erased) {
-                        mainHandler.post { showQuickTopBarBadge("Erased ✓") }
-                    }
-                }, { it.printStackTrace() })
+                .subscribe({ }, { it.printStackTrace() })
             return
         }
         val request = AddShapeRequest(penManager)

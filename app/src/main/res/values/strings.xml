@@ -7,7 +7,7 @@
     <string name="eraser_width">Eraser width</string>
     <string name="erase_track">Erasing track</string>
     <string name="erase_track_area">Show lasso track</string>
-    <string name="erase_track_move">Show move eraser track</string>
+    <string name="erase_track_move">Show partial eraser track</string>
     <string name="erase_track_stroke">Show stroke eraser track</string>
     <string name="erase_track_app_layer_hint"> (app preview)</string>
     <string name="pen_up_refresh">Pen-Up</string>
@@ -43,7 +43,7 @@
     <string name="texture_1">Texture 1</string>
     <string name="texture_2">Texture 2</string>
 
-    <string name="move_eraser">Move</string>
+    <string name="move_eraser">Partial</string>
     <string name="area_eraser">Lasso</string>
     <string name="stroke_eraser">Stroke</string>
 

@@ -52,11 +52,14 @@ object PalmRejectionGuard {
     /** Calibrated bounds for deliberate 2/3-finger double-tap Undo/Redo (responsive yet palm-safe). */
     const val TAP_MIN_DURATION_MS = 10L
     const val TAP_MAX_DURATION_MS = 320L
+    const val TAP_MAX_DURATION_3F_MS = 380L
     const val TAP_MAX_SYNCHRONY_SKEW_MS = 180L
+    const val TAP_MAX_SYNCHRONY_SKEW_3F_MS = 230L
     const val TAP_MAX_MOVE_PX = 72f
     const val TAP_MAX_SPAN_DELTA_PX = 96f
     const val TAP_MIN_SPAN_PX = 55f
     const val TAP_MAX_SPAN_PX = 640f
+    const val TAP_MAX_SPAN_3F_PX = 760f
     const val DOUBLE_TAP_MIN_GAP_MS = 15L
     const val DOUBLE_TAP_MAX_GAP_MS = 520L
     const val DOUBLE_TAP_MAX_DRIFT_PX = 260f
@@ -179,11 +182,14 @@ object PalmRejectionGuard {
     ): Boolean {
         if (invalidated) return false
         if (fingerCount !in 2..3) return false
-        if (tapDurationMs !in TAP_MIN_DURATION_MS..TAP_MAX_DURATION_MS) return false
-        if (firstPointerAgeAtMultiMs !in 0L..TAP_MAX_SYNCHRONY_SKEW_MS) return false
+        val maxDuration = if (fingerCount == 3) TAP_MAX_DURATION_3F_MS else TAP_MAX_DURATION_MS
+        val maxSkew = if (fingerCount == 3) TAP_MAX_SYNCHRONY_SKEW_3F_MS else TAP_MAX_SYNCHRONY_SKEW_MS
+        val maxSpan = if (fingerCount == 3) TAP_MAX_SPAN_3F_PX else TAP_MAX_SPAN_PX
+        if (tapDurationMs !in TAP_MIN_DURATION_MS..maxDuration) return false
+        if (firstPointerAgeAtMultiMs !in 0L..maxSkew) return false
         if (!maxMovePx.isFinite() || maxMovePx > TAP_MAX_MOVE_PX) return false
         if (!maxSpanDeltaPx.isFinite() || maxSpanDeltaPx > TAP_MAX_SPAN_DELTA_PX) return false
-        if (!spanPx.isFinite() || spanPx !in TAP_MIN_SPAN_PX..TAP_MAX_SPAN_PX) return false
+        if (!spanPx.isFinite() || spanPx !in TAP_MIN_SPAN_PX..maxSpan) return false
         return true
     }
 

@@ -1074,7 +1074,7 @@ public class PenManager {
         }
         clearImageBitmapCache();
         redrawAllShapesToBitmap();
-        renderToScreen();
+        renderToScreenSuppressingIntermediatePost();
         if (shapesChanged) {
             recordHistoryBeforeMutation(before);
         }
@@ -1412,6 +1412,14 @@ public class PenManager {
     public void commitViewportAndRender(boolean topPane,
                                         @NonNull ViewportState nextViewport,
                                         boolean suppressIntermediatePost) {
+        commitViewportAndRender(topPane, nextViewport, suppressIntermediatePost, true);
+    }
+
+    @WorkerThread
+    public void commitViewportAndRender(boolean topPane,
+                                        @NonNull ViewportState nextViewport,
+                                        boolean suppressIntermediatePost,
+                                        boolean resumePenAfter) {
         int fullW = getCanvasWidth();
         int fullH = getCanvasHeight();
         Rect paneRect = getPaneRect(topPane);
@@ -1431,7 +1439,9 @@ public class PenManager {
         } else {
             renderToScreen();
         }
-        applyErasePenParams();
+        if (resumePenAfter) {
+            applyErasePenParams();
+        }
     }
 
     public boolean canUndo() {
