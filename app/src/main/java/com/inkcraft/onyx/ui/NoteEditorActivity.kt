@@ -5693,7 +5693,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
     private fun getSplitBottomBarHeightPx(): Int {
         return binding.splitBottomPane.height.takeIf { it > 0 }
-            ?: (49 * resources.displayMetrics.density).toInt()
+            ?: (38.5f * resources.displayMetrics.density).toInt()
     }
 
     private fun getSplitCanvasHeightPx(): Int {
