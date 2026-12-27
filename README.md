@@ -48,6 +48,6 @@ A free, open-source, zero-latency handwriting and PDF annotation notebook built 
 
 ## License & Disclaimer
 
-Released under the **[MIT License](LICENSE)** — free and open source for everyone.
+Released under the **[Mozilla Public License 2.0 (MPL-2.0)](LICENSE)** — free and open source for everyone.
 
 *Disclaimer: Notes Alternative is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Onyx International Inc. / BOOX.*
