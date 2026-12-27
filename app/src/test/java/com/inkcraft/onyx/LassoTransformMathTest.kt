@@ -346,4 +346,116 @@ class LassoTransformMathTest {
             ),
         )
     }
+
+    @Test
+    fun edgeStretchHandlesHitTestCleanlyAndKeepRotateAndFingerSafe() {
+        val boxL = 300f
+        val boxT = 500f
+        val boxR = 700f
+        val boxB = 800f
+        val rotX = 500f
+        val rotY = boxT - 64f
+        val r = 56f
+
+        // Stylus hits all 4 edge midpoint stretch pills cleanly
+        assertEquals(
+            LassoTransformMath.SelectionHitZone.RESIZE_TOP,
+            LassoTransformMath.hitTestSelectionBounds(500f, boxT, boxL, boxT, boxR, boxB, rotX, rotY, r, allowResizeAndRotate = true, allowEdgeStretch = true),
+        )
+        assertEquals(
+            LassoTransformMath.SelectionHitZone.RESIZE_BOTTOM,
+            LassoTransformMath.hitTestSelectionBounds(500f, boxB, boxL, boxT, boxR, boxB, rotX, rotY, r, allowResizeAndRotate = true, allowEdgeStretch = true),
+        )
+        assertEquals(
+            LassoTransformMath.SelectionHitZone.RESIZE_LEFT,
+            LassoTransformMath.hitTestSelectionBounds(boxL, 650f, boxL, boxT, boxR, boxB, rotX, rotY, r, allowResizeAndRotate = true, allowEdgeStretch = true),
+        )
+        assertEquals(
+            LassoTransformMath.SelectionHitZone.RESIZE_RIGHT,
+            LassoTransformMath.hitTestSelectionBounds(boxR, 650f, boxL, boxT, boxR, boxB, rotX, rotY, r, allowResizeAndRotate = true, allowEdgeStretch = true),
+        )
+        // Rotate handle stays cleanly separated above the top edge pill
+        assertEquals(
+            LassoTransformMath.SelectionHitZone.ROTATE,
+            LassoTransformMath.hitTestSelectionBounds(rotX, rotY, boxL, boxT, boxR, boxB, rotX, rotY, r, allowResizeAndRotate = true, allowEdgeStretch = true),
+        )
+        // Corners remain proportional resize handles
+        assertEquals(
+            LassoTransformMath.SelectionHitZone.RESIZE_TR,
+            LassoTransformMath.hitTestSelectionBounds(boxR, boxT, boxL, boxT, boxR, boxB, rotX, rotY, r, allowResizeAndRotate = true, allowEdgeStretch = true),
+        )
+        // Finger touch NEVER triggers edge stretch (inside/edge moves; outer edge halo is blocked)
+        assertEquals(
+            LassoTransformMath.SelectionHitZone.MOVE,
+            LassoTransformMath.hitTestSelectionBounds(boxR, 650f, boxL, boxT, boxR, boxB, rotX, rotY, r, allowResizeAndRotate = false, allowEdgeStretch = true),
+        )
+        assertEquals(
+            LassoTransformMath.SelectionHitZone.BLOCKED_HANDLE,
+            LassoTransformMath.hitTestSelectionBounds(boxR + 36f, 650f, boxL, boxT, boxR, boxB, rotX, rotY, r, allowResizeAndRotate = false, allowEdgeStretch = true),
+        )
+        // Thin horizontal shape suppresses Left/Right edge handles while keeping Top/Bottom active
+        assertEquals(
+            LassoTransformMath.SelectionHitZone.RESIZE_TOP,
+            LassoTransformMath.hitTestSelectionBounds(500f, 500f, 300f, 500f, 700f, 550f, 500f, 436f, r, allowResizeAndRotate = true, allowEdgeStretch = true),
+        )
+        assertEquals(
+            LassoTransformMath.SelectionHitZone.RESIZE_TL,
+            LassoTransformMath.hitTestSelectionBounds(300f, 520f, 300f, 500f, 700f, 550f, 500f, 436f, r, allowResizeAndRotate = true, allowEdgeStretch = true),
+        )
+    }
+
+    @Test
+    fun computeEdgeStretchScaleTransformsWidthAndHeightIndependently() {
+        // Stretch right edge from 200px wide to 500px wide -> scaleX = 2.5, scaleY = 1.0
+        val (rx, ry) = LassoTransformMath.computeEdgeStretchScale(
+            zone = LassoTransformMath.SelectionHitZone.RESIZE_RIGHT,
+            pointerPageX = 600f,
+            pointerPageY = 500f,
+            origLeft = 100f,
+            origTop = 200f,
+            origRight = 300f,
+            origBottom = 400f,
+        )
+        assertEquals(2.5f, rx, 0.001f)
+        assertEquals(1.0f, ry, 0.001f)
+
+        // Pull left edge inward from 200px wide to 100px wide -> scaleX = 0.5, scaleY = 1.0
+        val (lx, ly) = LassoTransformMath.computeEdgeStretchScale(
+            zone = LassoTransformMath.SelectionHitZone.RESIZE_LEFT,
+            pointerPageX = 200f,
+            pointerPageY = 300f,
+            origLeft = 100f,
+            origTop = 200f,
+            origRight = 300f,
+            origBottom = 400f,
+        )
+        assertEquals(0.5f, lx, 0.001f)
+        assertEquals(1.0f, ly, 0.001f)
+
+        // Pull bottom edge down from 200px tall to 350px tall -> scaleX = 1.0, scaleY = 1.75
+        val (bx, by) = LassoTransformMath.computeEdgeStretchScale(
+            zone = LassoTransformMath.SelectionHitZone.RESIZE_BOTTOM,
+            pointerPageX = 250f,
+            pointerPageY = 550f,
+            origLeft = 100f,
+            origTop = 200f,
+            origRight = 300f,
+            origBottom = 400f,
+        )
+        assertEquals(1.0f, bx, 0.001f)
+        assertEquals(1.75f, by, 0.001f)
+
+        // Drag top edge past bottom edge -> clamps safely to minSpan/minScale without inverting
+        val (tx, ty) = LassoTransformMath.computeEdgeStretchScale(
+            zone = LassoTransformMath.SelectionHitZone.RESIZE_TOP,
+            pointerPageX = 200f,
+            pointerPageY = 600f,
+            origLeft = 100f,
+            origTop = 200f,
+            origRight = 300f,
+            origBottom = 400f,
+        )
+        assertEquals(1.0f, tx, 0.001f)
+        assertEquals(0.14f, ty, 0.001f)
+    }
 }

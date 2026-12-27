@@ -226,6 +226,8 @@ object LassoTransformMath {
         }
     }
 
+    const val MIN_EDGE_HANDLE_SPAN_PX = 96f
+
     enum class SelectionHitZone {
         NONE,
         MOVE,
@@ -233,8 +235,53 @@ object LassoTransformMath {
         RESIZE_TR,
         RESIZE_BL,
         RESIZE_BR,
+        RESIZE_TOP,
+        RESIZE_BOTTOM,
+        RESIZE_LEFT,
+        RESIZE_RIGHT,
         ROTATE,
         BLOCKED_HANDLE,
+    }
+
+    /**
+     * Computes independent `(scaleX, scaleY)` for dragging one of the 4 edge midpoint handles
+     * while keeping the opposite edge anchored. Clamps the resulting span to [minSpanPx] and
+     * scale factor to `[minScale, maxScale]` so dragging past the opposite edge never inverts
+     * or collapses the shape.
+     */
+    fun computeEdgeStretchScale(
+        zone: SelectionHitZone,
+        pointerPageX: Float,
+        pointerPageY: Float,
+        origLeft: Float,
+        origTop: Float,
+        origRight: Float,
+        origBottom: Float,
+        minSpanPx: Float = 28f,
+        minScale: Float = 0.12f,
+        maxScale: Float = 8.0f,
+    ): Pair<Float, Float> {
+        val origW = (origRight - origLeft).coerceAtLeast(minSpanPx)
+        val origH = (origBottom - origTop).coerceAtLeast(minSpanPx)
+        return when (zone) {
+            SelectionHitZone.RESIZE_RIGHT -> {
+                val curW = (pointerPageX - origLeft).coerceAtLeast(minSpanPx)
+                (curW / origW).coerceIn(minScale, maxScale) to 1f
+            }
+            SelectionHitZone.RESIZE_LEFT -> {
+                val curW = (origRight - pointerPageX).coerceAtLeast(minSpanPx)
+                (curW / origW).coerceIn(minScale, maxScale) to 1f
+            }
+            SelectionHitZone.RESIZE_BOTTOM -> {
+                val curH = (pointerPageY - origTop).coerceAtLeast(minSpanPx)
+                1f to (curH / origH).coerceIn(minScale, maxScale)
+            }
+            SelectionHitZone.RESIZE_TOP -> {
+                val curH = (origBottom - pointerPageY).coerceAtLeast(minSpanPx)
+                1f to (curH / origH).coerceIn(minScale, maxScale)
+            }
+            else -> 1f to 1f
+        }
     }
 
     /**
@@ -242,13 +289,15 @@ object LassoTransformMath {
      * coordinates ([sx], [sy]).
      *
      * - When [allowResizeAndRotate] is `true` (EMR stylus / eraser): rotation handle, 4 corner
-     *   resize handles, and interior move all work as usual.
+     *   proportional resize handles, optional 4 side-edge stretch handles (when [allowEdgeStretch]
+     *   is `true` and the corresponding side span is at least [minEdgeHandleSpanPx]), and interior
+     *   move are resolved using nearest-handle priority so adjacent handles never conflict.
      * - When [allowResizeAndRotate] is `false` (finger touch): ONLY moving is allowed. Touching
      *   inside the box (including a comfortable [fingerMoveEdgeSlop] halo around edges/corners so
      *   small selections are effortless to drag with a fingertip) resolves to [SelectionHitZone.MOVE].
-     *   Touching the outer rotation handle or outer corner handle halo resolves to
-     *   [SelectionHitZone.BLOCKED_HANDLE] so fingers never resize, rotate, or accidentally dismiss
-     *   the selection; tapping empty paper outside returns [SelectionHitZone.NONE].
+     *   Touching the outer rotation handle or outer resize handle halo resolves to
+     *   [SelectionHitZone.BLOCKED_HANDLE] so fingers never resize, stretch, rotate, or accidentally
+     *   dismiss the selection; tapping empty paper outside returns [SelectionHitZone.NONE].
      */
     fun hitTestSelectionBounds(
         sx: Float,
@@ -262,23 +311,54 @@ object LassoTransformMath {
         handleHitRadius: Float,
         allowResizeAndRotate: Boolean,
         fingerMoveEdgeSlop: Float = 24f,
+        allowEdgeStretch: Boolean = false,
+        minEdgeHandleSpanPx: Float = MIN_EDGE_HANDLE_SPAN_PX,
     ): SelectionHitZone {
-        val hitRotate = hypot(sx - rotateHandleX, sy - rotateHandleY) <= handleHitRadius
-        val hitTl = hypot(sx - boxLeft, sy - boxTop) <= handleHitRadius
-        val hitTr = hypot(sx - boxRight, sy - boxTop) <= handleHitRadius
-        val hitBl = hypot(sx - boxLeft, sy - boxBottom) <= handleHitRadius
-        val hitBr = hypot(sx - boxRight, sy - boxBottom) <= handleHitRadius
+        val boxW = (boxRight - boxLeft).coerceAtLeast(0f)
+        val boxH = (boxBottom - boxTop).coerceAtLeast(0f)
+        val cx = (boxLeft + boxRight) * 0.5f
+        val cy = (boxTop + boxBottom) * 0.5f
+        val showTopBottomEdges = allowEdgeStretch && boxW >= minEdgeHandleSpanPx
+        val showLeftRightEdges = allowEdgeStretch && boxH >= minEdgeHandleSpanPx
+
+        val distRotate = hypot(sx - rotateHandleX, sy - rotateHandleY)
+        val distTl = hypot(sx - boxLeft, sy - boxTop)
+        val distTr = hypot(sx - boxRight, sy - boxTop)
+        val distBl = hypot(sx - boxLeft, sy - boxBottom)
+        val distBr = hypot(sx - boxRight, sy - boxBottom)
+
+        val tbHitRadius = minOf(handleHitRadius, boxW * 0.38f)
+        val lrHitRadius = minOf(handleHitRadius, boxH * 0.38f)
+        val distTop = if (showTopBottomEdges) hypot(sx - cx, sy - boxTop) else Float.MAX_VALUE
+        val distBottom = if (showTopBottomEdges) hypot(sx - cx, sy - boxBottom) else Float.MAX_VALUE
+        val distLeft = if (showLeftRightEdges) hypot(sx - boxLeft, sy - cy) else Float.MAX_VALUE
+        val distRight = if (showLeftRightEdges) hypot(sx - boxRight, sy - cy) else Float.MAX_VALUE
 
         if (allowResizeAndRotate) {
-            return when {
-                hitRotate -> SelectionHitZone.ROTATE
-                hitTl -> SelectionHitZone.RESIZE_TL
-                hitTr -> SelectionHitZone.RESIZE_TR
-                hitBl -> SelectionHitZone.RESIZE_BL
-                hitBr -> SelectionHitZone.RESIZE_BR
-                sx in boxLeft..boxRight && sy in boxTop..boxBottom -> SelectionHitZone.MOVE
-                else -> SelectionHitZone.NONE
+            var bestZone = SelectionHitZone.NONE
+            var bestDist = Float.MAX_VALUE
+            fun consider(zone: SelectionHitZone, dist: Float, radius: Float) {
+                if (dist <= radius && dist < bestDist) {
+                    bestDist = dist
+                    bestZone = zone
+                }
             }
+            consider(SelectionHitZone.ROTATE, distRotate, handleHitRadius)
+            consider(SelectionHitZone.RESIZE_TL, distTl, handleHitRadius)
+            consider(SelectionHitZone.RESIZE_TR, distTr, handleHitRadius)
+            consider(SelectionHitZone.RESIZE_BL, distBl, handleHitRadius)
+            consider(SelectionHitZone.RESIZE_BR, distBr, handleHitRadius)
+            if (showTopBottomEdges) {
+                consider(SelectionHitZone.RESIZE_TOP, distTop, tbHitRadius)
+                consider(SelectionHitZone.RESIZE_BOTTOM, distBottom, tbHitRadius)
+            }
+            if (showLeftRightEdges) {
+                consider(SelectionHitZone.RESIZE_LEFT, distLeft, lrHitRadius)
+                consider(SelectionHitZone.RESIZE_RIGHT, distRight, lrHitRadius)
+            }
+            if (bestZone != SelectionHitZone.NONE) return bestZone
+            if (sx in boxLeft..boxRight && sy in boxTop..boxBottom) return SelectionHitZone.MOVE
+            return SelectionHitZone.NONE
         }
 
         val slop = fingerMoveEdgeSlop.coerceAtLeast(0f)
@@ -287,7 +367,14 @@ object LassoTransformMath {
         ) {
             return SelectionHitZone.MOVE
         }
-        if (hitRotate || hitTl || hitTr || hitBl || hitBr) {
+        val hitAnyHandle = distRotate <= handleHitRadius ||
+            distTl <= handleHitRadius ||
+            distTr <= handleHitRadius ||
+            distBl <= handleHitRadius ||
+            distBr <= handleHitRadius ||
+            (showTopBottomEdges && (distTop <= tbHitRadius || distBottom <= tbHitRadius)) ||
+            (showLeftRightEdges && (distLeft <= lrHitRadius || distRight <= lrHitRadius))
+        if (hitAnyHandle) {
             return SelectionHitZone.BLOCKED_HANDLE
         }
         return SelectionHitZone.NONE

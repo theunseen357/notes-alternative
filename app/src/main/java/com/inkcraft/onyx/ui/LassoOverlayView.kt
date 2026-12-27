@@ -86,7 +86,22 @@ class LassoOverlayView @JvmOverloads constructor(
         PUSH_SPACE,
     }
 
-    private enum class DragMode { NONE, MOVE, RESIZE_TL, RESIZE_TR, RESIZE_BL, RESIZE_BR, ROTATE, DRAW_BOX, PUSH_SPACE, DRAW_FREEHAND }
+    private enum class DragMode {
+        NONE,
+        MOVE,
+        RESIZE_TL,
+        RESIZE_TR,
+        RESIZE_BL,
+        RESIZE_BR,
+        RESIZE_TOP,
+        RESIZE_BOTTOM,
+        RESIZE_LEFT,
+        RESIZE_RIGHT,
+        ROTATE,
+        DRAW_BOX,
+        PUSH_SPACE,
+        DRAW_FREEHAND,
+    }
 
     private var inputMode: LassoInputMode = LassoInputMode.FREEHAND
     private var viewport = ViewportState.IDENTITY
@@ -182,7 +197,8 @@ class LassoOverlayView @JvmOverloads constructor(
     private var lastGhostUpdateUptimeMs = 0L
     private var lastGhostAppliedTx = 0f
     private var lastGhostAppliedTy = 0f
-    private var lastGhostAppliedScale = 1f
+    private var lastGhostAppliedScaleX = 1f
+    private var lastGhostAppliedScaleY = 1f
     private var lastGhostAppliedRot = 0f
 
     fun attachDragGhostView(ghost: ImageView) {
@@ -1309,11 +1325,17 @@ class LassoOverlayView @JvmOverloads constructor(
         if (selectedIsOval && selScreen.width() >= 24f && selScreen.height() >= 24f) {
             drawOvalCenterGuides(c, selScreen)
         }
-        val r = HANDLE_HALF
-        drawHandle(c, boxRect.left, boxRect.top, r)
-        drawHandle(c, boxRect.right, boxRect.top, r)
-        drawHandle(c, boxRect.left, boxRect.bottom, r)
-        drawHandle(c, boxRect.right, boxRect.bottom, r)
+        val isEdgeStretch = dragMode == DragMode.RESIZE_TOP ||
+            dragMode == DragMode.RESIZE_BOTTOM ||
+            dragMode == DragMode.RESIZE_LEFT ||
+            dragMode == DragMode.RESIZE_RIGHT
+        if (!isEdgeStretch) {
+            val r = HANDLE_HALF
+            drawHandle(c, boxRect.left, boxRect.top, r)
+            drawHandle(c, boxRect.right, boxRect.top, r)
+            drawHandle(c, boxRect.left, boxRect.bottom, r)
+            drawHandle(c, boxRect.right, boxRect.bottom, r)
+        }
         c.restore()
 
         dragGhostBitmap = bmp
@@ -1336,7 +1358,8 @@ class LassoOverlayView @JvmOverloads constructor(
         lastGhostUpdateUptimeMs = 0L
         lastGhostAppliedTx = 0f
         lastGhostAppliedTy = 0f
-        lastGhostAppliedScale = 1f
+        lastGhostAppliedScaleX = 1f
+        lastGhostAppliedScaleY = 1f
         lastGhostAppliedRot = 0f
         return true
     }
@@ -1501,12 +1524,26 @@ class LassoOverlayView @JvmOverloads constructor(
         } else {
             canvas.drawRect(screenBox, if (hasActiveLiveTransform()) previewBoxPaint else boxPaint)
 
+            val showEdgeHandles = supportsEdgeStretchHandles()
+            val showTopBottom = showEdgeHandles && screenBox.width() >= LassoTransformMath.MIN_EDGE_HANDLE_SPAN_PX
+            val showLeftRight = showEdgeHandles && screenBox.height() >= LassoTransformMath.MIN_EDGE_HANDLE_SPAN_PX
+
+            drawRotateHandle(canvas, screenBox, hasTopBottomEdgeHandles = showTopBottom)
+
+            if (showTopBottom) {
+                drawEdgeHandle(canvas, screenBox.centerX(), screenBox.top, horizontal = true)
+                drawEdgeHandle(canvas, screenBox.centerX(), screenBox.bottom, horizontal = true)
+            }
+            if (showLeftRight) {
+                drawEdgeHandle(canvas, screenBox.left, screenBox.centerY(), horizontal = false)
+                drawEdgeHandle(canvas, screenBox.right, screenBox.centerY(), horizontal = false)
+            }
+
             val r = HANDLE_HALF
             drawHandle(canvas, screenBox.left, screenBox.top, r)
             drawHandle(canvas, screenBox.right, screenBox.top, r)
             drawHandle(canvas, screenBox.left, screenBox.bottom, r)
             drawHandle(canvas, screenBox.right, screenBox.bottom, r)
-            drawRotateHandle(canvas, screenBox)
         }
         canvas.restoreToCount(boxSave)
     }
@@ -1514,6 +1551,15 @@ class LassoOverlayView @JvmOverloads constructor(
     private fun drawHandle(canvas: Canvas, cx: Float, cy: Float, r: Float) {
         canvas.drawRect(cx - r, cy - r, cx + r, cy + r, handleFill)
         canvas.drawRect(cx - r, cy - r, cx + r, cy + r, handleStroke)
+    }
+
+    private fun drawEdgeHandle(canvas: Canvas, cx: Float, cy: Float, horizontal: Boolean) {
+        val hw = if (horizontal) EDGE_HANDLE_LONG_HALF else EDGE_HANDLE_THICK_HALF
+        val hh = if (horizontal) EDGE_HANDLE_THICK_HALF else EDGE_HANDLE_LONG_HALF
+        val corner = EDGE_HANDLE_THICK_HALF
+        val rect = RectF(cx - hw, cy - hh, cx + hw, cy + hh)
+        canvas.drawRoundRect(rect, corner, corner, rotateHandleFill)
+        canvas.drawRoundRect(rect, corner, corner, rotateHandleStroke)
     }
 
     private fun drawOvalCenterGuides(canvas: Canvas, ovalBounds: RectF) {
@@ -1534,10 +1580,24 @@ class LassoOverlayView @JvmOverloads constructor(
         return cx to cy
     }
 
-    private fun drawRotateHandle(canvas: Canvas, screenBox: RectF) {
+    private fun drawRotateHandle(
+        canvas: Canvas,
+        screenBox: RectF,
+        hasTopBottomEdgeHandles: Boolean = false,
+    ) {
         val (rx, ry) = computeRotateHandleCenter(screenBox)
-        val stemStartY = if (ry < screenBox.top) screenBox.top else screenBox.bottom
-        canvas.drawLine(rx, stemStartY, rx, ry, rotateHandleStroke)
+        val pillOffset = if (hasTopBottomEdgeHandles) EDGE_HANDLE_THICK_HALF else 0f
+        val stemStartY = if (ry < screenBox.top) {
+            screenBox.top - pillOffset
+        } else {
+            screenBox.bottom + pillOffset
+        }
+        val stemEndY = if (ry < screenBox.top) {
+            ry + ROTATE_HANDLE_RADIUS
+        } else {
+            ry - ROTATE_HANDLE_RADIUS
+        }
+        canvas.drawLine(rx, stemStartY, rx, stemEndY, rotateHandleStroke)
         canvas.drawCircle(rx, ry, ROTATE_HANDLE_RADIUS, rotateHandleFill)
         canvas.drawCircle(rx, ry, ROTATE_HANDLE_RADIUS, rotateHandleStroke)
         // Crisp inner rotation arc + indicator dot so the handle is unmistakable on E-Ink
@@ -1926,6 +1986,10 @@ class LassoOverlayView @JvmOverloads constructor(
                         DragMode.RESIZE_TR -> { anchorPageX = origBounds.left; anchorPageY = origBounds.bottom }
                         DragMode.RESIZE_BL -> { anchorPageX = origBounds.right; anchorPageY = origBounds.top }
                         DragMode.RESIZE_BR -> { anchorPageX = origBounds.left; anchorPageY = origBounds.top }
+                        DragMode.RESIZE_TOP -> { anchorPageX = origBounds.centerX(); anchorPageY = origBounds.bottom }
+                        DragMode.RESIZE_BOTTOM -> { anchorPageX = origBounds.centerX(); anchorPageY = origBounds.top }
+                        DragMode.RESIZE_LEFT -> { anchorPageX = origBounds.right; anchorPageY = origBounds.centerY() }
+                        DragMode.RESIZE_RIGHT -> { anchorPageX = origBounds.left; anchorPageY = origBounds.centerY() }
                         DragMode.ROTATE -> {
                             anchorPageX = origBounds.centerX()
                             anchorPageY = origBounds.centerY()
@@ -2025,13 +2089,53 @@ class LassoOverlayView @JvmOverloads constructor(
                         if (floatingDragging) {
                             val now = SystemClock.uptimeMillis()
                             if (now - lastGhostUpdateUptimeMs >= GHOST_MOVE_INTERVAL_MS &&
-                                abs(uniform - lastGhostAppliedScale) >= 0.01f
+                                (abs(uniform - lastGhostAppliedScaleX) >= 0.01f ||
+                                    abs(uniform - lastGhostAppliedScaleY) >= 0.01f)
                             ) {
                                 lastGhostUpdateUptimeMs = now
-                                lastGhostAppliedScale = uniform
+                                lastGhostAppliedScaleX = uniform
+                                lastGhostAppliedScaleY = uniform
                                 dragGhostView?.let { g ->
                                     g.scaleX = uniform
                                     g.scaleY = uniform
+                                }
+                                if (!surfaceLiftedForDrag) invalidate()
+                            }
+                        } else {
+                            invalidate()
+                        }
+                    }
+
+                    DragMode.RESIZE_TOP, DragMode.RESIZE_BOTTOM, DragMode.RESIZE_LEFT, DragMode.RESIZE_RIGHT -> {
+                        val zone = when (dragMode) {
+                            DragMode.RESIZE_TOP -> LassoTransformMath.SelectionHitZone.RESIZE_TOP
+                            DragMode.RESIZE_BOTTOM -> LassoTransformMath.SelectionHitZone.RESIZE_BOTTOM
+                            DragMode.RESIZE_LEFT -> LassoTransformMath.SelectionHitZone.RESIZE_LEFT
+                            else -> LassoTransformMath.SelectionHitZone.RESIZE_RIGHT
+                        }
+                        val (sxScale, syScale) = LassoTransformMath.computeEdgeStretchScale(
+                            zone = zone,
+                            pointerPageX = px,
+                            pointerPageY = py,
+                            origLeft = origBounds.left,
+                            origTop = origBounds.top,
+                            origRight = origBounds.right,
+                            origBottom = origBounds.bottom,
+                        )
+                        liveScaleX = sxScale
+                        liveScaleY = syScale
+                        if (floatingDragging) {
+                            val now = SystemClock.uptimeMillis()
+                            if (now - lastGhostUpdateUptimeMs >= GHOST_MOVE_INTERVAL_MS &&
+                                (abs(sxScale - lastGhostAppliedScaleX) >= 0.01f ||
+                                    abs(syScale - lastGhostAppliedScaleY) >= 0.01f)
+                            ) {
+                                lastGhostUpdateUptimeMs = now
+                                lastGhostAppliedScaleX = sxScale
+                                lastGhostAppliedScaleY = syScale
+                                dragGhostView?.let { g ->
+                                    g.scaleX = sxScale
+                                    g.scaleY = syScale
                                 }
                                 if (!surfaceLiftedForDrag) invalidate()
                             }
@@ -2317,6 +2421,10 @@ class LassoOverlayView @JvmOverloads constructor(
         )
     }
 
+    private fun supportsEdgeStretchHandles(): Boolean {
+        return selectedShapeIndices.isNotEmpty() && selectedImageIds.isEmpty()
+    }
+
     private fun hitTestSelection(
         sx: Float,
         sy: Float,
@@ -2340,6 +2448,7 @@ class LassoOverlayView @JvmOverloads constructor(
             handleHitRadius = HANDLE_HIT_RADIUS,
             allowResizeAndRotate = allowResizeAndRotate,
             fingerMoveEdgeSlop = FINGER_MOVE_EDGE_SLOP_PX,
+            allowEdgeStretch = supportsEdgeStretchHandles(),
         )
     }
 
@@ -2349,6 +2458,10 @@ class LassoOverlayView @JvmOverloads constructor(
         LassoTransformMath.SelectionHitZone.RESIZE_TR -> DragMode.RESIZE_TR
         LassoTransformMath.SelectionHitZone.RESIZE_BL -> DragMode.RESIZE_BL
         LassoTransformMath.SelectionHitZone.RESIZE_BR -> DragMode.RESIZE_BR
+        LassoTransformMath.SelectionHitZone.RESIZE_TOP -> DragMode.RESIZE_TOP
+        LassoTransformMath.SelectionHitZone.RESIZE_BOTTOM -> DragMode.RESIZE_BOTTOM
+        LassoTransformMath.SelectionHitZone.RESIZE_LEFT -> DragMode.RESIZE_LEFT
+        LassoTransformMath.SelectionHitZone.RESIZE_RIGHT -> DragMode.RESIZE_RIGHT
         LassoTransformMath.SelectionHitZone.ROTATE -> DragMode.ROTATE
         LassoTransformMath.SelectionHitZone.BLOCKED_HANDLE,
         LassoTransformMath.SelectionHitZone.NONE,
@@ -2847,9 +2960,11 @@ class LassoOverlayView @JvmOverloads constructor(
         private const val FREEHAND_MIN_STEP_PX = 4f
         private const val FREEHAND_HW_MIN_STEP_PX = 2f
         private const val HANDLE_HALF = 11f
-        private const val ROTATE_HANDLE_OFFSET_PX = 52f
+        private const val EDGE_HANDLE_LONG_HALF = 18f
+        private const val EDGE_HANDLE_THICK_HALF = 7f
+        private const val ROTATE_HANDLE_OFFSET_PX = 64f
         private const val ROTATE_HANDLE_RADIUS = 16f
-        private const val ROTATE_HANDLE_TOP_CLEARANCE_PX = 110f
+        private const val ROTATE_HANDLE_TOP_CLEARANCE_PX = 124f
         private const val ROTATE_SNAP_THRESHOLD_DEG = 5f
         private const val GHOST_PAD_PX = 20f
         private const val MAX_GHOST_BITMAP_DIM = 2048f

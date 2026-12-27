@@ -2777,8 +2777,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         val selRect = binding.lassoOverlay.getSelectionScreenBounds()
         val (leftPx, topPx) = if (selRect != null) {
             val rotateOnBottom = binding.lassoOverlay.isRotateHandleOnBottom(selRect.top)
-            val aboveClearance = if (rotateOnBottom) (26 + (8 * dp).toInt()) else (78 + (8 * dp).toInt())
-            val belowClearance = if (rotateOnBottom) (78 + (8 * dp).toInt()) else (26 + (8 * dp).toInt())
+            val aboveClearance = if (rotateOnBottom) (26 + (8 * dp).toInt()) else (92 + (8 * dp).toInt())
+            val belowClearance = if (rotateOnBottom) (92 + (8 * dp).toInt()) else (26 + (8 * dp).toInt())
             val pos = com.inkcraft.onyx.model.LassoTransformMath.computeFloatingBarPosition(
                 selectionLeft = selRect.left,
                 selectionTop = selRect.top,
