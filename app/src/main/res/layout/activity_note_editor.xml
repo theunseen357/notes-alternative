@@ -516,7 +516,7 @@
                         android:background="@drawable/bg_editorial_pill_btn"
                         android:gravity="center"
                         android:paddingHorizontal="9dp"
-                        android:text="Snip ↓"
+                        android:text="Snip"
                         android:textColor="@color/black"
                         android:textSize="11sp"
                         android:textStyle="bold" />
@@ -660,7 +660,7 @@
                         android:background="@drawable/bg_editorial_pill_btn"
                         android:gravity="center"
                         android:paddingHorizontal="9dp"
-                        android:text="Snip ↑"
+                        android:text="Snip"
                         android:textColor="@color/black"
                         android:textSize="11sp"
                         android:textStyle="bold" />
