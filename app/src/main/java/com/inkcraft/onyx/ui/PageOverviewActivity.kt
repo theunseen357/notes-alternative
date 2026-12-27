@@ -47,6 +47,7 @@ import com.inkcraft.onyx.databinding.ItemPageOverviewCardBinding
 import com.inkcraft.onyx.model.NotebookRecord
 import com.inkcraft.onyx.model.PageHeadingRecord
 import com.inkcraft.onyx.model.PageOutlineHelper
+import com.inkcraft.onyx.model.PagePreviewGeometry
 import com.inkcraft.onyx.model.PageRecord
 import com.inkcraft.onyx.model.PageTemplate
 import com.onyx.android.sdk.api.device.epd.EpdController
@@ -555,6 +556,8 @@ class PageOverviewActivity : AppCompatActivity() {
                             notebookId = nbId,
                             pages = pagesSnap,
                             query = raw,
+                            editorWidthPx = editorWidthPx,
+                            editorHeightPx = editorHeightPx,
                             onProgress = { done, total ->
                                 mainHandler.post {
                                     if (!isFinishing && !isDestroyed && searchGeneration.get() == gen && searchInFlight) {
@@ -753,7 +756,13 @@ class PageOverviewActivity : AppCompatActivity() {
         Toast.makeText(this, "Reading handwriting on Page ${page.pageIndex + 1}...", Toast.LENGTH_SHORT).show()
         ioExecutor.execute {
             val inspection = try {
-                HandwritingOcrEngine.inspectPageHandwritingOcr(repository, page, languageTags)
+                HandwritingOcrEngine.inspectPageHandwritingOcr(
+                    repository = repository,
+                    page = page,
+                    languageTags = languageTags,
+                    editorWidthPx = editorWidthPx,
+                    editorHeightPx = editorHeightPx,
+                )
             } catch (t: Throwable) {
                 HandwritingOcrEngine.PageOcrInspection(
                     pageIndex = page.pageIndex,
@@ -1830,11 +1839,13 @@ class PageOverviewActivity : AppCompatActivity() {
             val horizontalPadPx = (28 * dm.density).toInt()
             val cardMarginsPx = (16 * dm.density).toInt() * cols
             val colW = ((dm.widthPixels - horizontalPadPx - cardMarginsPx) / cols).coerceAtLeast(180)
-            val pageAspect = if (editorWidthPx > 0 && editorHeightPx > 0) {
-                (editorHeightPx.toFloat() / editorWidthPx.toFloat()).coerceIn(0.65f, 1.85f)
-            } else {
-                1.414f
-            }
+            val (effPageW, effPageH) = PagePreviewGeometry.resolveEffectivePageDimensions(
+                pageWidthPx = targetPage.widthPx,
+                pageHeightPx = targetPage.heightPx,
+                editorOverrideW = editorWidthPx,
+                editorOverrideH = editorHeightPx,
+            )
+            val pageAspect = (effPageH.toFloat() / effPageW.toFloat()).coerceIn(0.65f, 1.85f)
             val maxThumbH = (dm.heightPixels * 0.66f).toInt().coerceAtLeast((500 * dm.density).toInt())
             val rawH = (colW * pageAspect).toInt().coerceAtLeast((200 * dm.density).toInt())
             val thumbH = rawH.coerceAtMost(maxThumbH)
@@ -1857,14 +1868,14 @@ class PageOverviewActivity : AppCompatActivity() {
             holder.overlay.setMatchBoxes(hit.matchBoxes)
             holder.pageLabel.text = "Page ${hit.pageIndex + 1}"
 
-            val cacheKey = NotebookThumbnailCache.buildPageKey(targetPage, editorWidthPx, editorHeightPx)
+            val cacheKey = NotebookThumbnailCache.buildSearchPreviewKey(targetPage, editorWidthPx, editorHeightPx)
             holder.thumbImg.tag = cacheKey
             val cached = NotebookThumbnailCache.getCached(cacheKey)
             if (cached != null) {
                 holder.thumbImg.setImageBitmap(cached)
             } else {
                 holder.thumbImg.setImageDrawable(null)
-                NotebookThumbnailCache.loadPageThumbnailAsync(
+                NotebookThumbnailCache.loadSearchPreviewAsync(
                     context = this@PageOverviewActivity,
                     repository = repository,
                     pdfPath = nb.pdfPath,
@@ -1879,13 +1890,13 @@ class PageOverviewActivity : AppCompatActivity() {
                 }
             }
 
-            // Quietly pre-warm the next row of search result previews for fast scrolling
+            // Quietly pre-warm the next row of crisp search previews for fast scrolling
             val pfStart = position + cols
             val pfEnd = (pfStart + cols - 1).coerceAtMost(mergedSearchHits.lastIndex)
             for (pfIdx in pfStart..pfEnd) {
                 val pfHit = mergedSearchHits[pfIdx]
                 val pfPage = pages.firstOrNull { it.id == pfHit.pageId } ?: pages.getOrNull(pfHit.pageIndex) ?: continue
-                NotebookThumbnailCache.prefetchPageThumbnail(
+                NotebookThumbnailCache.prefetchSearchPreview(
                     context = this@PageOverviewActivity,
                     repository = repository,
                     pdfPath = nb.pdfPath,
@@ -1916,13 +1927,13 @@ class PageOverviewActivity : AppCompatActivity() {
     private class SearchMatchHighlightOverlayView(context: Context) : View(context) {
         private var boxes: List<PdfTextSearchEngine.MatchBox> = emptyList()
         private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x42000000
+            color = 0x26000000
             style = Paint.Style.FILL
         }
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.BLACK
             style = Paint.Style.STROKE
-            strokeWidth = (2.2f * resources.displayMetrics.density).coerceAtLeast(2.5f)
+            strokeWidth = (1.5f * resources.displayMetrics.density).coerceAtLeast(1.8f)
         }
         private val drawRect = RectF()
 
@@ -1935,10 +1946,10 @@ class PageOverviewActivity : AppCompatActivity() {
             super.onDraw(canvas)
             if (boxes.isEmpty() || width <= 0 || height <= 0) return
             val dp = resources.displayMetrics.density
-            val pad = 3f * dp
-            val minW = 18f * dp
-            val minH = 10f * dp
-            val radius = 2.5f * dp
+            val pad = 2.0f * dp
+            val minW = 14f * dp
+            val minH = 9f * dp
+            val radius = 2.0f * dp
             val wf = width.toFloat()
             val hf = height.toFloat()
 

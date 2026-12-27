@@ -47,10 +47,12 @@ object NotebookThumbnailCache {
 
     // Exact ISO A4 ratio (1754:2480 = 1:1.4139) at razor-sharp 540x764 in compact RGB_565 (~825 KB)
     private const val THUMB_W = PagePreviewGeometry.BASE_THUMB_WIDTH_PX
+    private const val SEARCH_PREVIEW_W = PagePreviewGeometry.SEARCH_PREVIEW_WIDTH_PX
     private const val THUMB_H = 764
     private const val DEFAULT_PAGE_W = PagePreviewGeometry.DEFAULT_A4_WIDTH_PX.toFloat()
     private const val DEFAULT_PAGE_H = PagePreviewGeometry.DEFAULT_A4_HEIGHT_PX.toFloat()
     private const val THUMB_RENDER_VERSION = 6
+    private const val SEARCH_PREVIEW_RENDER_VERSION = 1
     private const val STROKE_DECIMATE_DIST_SQ = 0.36f // 0.6 px in 540x764 thumbnail space (< 2px on page)
 
     private const val PRIORITY_VISIBLE = 1
@@ -118,6 +120,21 @@ object NotebookThumbnailCache {
         }
         val tplTag = page.templateRef.replace(':', '_')
         return "pg${THUMB_RENDER_VERSION}_${page.id}_${page.updatedAt}_${tplTag}_${page.pdfPageIndex}_${dimTag}_h$hl"
+    }
+
+    fun buildSearchPreviewKey(
+        page: PageRecord,
+        editorWidthPx: Int = 0,
+        editorHeightPx: Int = 0,
+    ): String {
+        val hl = StrokeColor.getHighlighterDarknessLevel()
+        val dimTag = if (editorWidthPx > 0 && editorHeightPx > 0) {
+            "${editorWidthPx}x${editorHeightPx}"
+        } else {
+            "${page.widthPx}x${page.heightPx}"
+        }
+        val tplTag = page.templateRef.replace(':', '_')
+        return "sp${SEARCH_PREVIEW_RENDER_VERSION}_${page.id}_${page.updatedAt}_${tplTag}_${page.pdfPageIndex}_${dimTag}_h$hl"
     }
 
     fun getCached(key: String): Bitmap? {
@@ -218,7 +235,38 @@ object NotebookThumbnailCache {
             isStillNeeded = isStillNeeded,
             onReady = onReady,
         ) {
-            loadOrRenderPageThumbnail(appContext, repository, pdfPath, page, key, editorWidthPx, editorHeightPx)
+            loadOrRenderPageThumbnail(appContext, repository, pdfPath, page, key, editorWidthPx, editorHeightPx, highResSearchPreview = false)
+        }
+    }
+
+    /**
+     * Loads a razor-sharp `860x1216` Search Result preview rendered with true-to-life natural
+     * pen stroke weights (no heavy 4-column thumbnail thickening or upscaling blur).
+     */
+    fun loadSearchPreviewAsync(
+        context: Context,
+        repository: NoteRepository,
+        pdfPath: String?,
+        page: PageRecord,
+        editorWidthPx: Int = 0,
+        editorHeightPx: Int = 0,
+        isStillNeeded: () -> Boolean = { true },
+        onReady: (cacheKey: String, bitmap: Bitmap?) -> Unit,
+    ) {
+        val key = buildSearchPreviewKey(page, editorWidthPx, editorHeightPx)
+        getCached(key)?.let { cached ->
+            onReady(key, cached)
+            return
+        }
+
+        val appContext = context.applicationContext
+        enqueueRender(
+            key = key,
+            priority = PRIORITY_VISIBLE,
+            isStillNeeded = isStillNeeded,
+            onReady = onReady,
+        ) {
+            loadOrRenderPageThumbnail(appContext, repository, pdfPath, page, key, editorWidthPx, editorHeightPx, highResSearchPreview = true)
         }
     }
 
@@ -242,7 +290,28 @@ object NotebookThumbnailCache {
             isStillNeeded = { getCached(key) == null },
             onReady = null,
         ) {
-            loadOrRenderPageThumbnail(appContext, repository, pdfPath, page, key, editorWidthPx, editorHeightPx)
+            loadOrRenderPageThumbnail(appContext, repository, pdfPath, page, key, editorWidthPx, editorHeightPx, highResSearchPreview = false)
+        }
+    }
+
+    fun prefetchSearchPreview(
+        context: Context,
+        repository: NoteRepository,
+        pdfPath: String?,
+        page: PageRecord,
+        editorWidthPx: Int = 0,
+        editorHeightPx: Int = 0,
+    ) {
+        val key = buildSearchPreviewKey(page, editorWidthPx, editorHeightPx)
+        if (getCached(key) != null || inFlightListeners.containsKey(key)) return
+        val appContext = context.applicationContext
+        enqueueRender(
+            key = key,
+            priority = PRIORITY_PREFETCH,
+            isStillNeeded = { getCached(key) == null },
+            onReady = null,
+        ) {
+            loadOrRenderPageThumbnail(appContext, repository, pdfPath, page, key, editorWidthPx, editorHeightPx, highResSearchPreview = true)
         }
     }
 
@@ -337,6 +406,7 @@ object NotebookThumbnailCache {
         key: String,
         editorWidthPx: Int,
         editorHeightPx: Int,
+        highResSearchPreview: Boolean = false,
     ): Bitmap? {
         val dir = File(context.cacheDir, "thumbs")
         val diskFile = File(dir, "$key.png")
@@ -346,7 +416,15 @@ object NotebookThumbnailCache {
         }
 
         return try {
-            val bmp = renderPageThumbnailBitmap(context, repository, pdfPath, page, editorWidthPx, editorHeightPx)
+            val bmp = renderPageThumbnailBitmap(
+                context = context,
+                repository = repository,
+                pdfPath = pdfPath,
+                page = page,
+                editorWidthPx = editorWidthPx,
+                editorHeightPx = editorHeightPx,
+                highResSearchPreview = highResSearchPreview,
+            )
             memoryCache.put(key, bmp)
             saveDiskAsync(dir, diskFile, bmp)
             bmp
@@ -420,6 +498,7 @@ object NotebookThumbnailCache {
         page: PageRecord,
         editorWidthPx: Int,
         editorHeightPx: Int,
+        highResSearchPreview: Boolean = false,
     ): Bitmap {
         val (measuredW, measuredH) = AppUiPrefs.getLastMeasuredCanvasSizePx(context)
         val (effW, effH) = PagePreviewGeometry.resolveEffectivePageDimensions(
@@ -430,7 +509,8 @@ object NotebookThumbnailCache {
             deviceMeasuredW = measuredW,
             deviceMeasuredH = measuredH,
         )
-        val (thumbW, thumbH) = PagePreviewGeometry.computeThumbnailPixelSize(effW, effH, THUMB_W)
+        val targetBaseW = if (highResSearchPreview) SEARCH_PREVIEW_W else THUMB_W
+        val (thumbW, thumbH) = PagePreviewGeometry.computeThumbnailPixelSize(effW, effH, targetBaseW)
         val bmp = Bitmap.createBitmap(thumbW, thumbH, Bitmap.Config.RGB_565)
         val canvas = Canvas(bmp)
         canvas.drawColor(Color.WHITE)
@@ -507,11 +587,19 @@ object NotebookThumbnailCache {
                         if (count <= 0) continue
                         val xy = stroke.xy
 
-                        val strokeW = PagePreviewGeometry.computeThumbnailStrokeWidthPx(
-                            strokeWidthMm = stroke.strokeWidth,
-                            scaleX = sx,
-                            isMarker = isMarker,
-                        )
+                        val strokeW = if (highResSearchPreview) {
+                            PagePreviewGeometry.computeSearchPreviewStrokeWidthPx(
+                                strokeWidthMm = stroke.strokeWidth,
+                                scaleX = sx,
+                                isMarker = isMarker,
+                            )
+                        } else {
+                            PagePreviewGeometry.computeThumbnailStrokeWidthPx(
+                                strokeWidthMm = stroke.strokeWidth,
+                                scaleX = sx,
+                                isMarker = isMarker,
+                            )
+                        }
 
                         strokePaint.color = StrokeColor.toEinkDisplayColor(stroke.strokeColor, isMarker)
                         strokePaint.alpha = if (isMarker) 150 else 255

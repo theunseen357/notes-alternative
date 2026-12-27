@@ -655,6 +655,9 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 -> {
                     mainHandler.removeCallbacks(penAwayFallbackRunnable)
                     updatePenProximity(PenProximityState.NEAR)
+                    if (::gestureDetector.isInitialized) {
+                        gestureDetector.onStylusActivity(ev.eventTime, touchingGlass = false)
+                    }
                     mainHandler.postDelayed(penAwayFallbackRunnable, 650L)
 
                     if (penManager.isSplitModeEnabled && !lassoMode && !penBundle.isErasing) {
@@ -729,6 +732,9 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                     sideButtonDetector.onPenTouchingGlass(true)
                     mainHandler.removeCallbacks(penAwayFallbackRunnable)
                     updatePenProximity(PenProximityState.DOWN)
+                    if (::gestureDetector.isInitialized) {
+                        gestureDetector.onStylusActivity(ev.eventTime, touchingGlass = true)
+                    }
                 }
                 MotionEvent.ACTION_UP,
                 MotionEvent.ACTION_CANCEL,
@@ -736,6 +742,9 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                     sideButtonDetector.onPenTouchingGlass(false)
                     mainHandler.removeCallbacks(penAwayFallbackRunnable)
                     updatePenProximity(PenProximityState.NEAR)
+                    if (::gestureDetector.isInitialized) {
+                        gestureDetector.onStylusActivity(ev.eventTime, touchingGlass = false)
+                    }
                     mainHandler.postDelayed(penAwayFallbackRunnable, 280L)
                 }
             }
@@ -1010,6 +1019,20 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                             resumeAfterToolSwitch()
                         }
                     })
+            }
+
+            override fun onViewportGestureCancelled(baseViewport: ViewportState) {
+                if (!viewportGestureActive) return
+                viewportGestureActive = false
+                panPreviewGeneration++
+                hideAndRecyclePanPreview()
+                runCatching { EpdController.clearTransientUpdate(false) }
+                syncZoomPill(baseViewport)
+                if (studyTapeMode) {
+                    armStudyTapeDash()
+                } else {
+                    resumeAfterToolSwitch()
+                }
             }
 
             override fun onSwipeNextPage(anchorY: Float) {

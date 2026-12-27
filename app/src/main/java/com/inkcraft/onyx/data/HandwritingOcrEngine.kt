@@ -11,6 +11,7 @@ import com.google.mlkit.vision.digitalink.recognition.DigitalInkRecognizerOption
 import com.google.mlkit.vision.digitalink.recognition.Ink
 import com.google.mlkit.vision.digitalink.recognition.RecognitionContext
 import com.google.mlkit.vision.digitalink.recognition.WritingArea
+import com.inkcraft.onyx.model.PagePreviewGeometry
 import com.inkcraft.onyx.model.PageRecord
 import com.inkcraft.onyx.pen.data.ShapeFactory
 import com.inkcraft.onyx.pen.shape.Shape
@@ -40,7 +41,7 @@ object HandwritingOcrEngine {
     const val LANG_EN = "en-US"
     val SUPPORTED_LANGUAGES = listOf(LANG_HE, LANG_EN)
 
-    private const val CACHE_FORMAT_VERSION = "v3"
+    private const val CACHE_FORMAT_VERSION = "v4"
     private const val MAX_CANDIDATES_PER_LINE = 10
     private const val MAX_CHUNKS_PER_PAGE = 140
     private const val MAX_BOXES_PER_PAGE = 14
@@ -222,6 +223,8 @@ object HandwritingOcrEngine {
         notebookId: String,
         pages: List<PageRecord>,
         query: String,
+        editorWidthPx: Int = 0,
+        editorHeightPx: Int = 0,
         onProgress: ((indexedNow: Int, totalToIndex: Int) -> Unit)? = null,
         isCancelled: (() -> Boolean)? = null,
     ): List<PdfTextSearchEngine.SearchHit> {
@@ -230,6 +233,8 @@ object HandwritingOcrEngine {
             notebookId = notebookId,
             pages = pages,
             query = query,
+            editorWidthPx = editorWidthPx,
+            editorHeightPx = editorHeightPx,
             onProgress = onProgress,
             isCancelled = isCancelled,
         ).hits
@@ -240,6 +245,8 @@ object HandwritingOcrEngine {
         notebookId: String,
         pages: List<PageRecord>,
         query: String,
+        editorWidthPx: Int = 0,
+        editorHeightPx: Int = 0,
         onProgress: ((indexedNow: Int, totalToIndex: Int) -> Unit)? = null,
         isCancelled: (() -> Boolean)? = null,
     ): HandwritingSearchReport {
@@ -333,7 +340,7 @@ object HandwritingOcrEngine {
                         val outcome = try {
                             val shapes = repository.loadPageShapes(page.id)
                             val rawStrokes = extractRawInkStrokes(shapes)
-                            val (pageW, pageH) = resolveEffectivePageDimensions(page, rawStrokes)
+                            val (pageW, pageH) = resolveEffectivePageDimensions(page, editorWidthPx, editorHeightPx)
                             val chunks = groupStrokesIntoLineChunks(rawStrokes, pageW, pageH)
                             val rec = recognizeChunksWithClient(
                                 recognizer = recognizer,
@@ -434,10 +441,12 @@ object HandwritingOcrEngine {
         repository: NoteRepository,
         page: PageRecord,
         languageTags: List<String>,
+        editorWidthPx: Int = 0,
+        editorHeightPx: Int = 0,
     ): PageOcrInspection {
         val shapes = repository.loadPageShapes(page.id)
         val rawStrokes = extractRawInkStrokes(shapes)
-        val (pageW, pageH) = resolveEffectivePageDimensions(page, rawStrokes)
+        val (pageW, pageH) = resolveEffectivePageDimensions(page, editorWidthPx, editorHeightPx)
         val chunks = groupStrokesIntoLineChunks(rawStrokes, pageW, pageH)
 
         val linesByLang = LinkedHashMap<String, List<IndexedOcrLine>>()
@@ -497,23 +506,23 @@ object HandwritingOcrEngine {
         )
     }
 
-    private fun resolveEffectivePageDimensions(
+    /**
+     * Resolves the EXACT same logical page coordinate space used by [NotebookThumbnailCache]
+     * (`PagePreviewGeometry.resolveEffectivePageDimensions`) so normalized OCR highlight boxes
+     * align pixel-for-pixel with Search Result previews without margin-stroke drift.
+     */
+    internal fun resolveEffectivePageDimensions(
         page: PageRecord,
-        strokes: List<RawInkStroke>,
+        editorWidthPx: Int = 0,
+        editorHeightPx: Int = 0,
     ): Pair<Float, Float> {
-        var pageW = page.widthPx.takeIf { it > 0 }?.toFloat() ?: 1754f
-        var pageH = page.heightPx.takeIf { it > 0 }?.toFloat() ?: 2480f
-        if (strokes.isNotEmpty()) {
-            var maxX = 0f
-            var maxY = 0f
-            for (s in strokes) {
-                if (s.right > maxX) maxX = s.right
-                if (s.bottom > maxY) maxY = s.bottom
-            }
-            if (maxX > pageW * 1.05f) pageW = maxX
-            if (maxY > pageH * 1.05f) pageH = maxY
-        }
-        return pageW to pageH
+        val (effW, effH) = PagePreviewGeometry.resolveEffectivePageDimensions(
+            pageWidthPx = page.widthPx,
+            pageHeightPx = page.heightPx,
+            editorOverrideW = editorWidthPx,
+            editorOverrideH = editorHeightPx,
+        )
+        return effW.toFloat() to effH.toFloat()
     }
 
     private fun extractRawInkStrokes(shapes: List<Shape>): List<RawInkStroke> {

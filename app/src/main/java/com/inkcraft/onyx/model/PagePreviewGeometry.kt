@@ -12,6 +12,7 @@ object PagePreviewGeometry {
     const val DEFAULT_A4_WIDTH_PX: Int = 1754
     const val DEFAULT_A4_HEIGHT_PX: Int = 2480
     const val BASE_THUMB_WIDTH_PX: Int = 540
+    const val SEARCH_PREVIEW_WIDTH_PX: Int = 860
 
     /**
      * Resolves the exact logical page dimensions to persist when saving a page from the editor.
@@ -83,14 +84,15 @@ object PagePreviewGeometry {
         val safeW = if (pageWidthPx > 0) pageWidthPx else DEFAULT_A4_WIDTH_PX
         val safeH = if (pageHeightPx > 0) pageHeightPx else DEFAULT_A4_HEIGHT_PX
         val thumbW = baseWidthPx.coerceAtLeast(120)
+        val maxThumbH = maxOf(960, (thumbW * 1.85f).roundToInt())
         val thumbH = ((thumbW.toFloat() * safeH.toFloat()) / safeW.toFloat())
             .roundToInt()
-            .coerceIn(280, 960)
+            .coerceIn(280, maxThumbH)
         return thumbW to thumbH
     }
 
     /**
-     * Computes high-contrast E-Ink thumbnail stroke width in thumbnail pixels (`540x764` space).
+     * Computes high-contrast E-Ink thumbnail stroke width in compact thumbnail pixels (`540x764` space).
      * Regular ink gets a crisp floor (`>= 2.35 px`) and gentle boost so thin 0.30–0.50 mm pens
      * retain solid pitch-black (`#000000`) core pixels even after 4-column / Compact Grid downscaling
      * instead of bilinear-averaging into washed-out gray.
@@ -106,6 +108,25 @@ object PagePreviewGeometry {
             maxOf(6.5f, rawWidthPx)
         } else {
             maxOf(2.35f, (rawWidthPx * 1.45f).coerceAtMost(11f))
+        }
+    }
+
+    /**
+     * Computes true-to-life proportional stroke width for large 2-column Search Result previews
+     * (`860x1216` native resolution — ~1:1 screen pixels on a 1860px-wide Boox Go 10.3), avoiding
+     * the thick/bloated stroke look caused by upscaling boosted 4-column thumbnails.
+     */
+    @JvmStatic
+    fun computeSearchPreviewStrokeWidthPx(
+        strokeWidthMm: Float,
+        scaleX: Float,
+        isMarker: Boolean,
+    ): Float {
+        val rawWidthPx = (strokeWidthMm * 11.8f) * scaleX
+        return if (isMarker) {
+            maxOf(8.0f, rawWidthPx)
+        } else {
+            maxOf(1.25f, (rawWidthPx * 1.05f).coerceAtMost(16f))
         }
     }
 }

@@ -547,8 +547,8 @@ class V054FeaturesTest {
         )
 
         // Versioned cache keys cleanly bypass stale rows across OCR engine upgrades
-        assertEquals("he:v3", engine.cacheKeyForLanguage(engine.LANG_HE))
-        assertEquals("en-US:v3", engine.cacheKeyForLanguage(engine.LANG_EN))
+        assertEquals("he:v4", engine.cacheKeyForLanguage(engine.LANG_HE))
+        assertEquals("en-US:v4", engine.cacheKeyForLanguage(engine.LANG_EN))
     }
 
     // ---- v0.64: Side-by-Side Mixed-Language Word Splitting, Strict Line Separation & Cross-Chunk Multi-Word Search ----
@@ -635,6 +635,63 @@ class V054FeaturesTest {
         )
         assertNotNull("Script-aware tokenizer must fuzzy-match Hebrew word glued to English", engine.matchIndexedLines(gluedLines, heWord))
         assertNotNull("7+ char technical word must tolerate up to 2 OCR character confusions", engine.matchIndexedLines(gluedLines, "differential"))
+    }
+
+    // ---- v0.65: Crisp Search Preview Stroke Weights, Exact OCR Highlight Alignment & 5-Layer Palm Rejection ----
+
+    @Test
+    fun searchPreviewAndOcrAlignment_usesNaturalStrokeWeightAndSharedPageGeometry() {
+        val sxSearch = com.inkcraft.onyx.model.PagePreviewGeometry.SEARCH_PREVIEW_WIDTH_PX.toFloat() / 1754f
+        val w035Search = com.inkcraft.onyx.model.PagePreviewGeometry.computeSearchPreviewStrokeWidthPx(0.35f, sxSearch, isMarker = false)
+        val w035OldThumbUpscaled = com.inkcraft.onyx.model.PagePreviewGeometry.computeThumbnailStrokeWidthPx(0.35f, 540f / 1754f, isMarker = false) * (860f / 540f)
+        // True 0.35mm pen at 860px preview width should be ~2.1px (NOT ~3.7px bloated!)
+        assertTrue("Search preview 0.35mm stroke should stay sleek (~2.1px), got $w035Search", w035Search in 1.5f..2.5f)
+        assertTrue("Search preview stroke should be noticeably sleeker than upscaled 4-col thumbnail", w035Search < w035OldThumbUpscaled * 0.75f)
+
+        val (searchW, searchH) = com.inkcraft.onyx.model.PagePreviewGeometry.computeThumbnailPixelSize(
+            pageWidthPx = 1754,
+            pageHeightPx = 2480,
+            baseWidthPx = com.inkcraft.onyx.model.PagePreviewGeometry.SEARCH_PREVIEW_WIDTH_PX,
+        )
+        assertEquals(860, searchW)
+        assertEquals(1216, searchH)
+
+        // HandwritingOcrEngine must resolve IDENTICAL page dimensions to PagePreviewGeometry so boxes align 1:1
+        val legacyPage = PageRecord("p-legacy", "nb", 0, PageTemplate.GRID, 1860, 2480, 100L, -1)
+        val (ocrW, ocrH) = com.inkcraft.onyx.data.HandwritingOcrEngine.resolveEffectivePageDimensions(
+            page = legacyPage,
+            editorWidthPx = 1754,
+            editorHeightPx = 2480,
+        )
+        assertEquals(1754f, ocrW, 0.01f)
+        assertEquals(2480f, ocrH, 0.01f)
+    }
+
+    @Test
+    fun palmRejectionGuard_blocksStylusProximityPalmBlobsStaleRestAndAllowsDeliberatePinch() {
+        val guard = com.inkcraft.onyx.model.PalmRejectionGuard
+
+        // Layer 1: Active stylus contact or recent hover blocks capacitive touch
+        assertTrue(guard.isBlockedByStylusActivity(nowMs = 10_000L, stylusTouching = true, lastStylusEventMs = 9_000L))
+        assertTrue(guard.isBlockedByStylusActivity(nowMs = 10_400L, stylusTouching = false, lastStylusEventMs = 10_000L))
+        assertFalse(guard.isBlockedByStylusActivity(nowMs = 11_000L, stylusTouching = false, lastStylusEventMs = 10_000L))
+
+        // Layer 2: Hardware TOOL_TYPE_PALM, FLAG_CANCELED, and oversized palm blobs rejected; normal fingertip passes
+        assertTrue(guard.isPalmPointer(toolType = guard.TOOL_TYPE_PALM, eventFlags = 0, touchMajorPx = 60f, normalizedSize = 0.1f))
+        assertTrue(guard.isPalmPointer(toolType = 1, eventFlags = guard.MOTION_FLAG_CANCELED, touchMajorPx = 60f, normalizedSize = 0.1f))
+        assertTrue(guard.isPalmPointer(toolType = 1, eventFlags = 0, touchMajorPx = 240f, normalizedSize = 0.2f))
+        assertTrue(guard.isPalmPointer(toolType = 1, eventFlags = 0, touchMajorPx = 80f, normalizedSize = 0.5f))
+        assertFalse(guard.isPalmPointer(toolType = 1, eventFlags = 0, touchMajorPx = 95f, normalizedSize = 0.18f))
+
+        // Layer 3: Strict 2-finger synchronous pinch passes; 3+ palm contacts or stale resting palm heel rejected
+        assertTrue(guard.isValidTwoFingerPinchCandidate(pointerCount = 2, firstPointerAgeMs = 120L, initialSpanPx = 320f))
+        assertFalse(guard.isValidTwoFingerPinchCandidate(pointerCount = 3, firstPointerAgeMs = 100L, initialSpanPx = 320f))
+        assertFalse(guard.isValidTwoFingerPinchCandidate(pointerCount = 2, firstPointerAgeMs = 1200L, initialSpanPx = 320f))
+        assertFalse(guard.isValidTwoFingerPinchCandidate(pointerCount = 2, firstPointerAgeMs = 80L, initialSpanPx = 50f))
+
+        // Layer 5: Retroactive abort triggers when stylus enters hover within 500ms of an accidental palm zoom start
+        assertTrue(guard.shouldAbortActiveGestureOnStylusArrival(nowMs = 5_300L, gestureStartedAtMs = 5_000L))
+        assertFalse(guard.shouldAbortActiveGestureOnStylusArrival(nowMs = 6_000L, gestureStartedAtMs = 5_000L))
     }
 
     // ---- #22: Page Selection Picker Logic & Embedded PDF Bookmarks (/Outlines) ----
