@@ -2403,7 +2403,9 @@ public class PenManager {
                 continue;
             }
             RectF sr = new RectF(s.getBoundingRect());
-            float pad = s.getRenderStrokeWidth() / 2f + 6f;
+            float pad = ShapeLayerOrder.strokeDirtyPaddingPx(
+                    s.getRenderStrokeWidth(),
+                    ShapeLayerOrder.isHighlighter(s));
             sr.inset(-pad, -pad);
             if (RectF.intersects(sr, pageDirty)) {
                 intersecting.add(s);
@@ -2449,7 +2451,9 @@ public class PenManager {
 
     private RectF unionShapeRect(RectF target, Shape shape) {
         RectF sr = new RectF(shape.getBoundingRect());
-        float pad = Math.max(8f, shape.getRenderStrokeWidth() / 2f + 6f);
+        float pad = ShapeLayerOrder.strokeDirtyPaddingPx(
+                shape.getRenderStrokeWidth(),
+                ShapeLayerOrder.isHighlighter(shape));
         sr.inset(-pad, -pad);
         if (target == null) {
             return sr;
@@ -3015,7 +3019,11 @@ public class PenManager {
             return;
         }
         RectF padded = new RectF(refreshRect);
-        float pad = Math.max(18f, mmToPx(PenBundle.getInstance().getCurrentStrokeWidth()) + 12f);
+        float zoomScale = Math.max(1f, getActiveViewportState().getScale());
+        boolean isMarker = ShapeLayerOrder.isHighlighter(PenBundle.getInstance().getCurrentShapeType());
+        float pad = ShapeLayerOrder.strokeDirtyPaddingPx(
+                mmToPx(PenBundle.getInstance().getCurrentStrokeWidth()) * zoomScale,
+                isMarker);
         padded.inset(-pad, -pad);
         if (!padded.intersect(0f, 0f, bitmap.getWidth(), bitmap.getHeight()) || padded.isEmpty()) {
             return;

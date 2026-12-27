@@ -5,6 +5,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
 
+import com.inkcraft.onyx.model.ShapeLayerOrder;
 import com.inkcraft.onyx.model.TemplateRenderer;
 import com.inkcraft.onyx.pen.PenBundle;
 import com.inkcraft.onyx.pen.PenManager;
@@ -119,7 +120,10 @@ public final class EraseRedrawUtils {
             return false;
         }
         RectF shapeRect = new RectF(shape.getBoundingRect());
-        RectUtils.expand(shapeRect, shape.getRenderStrokeWidth() / 2f);
+        float pad = ShapeLayerOrder.strokeDirtyPaddingPx(
+                shape.getRenderStrokeWidth(),
+                ShapeLayerOrder.isHighlighter(shape));
+        RectUtils.expand(shapeRect, pad);
         return RectUtils.intersects(shapeRect, dirty);
     }
 
@@ -127,8 +131,12 @@ public final class EraseRedrawUtils {
         if (dirty == null || shape == null || shape.getBoundingRect() == null) {
             return;
         }
-        dirty.union(shape.getBoundingRect());
-        RectUtils.expand(dirty, shape.getRenderStrokeWidth() / 2f);
+        RectF shapeRect = new RectF(shape.getBoundingRect());
+        float pad = ShapeLayerOrder.strokeDirtyPaddingPx(
+                shape.getRenderStrokeWidth(),
+                ShapeLayerOrder.isHighlighter(shape));
+        RectUtils.expand(shapeRect, pad);
+        dirty.union(shapeRect);
     }
 
     private static RectF clipRectToBitmap(PenManager penManager, RectF rect) {

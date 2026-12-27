@@ -46,6 +46,22 @@ class InkCraftV011FeaturesTest {
     }
 
     @Test
+    fun wideMarkerDirtyPaddingPreventsEdgeClippingAt300Ppi() {
+        // 8 mm marker at 300 PPI = 94.5 px wide (half-width = 47.25 px, diagonal chisel > 66 px)
+        val width8mmPx = 8f * 300f / 25.4f
+        val markerPad = ShapeLayerOrder.strokeDirtyPaddingPx(width8mmPx, isHighlighter = true)
+        assertTrue("8mm marker pad ($markerPad) must easily exceed full half-width + chisel cap", markerPad >= 95f)
+
+        // Thin 0.35 mm pen (~4.1 px) stays compact for fast partial refresh
+        val thinPenPad = ShapeLayerOrder.strokeDirtyPaddingPx(4.1f, isHighlighter = false)
+        assertTrue("Thin pen pad should stay compact", thinPenPad in 14f..24f)
+
+        // Non-finite / zero safety
+        assertEquals(28f, ShapeLayerOrder.strokeDirtyPaddingPx(Float.NaN, isHighlighter = true), 0.01f)
+        assertEquals(16f, ShapeLayerOrder.strokeDirtyPaddingPx(-5f, isHighlighter = false), 0.01f)
+    }
+
+    @Test
     fun librarySortOrdersExcludePageCountAndSortNotebooksCorrectly() {
         assertEquals(5, LibrarySortOrder.values().size)
         val a = NotebookRecord("1", null, "Calculus", PageTemplate.GRID, createdAt = 100L, updatedAt = 300L, pageCount = 12)

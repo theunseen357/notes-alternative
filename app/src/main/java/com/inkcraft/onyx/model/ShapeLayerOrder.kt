@@ -61,4 +61,17 @@ object ShapeLayerOrder {
         markers.addAll(regular)
         return markers
     }
+
+    /**
+     * Computes generous Page-space padding around a stroke's centerline bounding rect so wide nibs
+     * (such as an 8 mm Marker = ~94.5 px wide at 300 PPI, chisel/square caps, tilted ends, and
+     * anti-aliasing) are never clipped during dirty-region compositing, erase, undo, or partial refresh.
+     */
+    @JvmStatic
+    fun strokeDirtyPaddingPx(renderStrokeWidthPx: Float, isHighlighter: Boolean = false): Float {
+        val safeW = if (renderStrokeWidthPx.isFinite() && renderStrokeWidthPx > 0f) renderStrokeWidthPx else 0f
+        val factor = if (isHighlighter) 0.90f else 0.70f
+        val basePad = if (isHighlighter) 28f else 16f
+        return maxOf(basePad, safeW * factor + 16f)
+    }
 }

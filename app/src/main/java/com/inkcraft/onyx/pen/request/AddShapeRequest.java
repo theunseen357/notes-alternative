@@ -42,16 +42,19 @@ public class AddShapeRequest extends BaseRequest {
         RectF markerDirty = null;
         for (Shape s : shapes) {
             if (ShapeLayerOrder.isHighlighter(s) && s.getBoundingRect() != null) {
+                RectF sr = new RectF(s.getBoundingRect());
+                float pad = ShapeLayerOrder.strokeDirtyPaddingPx(s.getRenderStrokeWidth(), true);
+                sr.inset(-pad, -pad);
                 if (markerDirty == null) {
-                    markerDirty = new RectF(s.getBoundingRect());
+                    markerDirty = sr;
                 } else {
-                    markerDirty.union(s.getBoundingRect());
+                    markerDirty.union(sr);
                 }
             }
         }
         if (markerDirty != null) {
-            // Re-composite just the highlighted strip so regular ink ALWAYS stays sharp ON TOP of highlighter!
-            markerDirty.inset(-28f, -28f);
+            // Re-composite just the highlighted strip (with full nib-width padding) so regular ink
+            // ALWAYS stays sharp ON TOP of highlighter without ever clipping wide marker edges!
             penManager.redrawDirtyRegionToBitmap(markerDirty);
         } else {
             penManager.renderShapesWithViewport(shapes);

@@ -1226,7 +1226,12 @@ class LassoOverlayView @JvmOverloads constructor(
         val selScreen = toScreenRect(selectionPageBounds)
         if (selScreen.width() < 2f && selScreen.height() < 2f) return false
 
-        val pad = GHOST_PAD_PX
+        var maxStrokeScreenW = 0f
+        for (idx in selectedShapeIndices) {
+            val sw = (allShapes.getOrNull(idx)?.renderStrokeWidth ?: 0f) * viewport.scale
+            if (sw > maxStrokeScreenW) maxStrokeScreenW = sw
+        }
+        val pad = max(GHOST_PAD_PX, maxStrokeScreenW * 0.75f + 16f)
         val ghostLeft = floor((selScreen.left - pad).toDouble()).toInt()
         val ghostTop = floor((selScreen.top - pad).toDouble()).toInt()
         val ghostW = ceil((selScreen.right + pad - ghostLeft).toDouble()).toInt().coerceAtLeast(16)
