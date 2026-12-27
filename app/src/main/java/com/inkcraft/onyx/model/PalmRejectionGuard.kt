@@ -3,7 +3,8 @@ package com.inkcraft.onyx.model
 /**
  * Pure JVM-testable 5-layer automatic Palm Rejection policy protecting E-Ink note-taking canvases
  * (e.g. Boox Go 10.3 300 PPI EMR + capacitive glass) against accidental palm-triggered pinch-zoom,
- * panning, or page swipes while keeping deliberate 2-finger zoom/pan effortless when the pen lifts.
+ * panning, page swipes, and palm-bounce Undo while keeping deliberate 2-finger Undo/Redo effortless
+ * even when the user's pen hand hovers above the screen.
  */
 object PalmRejectionGuard {
 
@@ -13,8 +14,15 @@ object PalmRejectionGuard {
     /** Android `MotionEvent.FLAG_CANCELED` bit. */
     const val MOTION_FLAG_CANCELED = 0x20
 
-    /** Suppress capacitive finger gestures for 650 ms after the last EMR stylus hover/touch event. */
+    /** Suppress pinch-zoom/pan/swipe for 650 ms after any EMR stylus hover or touch event. */
     const val STYLUS_COOLDOWN_MS = 650L
+
+    /**
+     * Suppress 2/3-finger double-tap Undo/Redo ONLY while pen is touching glass or within 180 ms
+     * of pen-up (NOT during hover), so you can lift your pen slightly and immediately double-tap
+     * Undo with your other hand without pulling the stylus far away from the screen.
+     */
+    const val STYLUS_TAP_TOUCH_COOLDOWN_MS = 180L
 
     /** If a palm-started zoom is < 500 ms old when the EMR stylus enters hover/touch, abort & rewind it. */
     const val RETROACTIVE_ABORT_WINDOW_MS = 500L
@@ -35,20 +43,21 @@ object PalmRejectionGuard {
     const val MIN_VALID_PINCH_SPAN_PX = 100f
     const val MAX_VALID_PINCH_SPAN_PX = 1450f
 
-    /** Strict bounds for deliberate 2/3-finger double-tap Undo/Redo (immune to palm bounce/drift). */
-    const val TAP_MIN_DURATION_MS = 15L
-    const val TAP_MAX_DURATION_MS = 260L
-    const val TAP_MAX_SYNCHRONY_SKEW_MS = 140L
-    const val TAP_MAX_MOVE_PX = 42f
-    const val TAP_MIN_SPAN_PX = 65f
-    const val TAP_MAX_SPAN_PX = 560f
-    const val DOUBLE_TAP_MIN_GAP_MS = 45L
-    const val DOUBLE_TAP_MAX_GAP_MS = 420L
-    const val DOUBLE_TAP_MAX_DRIFT_PX = 190f
+    /** Calibrated bounds for deliberate 2/3-finger double-tap Undo/Redo (responsive yet palm-safe). */
+    const val TAP_MIN_DURATION_MS = 10L
+    const val TAP_MAX_DURATION_MS = 320L
+    const val TAP_MAX_SYNCHRONY_SKEW_MS = 180L
+    const val TAP_MAX_MOVE_PX = 72f
+    const val TAP_MAX_SPAN_DELTA_PX = 96f
+    const val TAP_MIN_SPAN_PX = 55f
+    const val TAP_MAX_SPAN_PX = 640f
+    const val DOUBLE_TAP_MIN_GAP_MS = 15L
+    const val DOUBLE_TAP_MAX_GAP_MS = 520L
+    const val DOUBLE_TAP_MAX_DRIFT_PX = 260f
 
     /**
-     * Returns true when capacitive touch must be ignored because the EMR stylus is currently
-     * touching the glass, hovering nearby, or was active within [STYLUS_COOLDOWN_MS].
+     * Returns true when viewport gestures (pinch-zoom, pan, swipe) must be blocked because the
+     * EMR stylus is touching glass, hovering nearby, or was active within [STYLUS_COOLDOWN_MS].
      */
     fun isBlockedByStylusActivity(
         nowMs: Long,
@@ -59,6 +68,22 @@ object PalmRejectionGuard {
         if (lastStylusEventMs <= 0L) return false
         val elapsed = nowMs - lastStylusEventMs
         return elapsed in 0L..STYLUS_COOLDOWN_MS
+    }
+
+    /**
+     * Returns true when deliberate multi-finger Undo/Redo taps should be blocked because the pen
+     * is currently pressing on glass or lifted less than [STYLUS_TAP_TOUCH_COOLDOWN_MS] ago.
+     * Deliberately allows crisp 2-finger Undo while the stylus hovers in the air!
+     */
+    fun isTapBlockedByStylusTouch(
+        nowMs: Long,
+        stylusTouching: Boolean,
+        lastStylusTouchMs: Long,
+    ): Boolean {
+        if (stylusTouching) return true
+        if (lastStylusTouchMs <= 0L) return false
+        val elapsed = nowMs - lastStylusTouchMs
+        return elapsed in 0L..STYLUS_TAP_TOUCH_COOLDOWN_MS
     }
 
     /**
@@ -117,12 +142,14 @@ object PalmRejectionGuard {
         maxMovePx: Float,
         spanPx: Float,
         invalidated: Boolean,
+        maxSpanDeltaPx: Float = 0f,
     ): Boolean {
         if (invalidated) return false
         if (fingerCount !in 2..3) return false
         if (tapDurationMs !in TAP_MIN_DURATION_MS..TAP_MAX_DURATION_MS) return false
         if (firstPointerAgeAtMultiMs !in 0L..TAP_MAX_SYNCHRONY_SKEW_MS) return false
         if (!maxMovePx.isFinite() || maxMovePx > TAP_MAX_MOVE_PX) return false
+        if (!maxSpanDeltaPx.isFinite() || maxSpanDeltaPx > TAP_MAX_SPAN_DELTA_PX) return false
         if (!spanPx.isFinite() || spanPx !in TAP_MIN_SPAN_PX..TAP_MAX_SPAN_PX) return false
         return true
     }
@@ -130,7 +157,7 @@ object PalmRejectionGuard {
     /**
      * Returns true ONLY when two clean multi-finger taps (with all fingers fully lifted between them)
      * have the same finger count, fall within [DOUBLE_TAP_MIN_GAP_MS]..[DOUBLE_TAP_MAX_GAP_MS], and
-     * land within [DOUBLE_TAP_MAX_DRIFT_PX] of each other (preventing unrelated hand moves from pairing).
+     * land within [DOUBLE_TAP_MAX_DRIFT_PX] of each other.
      */
     fun isValidDoubleTapPair(
         prevFingerCount: Int,

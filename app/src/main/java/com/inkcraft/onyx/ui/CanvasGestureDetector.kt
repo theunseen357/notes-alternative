@@ -8,19 +8,14 @@ import kotlin.math.hypot
 
 /**
  * Finger-only touch gesture detector for the unified Onyx SurfaceView canvas (supports both
- * Fullscreen and Dual-Pane 50/50 Split Screen) with built-in 5-layer automatic Palm Rejection:
- *  1. Stylus hover/writing proximity lockout (650 ms cooldown after EMR pen activity).
- *  2. Hardware `TOOL_TYPE_PALM`, `FLAG_CANCELED`, and oversized palm-blob contact rejection.
- *  3. Strict 2-finger-only pinch/pan (rejects 3+ sliding palm contacts & stale resting-palm heels).
- *  4. 300-PPI calibrated intentional pinch-zoom slop so palm-flesh shifts never trigger zoom.
+ * Fullscreen and Dual-Pane 50/50 Split Screen) with 5-layer automatic Palm Rejection:
+ *  1. Stylus hover/touch proximity lockout (`650 ms`) blocks accidental palm pinch-zoom/pan/swipe.
+ *  2. Separate touch-only cooldown (`180 ms`) for crisp 2/3-finger double-tap Undo/Redo so you can
+ *     keep your pen hovering in one hand and reliably double-tap Undo with your other hand.
+ *  3. Hardware `TOOL_TYPE_PALM`, `FLAG_CANCELED`, and oversized palm-blob contact rejection.
+ *  4. Strict 2-finger-only pinch/pan (rejects 3+ sliding palm contacts & stale resting-palm heels).
  *  5. Strict stationary, full-lift 2/3-finger double-tap validation (zero palm-bounce Undo triggers)
- *     plus retroactive stylus-arrival abort & rewind.
- *
- * Deliberate gestures when pen is lifted away:
- *  - 2-finger double-tap (both fingers lift cleanly between taps in the same spot) -> Undo.
- *  - 3-finger double-tap (all fingers lift cleanly between taps in the same spot) -> Redo.
- *  - 2-finger pan & pinch-to-zoom independently on Top or Bottom half.
- *  - Deliberate single-finger horizontal sweep across >= 45% of width (at 1x) -> page turn.
+ *     plus retroactive stylus-arrival abort & rewind for accidental palm zoom.
  */
 class CanvasGestureDetector(
     private val callbacks: Callbacks,
@@ -53,8 +48,9 @@ class CanvasGestureDetector(
 
     private var mode = Mode.IDLE
 
-    // Automatic EMR stylus-proximity palm rejection state
+    // Automatic EMR stylus-proximity palm rejection state (hover vs physical glass touch tracked separately)
     private var lastStylusEventMs = 0L
+    private var lastStylusTouchMs = 0L
     private var stylusTouchingGlass = false
 
     // Single-finger tracking (for deliberate edge-to-edge page swipe ONLY — NEVER pans!)
@@ -70,6 +66,7 @@ class CanvasGestureDetector(
     private var multiTapStartFocusY = 0f
     private var multiTapStartSpan = 0f
     private var multiTapMaxMovePx = 0f
+    private var multiTapMaxSpanDeltaPx = 0f
     private var anyPointerLiftedDuringTap = false
     private var multiTapInvalidated = false
     private var pinchCandidateAllowed = false
@@ -92,17 +89,19 @@ class CanvasGestureDetector(
 
     /**
      * Notifies the gesture detector of EMR stylus hover or contact activity.
-     * Blocks capacitive palm touches during & shortly after writing, clears pending half-taps,
-     * and retroactively cancels an accidental palm-started zoom if the stylus enters hover/touch.
+     *  - Hover & touch BOTH lock out pinch-zoom/pan/swipe and retroactively abort palm zoom.
+     *  - ONLY physical glass touch clears pending 2-finger Undo taps (so hovering with your pen
+     *    in one hand never interferes with deliberate 2-finger Undo tapping with your other hand!).
      */
     fun onStylusActivity(eventTimeMs: Long, touchingGlass: Boolean) {
         if (eventTimeMs > lastStylusEventMs) {
             lastStylusEventMs = eventTimeMs
         }
+        if (touchingGlass && eventTimeMs > lastStylusTouchMs) {
+            lastStylusTouchMs = eventTimeMs
+        }
         stylusTouchingGlass = touchingGlass
-        // Clear any pending first tap so a touch before writing can never pair with a touch after
-        lastMultiTapFingers = 0
-        lastMultiTapEndTime = 0L
+
         if (mode == Mode.PINCH_PAN &&
             PalmRejectionGuard.shouldAbortActiveGestureOnStylusArrival(eventTimeMs, gestureStartTimeMs)
         ) {
@@ -110,9 +109,20 @@ class CanvasGestureDetector(
             mode = Mode.PALM_REJECTED
             resetTapTracking()
             callbacks.onViewportGestureCancelled(baseVp)
-        } else if (mode == Mode.SINGLE_FINGER_TRACKING || mode == Mode.MULTI_TAP_CANDIDATE) {
-            mode = Mode.PALM_REJECTED
-            resetTapTracking()
+            return
+        }
+
+        if (touchingGlass) {
+            // Pen physically touched glass -> clear pending half-taps and reject concurrent touches
+            lastMultiTapFingers = 0
+            lastMultiTapEndTime = 0L
+            if (mode == Mode.SINGLE_FINGER_TRACKING || mode == Mode.MULTI_TAP_CANDIDATE) {
+                mode = Mode.PALM_REJECTED
+                resetTapTracking()
+            }
+        } else {
+            // Pen is hovering in air -> prevent pinch-pan from starting, while still allowing crisp 2-finger tap Undo!
+            pinchCandidateAllowed = false
         }
     }
 
@@ -131,14 +141,23 @@ class CanvasGestureDetector(
 
         val action = event.actionMasked
 
-        // Layer 1 & 2: Reject capacitive touch when EMR stylus is active/hovering or palm contact detected
+        // Layer 1 & 2: Reject palm-sized contacts or touches while pen is physically pressing/just lifted
         val palmDetected = containsPalmContact(event)
-        val stylusBlocked = PalmRejectionGuard.isBlockedByStylusActivity(now, stylusTouchingGlass, lastStylusEventMs)
+        val viewportBlockedByStylus = PalmRejectionGuard.isBlockedByStylusActivity(
+            nowMs = now,
+            stylusTouching = stylusTouchingGlass,
+            lastStylusEventMs = lastStylusEventMs,
+        )
+        val tapBlockedByStylusTouch = PalmRejectionGuard.isTapBlockedByStylusTouch(
+            nowMs = now,
+            stylusTouching = stylusTouchingGlass,
+            lastStylusTouchMs = lastStylusTouchMs,
+        )
 
         if (action == MotionEvent.ACTION_DOWN) {
             firstPointerDownTime = now
             pinchCandidateAllowed = false
-            if (palmDetected || stylusBlocked) {
+            if (palmDetected || tapBlockedByStylusTouch) {
                 mode = Mode.PALM_REJECTED
                 resetTapTracking()
                 lastMultiTapFingers = 0
@@ -151,7 +170,7 @@ class CanvasGestureDetector(
                 resetTapTracking()
             }
             return true
-        } else if (palmDetected || (stylusBlocked && mode != Mode.PINCH_PAN)) {
+        } else if (palmDetected || (tapBlockedByStylusTouch && mode != Mode.PINCH_PAN)) {
             lastMultiTapFingers = 0
             lastMultiTapEndTime = 0L
             if (mode == Mode.PINCH_PAN) {
@@ -182,6 +201,7 @@ class CanvasGestureDetector(
                 multiTapStartTime = now
                 multiTapFirstPointerAgeMs = 0L
                 multiTapMaxMovePx = 0f
+                multiTapMaxSpanDeltaPx = 0f
                 anyPointerLiftedDuringTap = false
                 multiTapInvalidated = false
                 mode = Mode.SINGLE_FINGER_TRACKING
@@ -191,7 +211,6 @@ class CanvasGestureDetector(
                 val count = event.pointerCount
                 if (mode == Mode.PINCH_PAN) {
                     if (count == 2) {
-                        // Re-anchor smoothly if a 2nd finger returned mid-gesture so there is zero jump
                         val (fx, fy, span) = computeFocusAndSpan(event)
                         lastFocusX = fx
                         lastFocusY = fy
@@ -199,7 +218,6 @@ class CanvasGestureDetector(
                         lastSpan = safeSpan
                         pinchLockBaseSpan = safeSpan
                     }
-                    // If count >= 3 mid-PINCH_PAN (palm landed), freeze updates cleanly without zooming
                 } else if (count >= 2) {
                     // Any pointer returning after a pointer already lifted within the same contact is a palm bounce!
                     if (anyPointerLiftedDuringTap || count > 3) {
@@ -216,8 +234,8 @@ class CanvasGestureDetector(
                         multiTapStartFocusY = fy
                         multiTapStartSpan = span
                         multiTapMaxMovePx = 0f
+                        multiTapMaxSpanDeltaPx = 0f
                     } else {
-                        // 3rd finger landed for a 3-finger tap: update synchrony & focus only if tight
                         multiTapFirstPointerAgeMs = maxOf(multiTapFirstPointerAgeMs, firstPointerAge)
                         multiTapStartFocusX = fx
                         multiTapStartFocusY = fy
@@ -226,12 +244,13 @@ class CanvasGestureDetector(
                     lastFocusX = fx
                     lastFocusY = fy
                     lastSpan = span.coerceAtLeast(10f)
-                    // Layer 3: Only allow pinch/pan if strictly 2 fingers landed synchronously within valid span
-                    pinchCandidateAllowed = PalmRejectionGuard.isValidTwoFingerPinchCandidate(
-                        pointerCount = count,
-                        firstPointerAgeMs = firstPointerAge,
-                        initialSpanPx = span,
-                    )
+                    // Pinch-pan is strictly blocked while pen hovers or within 650 ms of pen activity!
+                    pinchCandidateAllowed = !viewportBlockedByStylus &&
+                        PalmRejectionGuard.isValidTwoFingerPinchCandidate(
+                            pointerCount = count,
+                            firstPointerAgeMs = firstPointerAge,
+                            initialSpanPx = span,
+                        )
                     mode = Mode.MULTI_TAP_CANDIDATE
                 }
             }
@@ -239,7 +258,6 @@ class CanvasGestureDetector(
             MotionEvent.ACTION_MOVE -> {
                 when (mode) {
                     Mode.SINGLE_FINGER_TRACKING -> {
-                        // Track single-finger movement before a 2nd pointer lands: moving palm cannot become a tap
                         val d = hypot(event.x - downX, event.y - downY)
                         if (d > PalmRejectionGuard.TAP_MAX_MOVE_PX) {
                             multiTapInvalidated = true
@@ -251,15 +269,14 @@ class CanvasGestureDetector(
                             val (fx, fy, span) = computeFocusAndSpan(event)
                             val moved = hypot(fx - multiTapStartFocusX, fy - multiTapStartFocusY)
                             val spanDelta = abs(span - multiTapStartSpan)
-                            val peakDrift = maxOf(moved, spanDelta)
-                            if (peakDrift > multiTapMaxMovePx) {
-                                multiTapMaxMovePx = peakDrift
-                            }
-                            if (peakDrift > PalmRejectionGuard.TAP_MAX_MOVE_PX) {
-                                // Moving/sliding hand immediately disqualifies multi-finger tap Undo/Redo
+                            if (moved > multiTapMaxMovePx) multiTapMaxMovePx = moved
+                            if (spanDelta > multiTapMaxSpanDeltaPx) multiTapMaxSpanDeltaPx = spanDelta
+                            if (moved > PalmRejectionGuard.TAP_MAX_MOVE_PX ||
+                                spanDelta > PalmRejectionGuard.TAP_MAX_SPAN_DELTA_PX
+                            ) {
                                 multiTapInvalidated = true
                             }
-                            if (event.pointerCount == 2 && pinchCandidateAllowed) {
+                            if (event.pointerCount == 2 && pinchCandidateAllowed && !viewportBlockedByStylus) {
                                 if (moved > MULTI_TAP_SLOP_PX || spanDelta > PINCH_SLOP_PX) {
                                     mode = Mode.PINCH_PAN
                                     gestureAnchorY = multiTapStartFocusY
@@ -281,7 +298,6 @@ class CanvasGestureDetector(
                     }
 
                     Mode.PINCH_PAN -> {
-                        // Strictly require EXACTLY 2 fingers to move or zoom (3+ contacts = resting palm!)
                         if (event.pointerCount == 2) {
                             val (viewW, viewH, paneTopY) = callbacks.getPaneBounds(gestureAnchorY)
                             val contentH = callbacks.getContentHeight(gestureAnchorY).coerceAtLeast(viewH)
@@ -331,23 +347,24 @@ class CanvasGestureDetector(
             MotionEvent.ACTION_UP -> {
                 when (mode) {
                     Mode.SINGLE_FINGER_TRACKING -> {
-                        val dx = event.x - downX
-                        val dy = event.y - downY
-                        val absDx = abs(dx)
-                        val absDy = abs(dy)
-                        val tapDist = hypot(dx, dy)
-                        if (tapDist <= SINGLE_TAP_SLOP_PX && (now - multiTapStartTime) <= SINGLE_TAP_MAX_DURATION_MS) {
-                            callbacks.onSingleFingerTap(event.x, event.y)
-                        } else {
-                            val (viewW, _, _) = callbacks.getPaneBounds(downY)
-                            val vp = callbacks.getViewport(downY)
-                            if (!vp.isScaled && viewW > 0f) {
-                                // Deliberate nearly edge-to-edge horizontal swipe (>= 45% screen width)
-                                if (absDx >= viewW * SWIPE_WIDTH_FRACTION && absDx > absDy * SWIPE_HORIZONTAL_RATIO) {
-                                    if (dx < 0f) {
-                                        callbacks.onSwipeNextPage(downY)
-                                    } else {
-                                        callbacks.onSwipePrevPage(downY)
+                        if (!viewportBlockedByStylus) {
+                            val dx = event.x - downX
+                            val dy = event.y - downY
+                            val absDx = abs(dx)
+                            val absDy = abs(dy)
+                            val tapDist = hypot(dx, dy)
+                            if (tapDist <= SINGLE_TAP_SLOP_PX && (now - multiTapStartTime) <= SINGLE_TAP_MAX_DURATION_MS) {
+                                callbacks.onSingleFingerTap(event.x, event.y)
+                            } else {
+                                val (viewW, _, _) = callbacks.getPaneBounds(downY)
+                                val vp = callbacks.getViewport(downY)
+                                if (!vp.isScaled && viewW > 0f) {
+                                    if (absDx >= viewW * SWIPE_WIDTH_FRACTION && absDx > absDy * SWIPE_HORIZONTAL_RATIO) {
+                                        if (dx < 0f) {
+                                            callbacks.onSwipeNextPage(downY)
+                                        } else {
+                                            callbacks.onSwipePrevPage(downY)
+                                        }
                                     }
                                 }
                             }
@@ -363,6 +380,7 @@ class CanvasGestureDetector(
                             maxMovePx = multiTapMaxMovePx,
                             spanPx = multiTapStartSpan,
                             invalidated = multiTapInvalidated,
+                            maxSpanDeltaPx = multiTapMaxSpanDeltaPx,
                         )
                         if (isCleanTap) {
                             val gapSincePrevTap = multiTapStartTime - lastMultiTapEndTime
@@ -392,7 +410,6 @@ class CanvasGestureDetector(
                                 lastMultiTapFocusY = multiTapStartFocusY
                             }
                         } else {
-                            // Dirty / moving / bounced palm touch breaks any pending double-tap sequence
                             lastMultiTapFingers = 0
                             lastMultiTapEndTime = 0L
                         }
@@ -425,6 +442,7 @@ class CanvasGestureDetector(
         multiTapPeakFingers = 0
         multiTapFirstPointerAgeMs = 0L
         multiTapMaxMovePx = 0f
+        multiTapMaxSpanDeltaPx = 0f
         anyPointerLiftedDuringTap = false
         multiTapInvalidated = false
         pinchCandidateAllowed = false

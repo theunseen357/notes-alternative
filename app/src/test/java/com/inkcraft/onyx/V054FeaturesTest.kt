@@ -693,43 +693,50 @@ class V054FeaturesTest {
         assertTrue(guard.shouldAbortActiveGestureOnStylusArrival(nowMs = 5_300L, gestureStartedAtMs = 5_000L))
         assertFalse(guard.shouldAbortActiveGestureOnStylusArrival(nowMs = 6_000L, gestureStartedAtMs = 5_000L))
 
-        // v0.66: Strict stationary 2/3-finger double-tap validation (blocks sliding/bouncing palms)
+        // v0.66/v0.67: Calibrated 2/3-finger double-tap validation (responsive with hovering pen, still palm-safe!)
+        // Pen hovering (not touching) allows immediate other-hand 2-finger Undo after 180ms touch cooldown
+        assertTrue(guard.isTapBlockedByStylusTouch(nowMs = 10_000L, stylusTouching = true, lastStylusTouchMs = 10_000L))
+        assertTrue(guard.isTapBlockedByStylusTouch(nowMs = 10_100L, stylusTouching = false, lastStylusTouchMs = 10_000L))
+        assertFalse(guard.isTapBlockedByStylusTouch(nowMs = 10_250L, stylusTouching = false, lastStylusTouchMs = 10_000L))
+
         assertTrue(
-            "Clean crisp 2-finger fingertip tap should pass",
+            "Natural crisp 2-finger fingertip tap (even with ~55px roll on 300 PPI) should pass",
             guard.isValidMultiFingerTap(
                 fingerCount = 2,
-                tapDurationMs = 95L,
-                firstPointerAgeAtMultiMs = 30L,
-                maxMovePx = 12f,
+                tapDurationMs = 140L,
+                firstPointerAgeAtMultiMs = 60L,
+                maxMovePx = 55f,
                 spanPx = 180f,
                 invalidated = false,
+                maxSpanDeltaPx = 65f,
             ),
         )
         assertFalse(
-            "Moving/sliding palm (>42px) must NEVER qualify as tap Undo",
-            guard.isValidMultiFingerTap(2, 110L, 25L, maxMovePx = 75f, spanPx = 180f, invalidated = false),
+            "Moving/sliding palm (>72px) must NEVER qualify as tap Undo",
+            guard.isValidMultiFingerTap(2, 110L, 25L, maxMovePx = 110f, spanPx = 180f, invalidated = false),
         )
         assertFalse(
             "Bounced palm (invalidated=true) must NEVER qualify as tap Undo",
             guard.isValidMultiFingerTap(2, 110L, 25L, maxMovePx = 10f, spanPx = 180f, invalidated = true),
         )
         assertFalse(
-            "Resting palm heel sitting >140ms before pinky arrives must NOT qualify",
-            guard.isValidMultiFingerTap(2, 120L, firstPointerAgeAtMultiMs = 240L, maxMovePx = 8f, spanPx = 180f, invalidated = false),
+            "Resting palm heel sitting >180ms before pinky arrives must NOT qualify",
+            guard.isValidMultiFingerTap(2, 120L, firstPointerAgeAtMultiMs = 260L, maxMovePx = 8f, spanPx = 180f, invalidated = false),
         )
         assertFalse(
-            "Wide palm-to-wrist span (>560px) must NOT qualify as 2-finger tap",
-            guard.isValidMultiFingerTap(2, 95L, 20L, maxMovePx = 8f, spanPx = 680f, invalidated = false),
+            "Wide palm-to-wrist span (>640px) must NOT qualify as 2-finger tap",
+            guard.isValidMultiFingerTap(2, 95L, 20L, maxMovePx = 8f, spanPx = 720f, invalidated = false),
         )
         assertFalse(
-            "Slow resting hand (>260ms) must NOT qualify as tap",
-            guard.isValidMultiFingerTap(2, tapDurationMs = 340L, 20L, maxMovePx = 8f, spanPx = 180f, invalidated = false),
+            "Slow resting hand (>320ms) must NOT qualify as tap",
+            guard.isValidMultiFingerTap(2, tapDurationMs = 380L, 20L, maxMovePx = 8f, spanPx = 180f, invalidated = false),
         )
 
-        // Double-tap pairing requires same location (<=190px drift) and realistic gap (45..420ms)
-        assertTrue(guard.isValidDoubleTapPair(2, 2, gapBetweenTapsMs = 140L, focusDriftPx = 45f))
-        assertFalse("Sub-45ms palm bounce chatter must NOT pair", guard.isValidDoubleTapPair(2, 2, gapBetweenTapsMs = 20L, focusDriftPx = 20f))
-        assertFalse("Two hand landings >190px apart across page must NOT pair", guard.isValidDoubleTapPair(2, 2, gapBetweenTapsMs = 180L, focusDriftPx = 310f))
+        // Double-tap pairing allows fast (25ms) to casual (460ms) taps within 260px, rejects <15ms chatter & cross-page drift
+        assertTrue(guard.isValidDoubleTapPair(2, 2, gapBetweenTapsMs = 25L, focusDriftPx = 45f))
+        assertTrue(guard.isValidDoubleTapPair(2, 2, gapBetweenTapsMs = 460L, focusDriftPx = 180f))
+        assertFalse("Sub-15ms capacitive chatter must NOT pair", guard.isValidDoubleTapPair(2, 2, gapBetweenTapsMs = 8L, focusDriftPx = 20f))
+        assertFalse("Two hand landings >260px apart across page must NOT pair", guard.isValidDoubleTapPair(2, 2, gapBetweenTapsMs = 180L, focusDriftPx = 340f))
     }
 
     // ---- #22: Page Selection Picker Logic & Embedded PDF Bookmarks (/Outlines) ----
