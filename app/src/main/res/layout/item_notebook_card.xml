@@ -8,7 +8,7 @@
     android:orientation="vertical">
 
     <!-- Paper Editorial Exact ISO A4 Portrait Cover Thumbnail Frame (shows 100% of Page 1) -->
-    <com.inkcraft.onyx.ui.A4AspectFrameLayout
+    <com.notesalternative.app.ui.A4AspectFrameLayout
         android:id="@+id/notebook_cover_frame"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -68,7 +68,7 @@
             android:textSize="10sp"
             android:textStyle="bold" />
 
-    </com.inkcraft.onyx.ui.A4AspectFrameLayout>
+    </com.notesalternative.app.ui.A4AspectFrameLayout>
 
     <!-- Editorial Title & Overflow Row -->
     <LinearLayout

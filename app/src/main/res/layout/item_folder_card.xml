@@ -8,7 +8,7 @@
     android:orientation="vertical">
 
     <!-- Paper Editorial Tabbed Folder Silhouette (matches exact ISO A4 notebook cover height) -->
-    <com.inkcraft.onyx.ui.A4AspectLinearLayout
+    <com.notesalternative.app.ui.A4AspectLinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical">
@@ -70,7 +70,7 @@
             </LinearLayout>
 
         </FrameLayout>
-    </com.inkcraft.onyx.ui.A4AspectLinearLayout>
+    </com.notesalternative.app.ui.A4AspectLinearLayout>
 
     <!-- Editorial Folder Title & Overflow Row -->
     <LinearLayout

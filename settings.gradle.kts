@@ -34,6 +34,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "InkCraftOnyx"
+rootProject.name = "NotesAlternative"
 
 include(":app")

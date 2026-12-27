@@ -13,7 +13,7 @@
         android:background="@drawable/bg_editorial_thumb"
         android:padding="2dp">
 
-        <com.inkcraft.onyx.ui.TemplatePreviewView
+        <com.notesalternative.app.ui.TemplatePreviewView
             android:id="@+id/tpl_preview"
             android:layout_width="match_parent"
             android:layout_height="match_parent" />

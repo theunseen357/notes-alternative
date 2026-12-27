@@ -13,7 +13,7 @@ val keystoreProps = Properties().apply {
 }
 
 android {
-    namespace = "com.inkcraft.onyx"
+    namespace = "com.notesalternative.app"
     compileSdk = 35
 
     defaultConfig {

@@ -1,0 +1,264 @@
+package com.notesalternative.app.ui
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.os.SystemClock
+import android.util.AttributeSet
+import android.view.View
+import com.notesalternative.app.model.AutoShapeRecognizer
+import com.notesalternative.app.model.ViewportState
+import kotlin.math.hypot
+import kotlin.math.max
+
+/**
+ * Lightweight hardware-composited live preview layer for Hold-to-Snap interactive shape resizing:
+ *  - Shows crisp geometric shape while user keeps holding & dragging the stylus tip.
+ *  - For LINE shapes snapped Horizontal or Vertical, draws crisp short dashed extension guides
+ *    at BOTH the start and end endpoints so H/V alignment is immediately unmistakable on E-Ink!
+ */
+class InteractiveShapeOverlayView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+) : View(context, attrs) {
+
+    private var activeState: AutoShapeRecognizer.InteractiveShapeState? = null
+    private var activeGridSnap: AutoShapeRecognizer.GridSnapSpec? = null
+    private var viewport: ViewportState = ViewportState.IDENTITY
+    private var paneOriginY: Float = 0f
+    private var lastInvalidateUptimeMs: Long = 0L
+
+    private val shapePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        strokeWidth = 4f
+    }
+
+    private val guideDashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.BUTT
+        strokeWidth = 2.4f
+        pathEffect = DashPathEffect(floatArrayOf(9f, 7f), 0f)
+    }
+
+    private val endTickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        style = Paint.Style.STROKE
+        strokeWidth = 2.2f
+    }
+
+    private val anchorDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        style = Paint.Style.FILL
+    }
+
+    private val ovalRect = RectF()
+    private val triPath = Path()
+
+    val isActive: Boolean
+        get() = activeState != null
+
+    fun beginLiveShape(
+        initialState: AutoShapeRecognizer.InteractiveShapeState,
+        currentViewport: ViewportState,
+        paneTopY: Float,
+        strokeColor: Int,
+        strokeWidthPx: Float,
+        dashed: Boolean = false,
+        gridSnap: AutoShapeRecognizer.GridSnapSpec? = null,
+    ) {
+        activeState = initialState
+        activeGridSnap = gridSnap
+        viewport = currentViewport
+        paneOriginY = paneTopY
+        shapePaint.color = strokeColor
+        val w = max(2.5f, strokeWidthPx)
+        shapePaint.strokeWidth = w
+        if (dashed) {
+            shapePaint.strokeCap = Paint.Cap.BUTT
+            shapePaint.pathEffect = DashPathEffect(
+                floatArrayOf(max(14f, w * 4.0f), max(10f, w * 2.8f)),
+                0f,
+            )
+        } else {
+            shapePaint.strokeCap = Paint.Cap.ROUND
+            shapePaint.pathEffect = null
+        }
+        lastInvalidateUptimeMs = 0L
+        visibility = VISIBLE
+        invalidate()
+    }
+
+    fun updateLiveTip(pageX: Float, pageY: Float) {
+        val current = activeState ?: return
+        val next = AutoShapeRecognizer.updateInteractiveTip(current, pageX, pageY, activeGridSnap)
+        val snapChanged = next.snapOrientation != current.snapOrientation ||
+            next.isAspectSnapped != current.isAspectSnapped ||
+            (activeGridSnap != null && (next.endX != current.endX || next.endY != current.endY || next.rx != current.rx || next.ry != current.ry))
+        activeState = next
+        val now = SystemClock.uptimeMillis()
+        if (snapChanged || now - lastInvalidateUptimeMs >= UPDATE_INTERVAL_MS) {
+            lastInvalidateUptimeMs = now
+            invalidate()
+        }
+    }
+
+    fun finishAndHide(): AutoShapeRecognizer.InteractiveShapeState? {
+        val finalState = activeState
+        activeState = null
+        activeGridSnap = null
+        visibility = GONE
+        invalidate()
+        return finalState
+    }
+
+    fun cancelAndHide() {
+        activeState = null
+        activeGridSnap = null
+        visibility = GONE
+        invalidate()
+    }
+
+    private fun toScreenX(px: Float): Float = viewport.pageToScreenX(px)
+    private fun toScreenY(py: Float): Float = paneOriginY + viewport.pageToScreenY(py)
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val s = activeState ?: return
+        when (s.kind) {
+            AutoShapeRecognizer.RecognizedKind.LINE -> {
+                val x1 = toScreenX(s.anchorX)
+                val y1 = toScreenY(s.anchorY)
+                val x2 = toScreenX(s.endX)
+                val y2 = toScreenY(s.endY)
+                canvas.drawLine(x1, y1, x2, y2, shapePaint)
+                if (activeGridSnap != null) {
+                    canvas.drawCircle(x1, y1, 4.5f, anchorDotPaint)
+                    canvas.drawCircle(x2, y2, 4.5f, anchorDotPaint)
+                }
+                if (s.snapOrientation != AutoShapeRecognizer.SnapOrientation.NONE && hypot(x2 - x1, y2 - y1) >= 12f) {
+                    drawSnapDashedGuides(canvas, x1, y1, x2, y2, s.snapOrientation)
+                }
+            }
+
+            AutoShapeRecognizer.RecognizedKind.ARROW -> {
+                val x1 = toScreenX(s.anchorX)
+                val y1 = toScreenY(s.anchorY)
+                val x2 = toScreenX(s.endX)
+                val y2 = toScreenY(s.endY)
+                val (w1, w2) = AutoShapeRecognizer.computeArrowWings(s.anchorX, s.anchorY, s.endX, s.endY)
+                canvas.drawLine(x1, y1, x2, y2, shapePaint)
+                canvas.drawLine(x2, y2, toScreenX(w1.x), toScreenY(w1.y), shapePaint)
+                canvas.drawLine(x2, y2, toScreenX(w2.x), toScreenY(w2.y), shapePaint)
+                if (activeGridSnap != null) {
+                    canvas.drawCircle(x1, y1, 4.5f, anchorDotPaint)
+                    canvas.drawCircle(x2, y2, 4.5f, anchorDotPaint)
+                }
+                if (s.snapOrientation != AutoShapeRecognizer.SnapOrientation.NONE && hypot(x2 - x1, y2 - y1) >= 12f) {
+                    drawSnapDashedGuides(canvas, x1, y1, x2, y2, s.snapOrientation)
+                }
+            }
+
+            AutoShapeRecognizer.RecognizedKind.TRIANGLE -> {
+                val verts = AutoShapeRecognizer.resolveTriangleVertices(s)
+                if (verts.size == 3) {
+                    triPath.rewind()
+                    triPath.moveTo(toScreenX(verts[0].x), toScreenY(verts[0].y))
+                    triPath.lineTo(toScreenX(verts[1].x), toScreenY(verts[1].y))
+                    triPath.lineTo(toScreenX(verts[2].x), toScreenY(verts[2].y))
+                    triPath.close()
+                    canvas.drawPath(triPath, shapePaint)
+                }
+                if (s.fixedCornerX.isFinite() && s.fixedCornerY.isFinite()) {
+                    canvas.drawCircle(toScreenX(s.fixedCornerX), toScreenY(s.fixedCornerY), 5.5f, anchorDotPaint)
+                }
+            }
+
+            AutoShapeRecognizer.RecognizedKind.RECTANGLE,
+            AutoShapeRecognizer.RecognizedKind.SQUARE,
+            -> {
+                val l = toScreenX(s.anchorX - s.rx)
+                val t = toScreenY(s.anchorY - s.ry)
+                val r = toScreenX(s.anchorX + s.rx)
+                val b = toScreenY(s.anchorY + s.ry)
+                canvas.drawRect(l, t, r, b, shapePaint)
+                if (s.fixedCornerX.isFinite() && s.fixedCornerY.isFinite()) {
+                    canvas.drawCircle(toScreenX(s.fixedCornerX), toScreenY(s.fixedCornerY), 5.5f, anchorDotPaint)
+                }
+                if (s.isAspectSnapped && (r - l) >= 36f) {
+                    // Subtle crisp dashed diagonal indicates 1:1 perfect square lock
+                    canvas.drawLine(l, t, r, b, guideDashPaint)
+                }
+            }
+
+            AutoShapeRecognizer.RecognizedKind.CIRCLE,
+            AutoShapeRecognizer.RecognizedKind.ELLIPSE,
+            -> {
+                ovalRect.set(
+                    toScreenX(s.anchorX - s.rx),
+                    toScreenY(s.anchorY - s.ry),
+                    toScreenX(s.anchorX + s.rx),
+                    toScreenY(s.anchorY + s.ry),
+                )
+                canvas.drawOval(ovalRect, shapePaint)
+                if (ovalRect.width() >= 24f && ovalRect.height() >= 24f) {
+                    val cx = ovalRect.centerX()
+                    val cy = ovalRect.centerY()
+                    // Crisp horizontal & vertical dashed center axis guides + center dot
+                    canvas.drawLine(ovalRect.left, cy, ovalRect.right, cy, guideDashPaint)
+                    canvas.drawLine(cx, ovalRect.top, cx, ovalRect.bottom, guideDashPaint)
+                    canvas.drawCircle(cx, cy, 5.0f, anchorDotPaint)
+                }
+            }
+        }
+    }
+
+    /**
+     * Draws short crisp dashed alignment extension lines sticking out from BOTH the start and end
+     * of a horizontally or vertically snapped line, plus tiny perpendicular end-caps so the snap
+     * state is immediately readable on monochrome E-Ink.
+     */
+    private fun drawSnapDashedGuides(
+        canvas: Canvas,
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        orientation: AutoShapeRecognizer.SnapOrientation,
+    ) {
+        val extLen = SNAP_GUIDE_EXTENSION_PX
+        val gap = SNAP_GUIDE_GAP_PX
+        val tick = SNAP_TICK_HALF_PX
+        if (orientation == AutoShapeRecognizer.SnapOrientation.HORIZONTAL) {
+            val minX = minOf(x1, x2)
+            val maxX = maxOf(x1, x2)
+            val y = (y1 + y2) * 0.5f
+            canvas.drawLine(minX - gap - extLen, y, minX - gap, y, guideDashPaint)
+            canvas.drawLine(maxX + gap, y, maxX + gap + extLen, y, guideDashPaint)
+            canvas.drawLine(minX, y - tick, minX, y + tick, endTickPaint)
+            canvas.drawLine(maxX, y - tick, maxX, y + tick, endTickPaint)
+        } else if (orientation == AutoShapeRecognizer.SnapOrientation.VERTICAL) {
+            val minY = minOf(y1, y2)
+            val maxY = maxOf(y1, y2)
+            val x = (x1 + x2) * 0.5f
+            canvas.drawLine(x, minY - gap - extLen, x, minY - gap, guideDashPaint)
+            canvas.drawLine(x, maxY + gap, x, maxY + gap + extLen, guideDashPaint)
+            canvas.drawLine(x - tick, minY, x + tick, minY, endTickPaint)
+            canvas.drawLine(x - tick, maxY, x + tick, maxY, endTickPaint)
+        }
+    }
+
+    companion object {
+        private const val UPDATE_INTERVAL_MS = 20L
+        private const val SNAP_GUIDE_EXTENSION_PX = 48f
+        private const val SNAP_GUIDE_GAP_PX = 10f
+        private const val SNAP_TICK_HALF_PX = 9f
+    }
+}

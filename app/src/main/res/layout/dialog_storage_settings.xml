@@ -1491,7 +1491,7 @@
                     </LinearLayout>
                 </ScrollView>
 
-                <com.inkcraft.onyx.ui.EinkScrollRailView
+                <com.notesalternative.app.ui.EinkScrollRailView
                     android:id="@+id/storage_settings_scroll_rail"
                     android:layout_width="16dp"
                     android:layout_height="match_parent"

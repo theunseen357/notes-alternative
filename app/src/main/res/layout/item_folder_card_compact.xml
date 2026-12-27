@@ -7,7 +7,7 @@
     android:layout_marginBottom="14dp"
     android:orientation="vertical">
 
-    <com.inkcraft.onyx.ui.A4AspectLinearLayout
+    <com.notesalternative.app.ui.A4AspectLinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical">
@@ -65,7 +65,7 @@
                     android:textStyle="bold" />
             </LinearLayout>
         </FrameLayout>
-    </com.inkcraft.onyx.ui.A4AspectLinearLayout>
+    </com.notesalternative.app.ui.A4AspectLinearLayout>
 
     <LinearLayout
         android:layout_width="match_parent"

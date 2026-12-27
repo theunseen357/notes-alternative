@@ -159,7 +159,7 @@
                     android:background="#FFD0D0D0" />
 
                 <!-- Rotated -90° Book-Spine Notebook Title (tap to rename) -->
-                <com.inkcraft.onyx.ui.VerticalTitleView
+                <com.notesalternative.app.ui.VerticalTitleView
                     android:id="@+id/txt_vertical_notebook_title"
                     android:layout_width="match_parent"
                     android:layout_height="124dp"
@@ -433,7 +433,7 @@
             </FrameLayout>
 
             <!-- Hardware-composited live preview for Hold-to-Snap interactive shape resizing & H/V dashed guides -->
-            <com.inkcraft.onyx.ui.InteractiveShapeOverlayView
+            <com.notesalternative.app.ui.InteractiveShapeOverlayView
                 android:id="@+id/interactive_shape_overlay"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
@@ -554,7 +554,7 @@
             </LinearLayout>
 
             <!-- Draggable Split Screen Divider & Bottom Notebook Control Strip (drag with stylus OR finger!) -->
-            <com.inkcraft.onyx.ui.SplitDividerBarLayout
+            <com.notesalternative.app.ui.SplitDividerBarLayout
                 android:id="@+id/split_bottom_pane"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -695,7 +695,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="1dp"
                     android:background="@color/black" />
-            </com.inkcraft.onyx.ui.SplitDividerBarLayout>
+            </com.notesalternative.app.ui.SplitDividerBarLayout>
 
             <!-- Live Monochrome Ratio Indicator Pill while Dragging Split Divider -->
             <TextView
@@ -724,7 +724,7 @@
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
-                <com.inkcraft.onyx.ui.PenProximityIndicatorView
+                <com.notesalternative.app.ui.PenProximityIndicatorView
                     android:id="@+id/txt_pen_proximity"
                     android:layout_width="76dp"
                     android:layout_height="28dp"
@@ -760,7 +760,7 @@
             </LinearLayout>
 
             <!-- Interactive Lasso Selection & Image Move/Resize/Crop Overlay -->
-            <com.inkcraft.onyx.ui.LassoOverlayView
+            <com.notesalternative.app.ui.LassoOverlayView
                 android:id="@+id/lasso_overlay"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
