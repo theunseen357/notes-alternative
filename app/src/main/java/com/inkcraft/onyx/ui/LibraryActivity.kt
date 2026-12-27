@@ -2123,9 +2123,13 @@ class LibraryActivity : AppCompatActivity() {
             syncSheetState()
         }
         sheetBinding.btnEditGithubRepo.setOnClickListener {
+            openGitHubRepositoryInBrowser()
+        }
+        sheetBinding.btnEditGithubRepo.setOnLongClickListener {
             showEditGitHubRepoDialog {
                 syncSheetState()
             }
+            true
         }
         val openBooxGuide = View.OnClickListener {
             dialog.dismiss()
@@ -3372,6 +3376,16 @@ class LibraryActivity : AppCompatActivity() {
                     Toast.makeText(this, "Download failed: ${t.message}", Toast.LENGTH_LONG).show()
                 }
             }
+        }
+    }
+
+    private fun openGitHubRepositoryInBrowser() {
+        val repo = AppUpdateManager.getConfiguredRepo(this)
+        val url = "https://github.com/$repo"
+        runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }.onFailure {
+            Toast.makeText(this, "Could not open $url", Toast.LENGTH_LONG).show()
         }
     }
 
