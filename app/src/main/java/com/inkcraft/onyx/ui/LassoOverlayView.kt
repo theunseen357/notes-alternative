@@ -29,10 +29,14 @@ import com.inkcraft.onyx.pen.shape.Shape
 import com.inkcraft.onyx.pen.util.ShapeUtils
 import com.onyx.android.sdk.api.device.epd.EpdController
 import com.onyx.android.sdk.api.device.epd.UpdateMode
+import com.onyx.android.sdk.data.PenConstant
 import com.onyx.android.sdk.data.note.TouchPoint
+import com.onyx.android.sdk.pen.TouchHelper
 import com.onyx.android.sdk.pen.data.TouchPointList
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.ceil
@@ -122,7 +126,10 @@ class LassoOverlayView @JvmOverloads constructor(
     private var lastStylusTouchMs = 0L
     private var lastStylusHoverMs = 0L
 
-    // Finger freehand Lasso loop state (screen coordinates; stylus continues using 0ms hardware dash)
+    // Finger freehand Lasso loop state (draws directly on Onyx hardware EPD layer at 0ms!)
+    private var hardwareDrawHostView: View? = null
+    private var epdFingerExecutor: ExecutorService? = null
+    private var freehandUsedHardware = false
     private val freehandScreenPath = Path()
     private val freehandScreenPoints = ArrayList<TouchPoint>(128)
     private var freehandPointerId = MotionEvent.INVALID_POINTER_ID
@@ -180,6 +187,29 @@ class LassoOverlayView @JvmOverloads constructor(
 
     fun attachDragGhostView(ghost: ImageView) {
         dragGhostView = ghost
+    }
+
+    /**
+     * Attaches the SurfaceView host used for Onyx's zero-latency hardware EPD handwriting layer
+     * (`EpdController.moveTo / quadTo / penUp`) so finger freehand Lasso loops render at 0ms just
+     * like EMR stylus strokes.
+     */
+    fun attachHardwareDrawHostView(host: View) {
+        hardwareDrawHostView = host
+    }
+
+    private fun getOrCreateEpdFingerExecutor(): ExecutorService {
+        val existing = epdFingerExecutor
+        if (existing != null && !existing.isShutdown) return existing
+        return Executors.newSingleThreadExecutor { r ->
+            Thread(r, "LassoFingerEpd").apply { priority = Thread.MAX_PRIORITY }
+        }.also { epdFingerExecutor = it }
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        epdFingerExecutor?.shutdownNow()
+        epdFingerExecutor = null
     }
 
     /**
@@ -749,6 +779,16 @@ class LassoOverlayView @JvmOverloads constructor(
 
     fun exitLassoMode() {
         dragSessionGen++
+        if (freehandUsedHardware) {
+            val host = hardwareDrawHostView
+            freehandUsedHardware = false
+            getOrCreateEpdFingerExecutor().execute {
+                runCatching {
+                    EpdController.penUp()
+                    if (host != null) EpdController.enablePost(host, 1)
+                }
+            }
+        }
         if (floatingDragging || dragMode == DragMode.DRAW_BOX || dragMode == DragMode.DRAW_FREEHAND) {
             runCatching { EpdController.clearTransientUpdate(true) }
         }
@@ -1561,11 +1601,13 @@ class LassoOverlayView @JvmOverloads constructor(
 
     /**
      * Handles capacitive finger touch events forwarded from `surfaceView` while in Freehand Lasso
-     * mode with no active selection (where this overlay is normally GONE so Onyx's hardware raw
-     * overlay stays armed at 0ms for EMR stylus loops).
+     * mode with no active selection (where this overlay stays GONE so Onyx's hardware raw drawing
+     * layer stays armed at 0ms for BOTH stylus and finger!).
      *
-     * Draws a live dashed loop in smooth A2 grayscale (`ANIMATION_QUALITY`) and delivers the
-     * completed screen-space loop via [onFingerLassoLoopCompleted] on finger lift.
+     * Draws directly onto Onyx's hardware EPD handwriting overlay via `EpdController.moveTo /
+     * quadTo / penUp` on a dedicated high-priority thread (identical to Onyx SDK's AppTouchRender)
+     * for instant pen-like zero-latency response, then delivers the screen-space [TouchPointList]
+     * via [onFingerLassoLoopCompleted] on finger lift.
      */
     fun handleExternalFreehandFingerTouch(event: MotionEvent): Boolean {
         if (isStylusOrEraserEvent(event)) return false
@@ -1584,15 +1626,31 @@ class LassoOverlayView @JvmOverloads constructor(
                 freehandScreenPoints.clear()
                 val sx = event.x
                 val sy = event.y
-                freehandScreenPath.moveTo(sx, sy)
                 freehandScreenPoints.add(TouchPoint(sx, sy, 0.5f, 1f, event.eventTime))
                 lastFreehandScreenX = sx
                 lastFreehandScreenY = sy
-                lastGhostUpdateUptimeMs = 0L
-                visibility = VISIBLE
-                onFingerFreehandLoopStarted?.invoke()
-                runCatching { EpdController.applyTransientUpdate(UpdateMode.ANIMATION_QUALITY) }
-                invalidate()
+
+                val host = hardwareDrawHostView
+                if (host != null) {
+                    freehandUsedHardware = true
+                    getOrCreateEpdFingerExecutor().execute {
+                        runCatching {
+                            EpdController.enablePost(host, 0)
+                            EpdController.setStrokeStyle(TouchHelper.STROKE_STYLE_DASH)
+                            EpdController.setStrokeColor(Color.BLACK)
+                            EpdController.setStrokeWidth(PenConstant.DASH_STROKE_WIDTH)
+                            EpdController.moveTo(host, sx, sy, PenConstant.DASH_STROKE_WIDTH)
+                        }
+                    }
+                } else {
+                    freehandUsedHardware = false
+                    freehandScreenPath.moveTo(sx, sy)
+                    lastGhostUpdateUptimeMs = 0L
+                    visibility = VISIBLE
+                    onFingerFreehandLoopStarted?.invoke()
+                    runCatching { EpdController.applyTransientUpdate(UpdateMode.ANIMATION_QUALITY) }
+                    invalidate()
+                }
                 return true
             }
 
@@ -1605,13 +1663,20 @@ class LassoOverlayView @JvmOverloads constructor(
                 }
                 val idx = event.findPointerIndex(freehandPointerId)
                 if (idx < 0) return true
+                val minStep = if (freehandUsedHardware) FREEHAND_HW_MIN_STEP_PX else FREEHAND_MIN_STEP_PX
+                val batchCoords = if (freehandUsedHardware) ArrayList<Float>((event.historySize + 1) * 2) else null
                 var added = false
                 for (h in 0 until event.historySize) {
                     val hx = event.getHistoricalX(idx, h)
                     val hy = event.getHistoricalY(idx, h)
-                    if (hypot(hx - lastFreehandScreenX, hy - lastFreehandScreenY) >= FREEHAND_MIN_STEP_PX) {
-                        freehandScreenPath.lineTo(hx, hy)
+                    if (hypot(hx - lastFreehandScreenX, hy - lastFreehandScreenY) >= minStep) {
                         freehandScreenPoints.add(TouchPoint(hx, hy, 0.5f, 1f, event.getHistoricalEventTime(h)))
+                        if (batchCoords != null) {
+                            batchCoords.add(hx)
+                            batchCoords.add(hy)
+                        } else {
+                            freehandScreenPath.lineTo(hx, hy)
+                        }
                         lastFreehandScreenX = hx
                         lastFreehandScreenY = hy
                         added = true
@@ -1619,18 +1684,38 @@ class LassoOverlayView @JvmOverloads constructor(
                 }
                 val ex = event.getX(idx)
                 val ey = event.getY(idx)
-                if (hypot(ex - lastFreehandScreenX, ey - lastFreehandScreenY) >= FREEHAND_MIN_STEP_PX) {
-                    freehandScreenPath.lineTo(ex, ey)
+                if (hypot(ex - lastFreehandScreenX, ey - lastFreehandScreenY) >= minStep) {
                     freehandScreenPoints.add(TouchPoint(ex, ey, 0.5f, 1f, event.eventTime))
+                    if (batchCoords != null) {
+                        batchCoords.add(ex)
+                        batchCoords.add(ey)
+                    } else {
+                        freehandScreenPath.lineTo(ex, ey)
+                    }
                     lastFreehandScreenX = ex
                     lastFreehandScreenY = ey
                     added = true
                 }
                 if (added) {
-                    val now = SystemClock.uptimeMillis()
-                    if (now - lastGhostUpdateUptimeMs >= GHOST_MOVE_INTERVAL_MS) {
-                        lastGhostUpdateUptimeMs = now
-                        invalidate()
+                    if (freehandUsedHardware) {
+                        val host = hardwareDrawHostView
+                        if (host != null && !batchCoords.isNullOrEmpty()) {
+                            getOrCreateEpdFingerExecutor().execute {
+                                runCatching {
+                                    var i = 0
+                                    while (i + 1 < batchCoords.size) {
+                                        EpdController.quadTo(host, batchCoords[i], batchCoords[i + 1], UpdateMode.DU)
+                                        i += 2
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        val now = SystemClock.uptimeMillis()
+                        if (now - lastGhostUpdateUptimeMs >= GHOST_MOVE_INTERVAL_MS) {
+                            lastGhostUpdateUptimeMs = now
+                            invalidate()
+                        }
                     }
                 }
                 return true
@@ -1679,28 +1764,61 @@ class LassoOverlayView @JvmOverloads constructor(
         for (pt in freehandScreenPoints) {
             tpl.add(pt)
         }
+        val usedHw = freehandUsedHardware
+        val host = hardwareDrawHostView
+        freehandUsedHardware = false
         freehandScreenPath.reset()
         freehandScreenPoints.clear()
         dragMode = DragMode.NONE
         freehandPointerId = MotionEvent.INVALID_POINTER_ID
         freehandStartTimeMs = 0L
-        runCatching { EpdController.clearTransientUpdate(true) }
-        invalidate()
-        onFingerLassoLoopCompleted?.invoke(tpl)
+
+        if (usedHw && host != null) {
+            getOrCreateEpdFingerExecutor().execute {
+                runCatching {
+                    EpdController.quadTo(host, endX, endY, UpdateMode.DU)
+                    EpdController.penUp()
+                    EpdController.enablePost(host, 1)
+                }
+                post {
+                    onFingerLassoLoopCompleted?.invoke(tpl)
+                }
+            }
+        } else {
+            runCatching { EpdController.clearTransientUpdate(true) }
+            invalidate()
+            onFingerLassoLoopCompleted?.invoke(tpl)
+        }
     }
 
     private fun abortFreehandFingerLoop() {
+        val usedHw = freehandUsedHardware
+        val host = hardwareDrawHostView
+        freehandUsedHardware = false
         freehandScreenPath.reset()
         freehandScreenPoints.clear()
         dragMode = DragMode.NONE
         freehandPointerId = MotionEvent.INVALID_POINTER_ID
         freehandStartTimeMs = 0L
-        runCatching { EpdController.clearTransientUpdate(false) }
-        if (!hasActiveSelection() && inputMode == LassoInputMode.FREEHAND) {
-            visibility = GONE
+
+        if (usedHw && host != null) {
+            getOrCreateEpdFingerExecutor().execute {
+                runCatching {
+                    EpdController.penUp()
+                    EpdController.enablePost(host, 1)
+                }
+                post {
+                    onFingerLassoLoopCancelled?.invoke()
+                }
+            }
+        } else {
+            runCatching { EpdController.clearTransientUpdate(false) }
+            if (!hasActiveSelection() && inputMode == LassoInputMode.FREEHAND) {
+                visibility = GONE
+            }
+            invalidate()
+            onFingerLassoLoopCancelled?.invoke()
         }
-        invalidate()
-        onFingerLassoLoopCancelled?.invoke()
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -2722,6 +2840,7 @@ class LassoOverlayView @JvmOverloads constructor(
         private const val HANDLE_HIT_RADIUS = 56f
         private const val FINGER_MOVE_EDGE_SLOP_PX = 24f
         private const val FREEHAND_MIN_STEP_PX = 4f
+        private const val FREEHAND_HW_MIN_STEP_PX = 2f
         private const val HANDLE_HALF = 11f
         private const val ROTATE_HANDLE_OFFSET_PX = 52f
         private const val ROTATE_HANDLE_RADIUS = 16f
