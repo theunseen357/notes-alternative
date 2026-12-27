@@ -11,8 +11,19 @@ object PagePreviewGeometry {
 
     const val DEFAULT_A4_WIDTH_PX: Int = 1754
     const val DEFAULT_A4_HEIGHT_PX: Int = 2480
+    const val ISO_A4_HEIGHT_TO_WIDTH_RATIO: Float = DEFAULT_A4_HEIGHT_PX.toFloat() / DEFAULT_A4_WIDTH_PX.toFloat()
     const val BASE_THUMB_WIDTH_PX: Int = 540
     const val SEARCH_PREVIEW_WIDTH_PX: Int = 860
+
+    /**
+     * Computes exact ISO A4 portrait height for a given container width so Library cover previews
+     * display 100% of Page 1 from top edge to bottom edge with zero cropping.
+     */
+    @JvmStatic
+    fun computeA4HeightPx(widthPx: Int): Int {
+        if (widthPx <= 0) return 0
+        return (widthPx.toFloat() * ISO_A4_HEIGHT_TO_WIDTH_RATIO).roundToInt().coerceAtLeast(1)
+    }
 
     /**
      * Resolves the exact logical page dimensions to persist when saving a page from the editor.

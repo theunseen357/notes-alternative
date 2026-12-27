@@ -24,11 +24,11 @@
         android:textStyle="bold"
         android:visibility="gone" />
 
-    <!-- Compact Framed Cover Thumbnail -->
+    <!-- Compact Framed ISO A4 Cover Thumbnail (44x62dp = 1:1.41) -->
     <FrameLayout
         android:id="@+id/notebook_cover_frame"
         android:layout_width="44dp"
-        android:layout_height="58dp"
+        android:layout_height="62dp"
         android:layout_marginEnd="14dp"
         android:background="@drawable/bg_editorial_thumb"
         android:padding="1.5dp">
@@ -37,8 +37,9 @@
             android:id="@+id/notebook_thumb"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
+            android:background="@color/white"
             android:contentDescription="Page 1 Preview"
-            android:scaleType="centerCrop" />
+            android:scaleType="fitCenter" />
     </FrameLayout>
 
     <LinearLayout

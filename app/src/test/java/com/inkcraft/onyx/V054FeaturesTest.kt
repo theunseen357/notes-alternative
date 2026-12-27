@@ -656,6 +656,12 @@ class V054FeaturesTest {
         assertEquals(860, searchW)
         assertEquals(1216, searchH)
 
+        // v0.68: Exact ISO A4 cover aspect height for Library cards (1754:2480 = 1:1.4139)
+        assertEquals(764, com.inkcraft.onyx.model.PagePreviewGeometry.computeA4HeightPx(540))
+        assertEquals(283, com.inkcraft.onyx.model.PagePreviewGeometry.computeA4HeightPx(200))
+        assertEquals(62, com.inkcraft.onyx.model.PagePreviewGeometry.computeA4HeightPx(44))
+        assertEquals(0, com.inkcraft.onyx.model.PagePreviewGeometry.computeA4HeightPx(0))
+
         // HandwritingOcrEngine must resolve IDENTICAL page dimensions to PagePreviewGeometry so boxes align 1:1
         val legacyPage = PageRecord("p-legacy", "nb", 0, PageTemplate.GRID, 1860, 2480, 100L, -1)
         val (ocrW, ocrH) = com.inkcraft.onyx.data.HandwritingOcrEngine.resolveEffectivePageDimensions(

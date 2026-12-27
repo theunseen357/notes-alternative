@@ -7,11 +7,11 @@
     android:layout_marginBottom="20dp"
     android:orientation="vertical">
 
-    <!-- Paper Editorial Portrait Cover Thumbnail Frame -->
-    <FrameLayout
+    <!-- Paper Editorial Exact ISO A4 Portrait Cover Thumbnail Frame (shows 100% of Page 1) -->
+    <com.inkcraft.onyx.ui.A4AspectFrameLayout
         android:id="@+id/notebook_cover_frame"
         android:layout_width="match_parent"
-        android:layout_height="220dp"
+        android:layout_height="wrap_content"
         android:background="@drawable/bg_editorial_thumb"
         android:padding="2dp">
 
@@ -19,8 +19,9 @@
             android:id="@+id/notebook_thumb"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
+            android:background="@color/white"
             android:contentDescription="Page 1 Preview"
-            android:scaleType="centerCrop" />
+            android:scaleType="fitCenter" />
 
         <!-- Top-left solid black PDF badge (visible only on PDF notebooks) -->
         <TextView
@@ -67,7 +68,7 @@
             android:textSize="10sp"
             android:textStyle="bold" />
 
-    </FrameLayout>
+    </com.inkcraft.onyx.ui.A4AspectFrameLayout>
 
     <!-- Editorial Title & Overflow Row -->
     <LinearLayout

@@ -7,9 +7,9 @@
     android:layout_marginBottom="14dp"
     android:orientation="vertical">
 
-    <LinearLayout
+    <com.inkcraft.onyx.ui.A4AspectLinearLayout
         android:layout_width="match_parent"
-        android:layout_height="148dp"
+        android:layout_height="wrap_content"
         android:orientation="vertical">
 
         <View
@@ -65,7 +65,7 @@
                     android:textStyle="bold" />
             </LinearLayout>
         </FrameLayout>
-    </LinearLayout>
+    </com.inkcraft.onyx.ui.A4AspectLinearLayout>
 
     <LinearLayout
         android:layout_width="match_parent"

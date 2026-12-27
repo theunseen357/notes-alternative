@@ -7,10 +7,10 @@
     android:layout_marginBottom="20dp"
     android:orientation="vertical">
 
-    <!-- Paper Editorial Tabbed Folder Silhouette (matches 220dp notebook cover rhythm) -->
-    <LinearLayout
+    <!-- Paper Editorial Tabbed Folder Silhouette (matches exact ISO A4 notebook cover height) -->
+    <com.inkcraft.onyx.ui.A4AspectLinearLayout
         android:layout_width="match_parent"
-        android:layout_height="220dp"
+        android:layout_height="wrap_content"
         android:orientation="vertical">
 
         <!-- Top-left Folder Tab -->
@@ -70,7 +70,7 @@
             </LinearLayout>
 
         </FrameLayout>
-    </LinearLayout>
+    </com.inkcraft.onyx.ui.A4AspectLinearLayout>
 
     <!-- Editorial Folder Title & Overflow Row -->
     <LinearLayout
