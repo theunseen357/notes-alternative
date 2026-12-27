@@ -35,6 +35,17 @@ object PalmRejectionGuard {
     const val MIN_VALID_PINCH_SPAN_PX = 100f
     const val MAX_VALID_PINCH_SPAN_PX = 1450f
 
+    /** Strict bounds for deliberate 2/3-finger double-tap Undo/Redo (immune to palm bounce/drift). */
+    const val TAP_MIN_DURATION_MS = 15L
+    const val TAP_MAX_DURATION_MS = 260L
+    const val TAP_MAX_SYNCHRONY_SKEW_MS = 140L
+    const val TAP_MAX_MOVE_PX = 42f
+    const val TAP_MIN_SPAN_PX = 65f
+    const val TAP_MAX_SPAN_PX = 560f
+    const val DOUBLE_TAP_MIN_GAP_MS = 45L
+    const val DOUBLE_TAP_MAX_GAP_MS = 420L
+    const val DOUBLE_TAP_MAX_DRIFT_PX = 190f
+
     /**
      * Returns true when capacitive touch must be ignored because the EMR stylus is currently
      * touching the glass, hovering nearby, or was active within [STYLUS_COOLDOWN_MS].
@@ -93,5 +104,43 @@ object PalmRejectionGuard {
         if (gestureStartedAtMs <= 0L) return false
         val age = nowMs - gestureStartedAtMs
         return age in 0L..RETROACTIVE_ABORT_WINDOW_MS
+    }
+
+    /**
+     * Returns true ONLY for a crisp, stationary, synchronous 2- or 3-finger fingertip tap —
+     * rejecting resting palm heels, sliding hands, wide palm-to-wrist spans, and pointer bounces.
+     */
+    fun isValidMultiFingerTap(
+        fingerCount: Int,
+        tapDurationMs: Long,
+        firstPointerAgeAtMultiMs: Long,
+        maxMovePx: Float,
+        spanPx: Float,
+        invalidated: Boolean,
+    ): Boolean {
+        if (invalidated) return false
+        if (fingerCount !in 2..3) return false
+        if (tapDurationMs !in TAP_MIN_DURATION_MS..TAP_MAX_DURATION_MS) return false
+        if (firstPointerAgeAtMultiMs !in 0L..TAP_MAX_SYNCHRONY_SKEW_MS) return false
+        if (!maxMovePx.isFinite() || maxMovePx > TAP_MAX_MOVE_PX) return false
+        if (!spanPx.isFinite() || spanPx !in TAP_MIN_SPAN_PX..TAP_MAX_SPAN_PX) return false
+        return true
+    }
+
+    /**
+     * Returns true ONLY when two clean multi-finger taps (with all fingers fully lifted between them)
+     * have the same finger count, fall within [DOUBLE_TAP_MIN_GAP_MS]..[DOUBLE_TAP_MAX_GAP_MS], and
+     * land within [DOUBLE_TAP_MAX_DRIFT_PX] of each other (preventing unrelated hand moves from pairing).
+     */
+    fun isValidDoubleTapPair(
+        prevFingerCount: Int,
+        curFingerCount: Int,
+        gapBetweenTapsMs: Long,
+        focusDriftPx: Float,
+    ): Boolean {
+        if (prevFingerCount !in 2..3 || prevFingerCount != curFingerCount) return false
+        if (gapBetweenTapsMs !in DOUBLE_TAP_MIN_GAP_MS..DOUBLE_TAP_MAX_GAP_MS) return false
+        if (!focusDriftPx.isFinite() || focusDriftPx > DOUBLE_TAP_MAX_DRIFT_PX) return false
+        return true
     }
 }

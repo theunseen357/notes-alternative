@@ -29,6 +29,7 @@ object AppUiPrefs {
     private const val KEY_MEASURED_CANVAS_W = "measured_canvas_width_px"
     private const val KEY_MEASURED_CANVAS_H = "measured_canvas_height_px"
     private const val KEY_BOOX_GUIDE_SEEN = "boox_optimization_guide_seen"
+    private const val KEY_MULTI_FINGER_UNDO = "multi_finger_tap_undo_enabled"
 
     enum class HighlighterDarkness(val id: String, val label: String, val level: Int) {
         LIGHT("light", "Light", StrokeColor.DARKNESS_LIGHT),
@@ -176,6 +177,18 @@ object AppUiPrefs {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_BOOX_GUIDE_SEEN, seen)
+            .apply()
+    }
+
+    fun isMultiFingerUndoEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_MULTI_FINGER_UNDO, true)
+    }
+
+    fun setMultiFingerUndoEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_MULTI_FINGER_UNDO, enabled)
             .apply()
     }
 

@@ -887,13 +887,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             }
 
             override fun onTwoFingerDoubleTap(anchorY: Float) {
-                if (!lassoMode && !dialogOverlayShowing) {
+                if (!lassoMode && !dialogOverlayShowing && AppUiPrefs.isMultiFingerUndoEnabled(this@NoteEditorActivity)) {
                     performUndo(penManager.isScreenYInTopPane(anchorY))
                 }
             }
 
             override fun onThreeFingerDoubleTap(anchorY: Float) {
-                if (!lassoMode && !dialogOverlayShowing) {
+                if (!lassoMode && !dialogOverlayShowing && AppUiPrefs.isMultiFingerUndoEnabled(this@NoteEditorActivity)) {
                     performRedo(penManager.isScreenYInTopPane(anchorY))
                 }
             }
@@ -4449,6 +4449,18 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             syncPenProximityUi()
             refreshStatusClusterOnEink()
             EditorialSheetHelper.styleTogglePill(sheetBinding.btnTogglePenProximity, showPenProximityIndicator)
+            EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+        }
+
+        // 2/3-Finger Double-Tap Undo & Redo Toggle
+        EditorialSheetHelper.styleTogglePill(
+            sheetBinding.btnToggleFingerUndo,
+            AppUiPrefs.isMultiFingerUndoEnabled(this),
+        )
+        sheetBinding.btnToggleFingerUndo.setOnClickListener {
+            val next = !AppUiPrefs.isMultiFingerUndoEnabled(this)
+            AppUiPrefs.setMultiFingerUndoEnabled(this, next)
+            EditorialSheetHelper.styleTogglePill(sheetBinding.btnToggleFingerUndo, next)
             EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
         }
 
