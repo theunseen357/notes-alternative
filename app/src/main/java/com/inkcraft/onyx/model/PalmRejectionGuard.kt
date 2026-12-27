@@ -27,6 +27,12 @@ object PalmRejectionGuard {
     /** If a palm-started zoom is < 500 ms old when the EMR stylus enters hover/touch, abort & rewind it. */
     const val RETROACTIVE_ABORT_WINDOW_MS = 500L
 
+    /** Short cooldown after stylus lift before allowing deliberate finger Lasso touches. */
+    const val LASSO_FINGER_STYLUS_COOLDOWN_MS = 260L
+
+    /** Maximum age of the last hover event before a missed ACTION_HOVER_EXIT auto-expires. */
+    const val STYLUS_HOVER_STALE_MS = 650L
+
     /** Contact major axis >= 200 px (~17 mm on 300 PPI) indicates a resting palm rather than a fingertip. */
     const val MAX_FINGERTIP_TOUCH_MAJOR_PX = 200f
 
@@ -84,6 +90,33 @@ object PalmRejectionGuard {
         if (lastStylusTouchMs <= 0L) return false
         val elapsed = nowMs - lastStylusTouchMs
         return elapsed in 0L..STYLUS_TAP_TOUCH_COOLDOWN_MS
+    }
+
+    /**
+     * Returns true when a capacitive finger touch in Lasso mode must be suppressed because the
+     * EMR stylus is currently touching glass, actively hovering nearby, or lifted within
+     * [LASSO_FINGER_STYLUS_COOLDOWN_MS].
+     *
+     * Auto-expires stale hover state after [STYLUS_HOVER_STALE_MS] in case the driver drops an
+     * `ACTION_HOVER_EXIT` event.
+     */
+    fun isFingerLassoBlockedByStylus(
+        nowMs: Long,
+        stylusTouching: Boolean,
+        stylusHovering: Boolean,
+        lastStylusTouchMs: Long,
+        lastStylusHoverMs: Long,
+    ): Boolean {
+        if (stylusTouching) return true
+        if (stylusHovering && lastStylusHoverMs > 0L) {
+            val hoverAge = nowMs - lastStylusHoverMs
+            if (hoverAge in 0L..STYLUS_HOVER_STALE_MS) return true
+        }
+        if (lastStylusTouchMs > 0L) {
+            val touchAge = nowMs - lastStylusTouchMs
+            if (touchAge in 0L..LASSO_FINGER_STYLUS_COOLDOWN_MS) return true
+        }
+        return false
     }
 
     /**

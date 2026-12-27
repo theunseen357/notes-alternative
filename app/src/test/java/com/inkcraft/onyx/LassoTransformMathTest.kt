@@ -1,7 +1,10 @@
 package com.inkcraft.onyx
 
 import com.inkcraft.onyx.model.LassoTransformMath
+import com.inkcraft.onyx.model.PalmRejectionGuard
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.sqrt
 
@@ -199,5 +202,148 @@ class LassoTransformMathTest {
             belowClearancePx = 94,
         )
         assertEquals(16, huge.topPx)
+    }
+
+    @Test
+    fun stylusHitTestAllowsMoveResizeAndRotate() {
+        val boxL = 300f
+        val boxT = 500f
+        val boxR = 700f
+        val boxB = 800f
+        val rotX = 500f
+        val rotY = boxT - 52f
+        val r = 56f
+
+        assertEquals(
+            LassoTransformMath.SelectionHitZone.ROTATE,
+            LassoTransformMath.hitTestSelectionBounds(rotX, rotY, boxL, boxT, boxR, boxB, rotX, rotY, r, allowResizeAndRotate = true),
+        )
+        assertEquals(
+            LassoTransformMath.SelectionHitZone.RESIZE_TL,
+            LassoTransformMath.hitTestSelectionBounds(boxL, boxT, boxL, boxT, boxR, boxB, rotX, rotY, r, allowResizeAndRotate = true),
+        )
+        assertEquals(
+            LassoTransformMath.SelectionHitZone.RESIZE_TR,
+            LassoTransformMath.hitTestSelectionBounds(boxR, boxT, boxL, boxT, boxR, boxB, rotX, rotY, r, allowResizeAndRotate = true),
+        )
+        assertEquals(
+            LassoTransformMath.SelectionHitZone.RESIZE_BL,
+            LassoTransformMath.hitTestSelectionBounds(boxL, boxB, boxL, boxT, boxR, boxB, rotX, rotY, r, allowResizeAndRotate = true),
+        )
+        assertEquals(
+            LassoTransformMath.SelectionHitZone.RESIZE_BR,
+            LassoTransformMath.hitTestSelectionBounds(boxR, boxB, boxL, boxT, boxR, boxB, rotX, rotY, r, allowResizeAndRotate = true),
+        )
+        assertEquals(
+            LassoTransformMath.SelectionHitZone.MOVE,
+            LassoTransformMath.hitTestSelectionBounds(500f, 650f, boxL, boxT, boxR, boxB, rotX, rotY, r, allowResizeAndRotate = true),
+        )
+        assertEquals(
+            LassoTransformMath.SelectionHitZone.NONE,
+            LassoTransformMath.hitTestSelectionBounds(100f, 100f, boxL, boxT, boxR, boxB, rotX, rotY, r, allowResizeAndRotate = true),
+        )
+    }
+
+    @Test
+    fun fingerHitTestAllowsMoveOnlyAndBlocksResizeAndRotate() {
+        val boxL = 300f
+        val boxT = 500f
+        val boxR = 700f
+        val boxB = 800f
+        val rotX = 500f
+        val rotY = boxT - 52f
+        val r = 56f
+
+        // Interior moves cleanly
+        assertEquals(
+            LassoTransformMath.SelectionHitZone.MOVE,
+            LassoTransformMath.hitTestSelectionBounds(500f, 650f, boxL, boxT, boxR, boxB, rotX, rotY, r, allowResizeAndRotate = false),
+        )
+        // Touching any corner or within fingertip slop moves cleanly instead of resizing
+        assertEquals(
+            LassoTransformMath.SelectionHitZone.MOVE,
+            LassoTransformMath.hitTestSelectionBounds(boxL, boxT, boxL, boxT, boxR, boxB, rotX, rotY, r, allowResizeAndRotate = false),
+        )
+        assertEquals(
+            LassoTransformMath.SelectionHitZone.MOVE,
+            LassoTransformMath.hitTestSelectionBounds(boxR + 18f, boxB + 18f, boxL, boxT, boxR, boxB, rotX, rotY, r, allowResizeAndRotate = false),
+        )
+        // Touching the rotation handle or outer resize halo never rotates, resizes, or dismisses selection
+        assertEquals(
+            LassoTransformMath.SelectionHitZone.BLOCKED_HANDLE,
+            LassoTransformMath.hitTestSelectionBounds(rotX, rotY, boxL, boxT, boxR, boxB, rotX, rotY, r, allowResizeAndRotate = false),
+        )
+        assertEquals(
+            LassoTransformMath.SelectionHitZone.BLOCKED_HANDLE,
+            LassoTransformMath.hitTestSelectionBounds(boxL - 35f, boxT - 35f, boxL, boxT, boxR, boxB, rotX, rotY, r, allowResizeAndRotate = false),
+        )
+        // Tapping empty paper outside selection exits cleanly
+        assertEquals(
+            LassoTransformMath.SelectionHitZone.NONE,
+            LassoTransformMath.hitTestSelectionBounds(100f, 100f, boxL, boxT, boxR, boxB, rotX, rotY, r, allowResizeAndRotate = false),
+        )
+    }
+
+    @Test
+    fun fingerLassoStylusPalmGuardBlocksActiveStylusAndAllowsCleanFinger() {
+        // Blocked while stylus touches glass
+        assertTrue(
+            PalmRejectionGuard.isFingerLassoBlockedByStylus(
+                nowMs = 5_000L,
+                stylusTouching = true,
+                stylusHovering = true,
+                lastStylusTouchMs = 5_000L,
+                lastStylusHoverMs = 5_000L,
+            ),
+        )
+        // Blocked while stylus actively hovers
+        assertTrue(
+            PalmRejectionGuard.isFingerLassoBlockedByStylus(
+                nowMs = 5_200L,
+                stylusTouching = false,
+                stylusHovering = true,
+                lastStylusTouchMs = 1_000L,
+                lastStylusHoverMs = 5_100L,
+            ),
+        )
+        // Auto-expires stale hover if driver dropped ACTION_HOVER_EXIT
+        assertFalse(
+            PalmRejectionGuard.isFingerLassoBlockedByStylus(
+                nowMs = 6_000L,
+                stylusTouching = false,
+                stylusHovering = true,
+                lastStylusTouchMs = 1_000L,
+                lastStylusHoverMs = 5_100L,
+            ),
+        )
+        // Blocked within 260ms after stylus lift, allowed right after
+        assertTrue(
+            PalmRejectionGuard.isFingerLassoBlockedByStylus(
+                nowMs = 5_200L,
+                stylusTouching = false,
+                stylusHovering = false,
+                lastStylusTouchMs = 5_000L,
+                lastStylusHoverMs = 5_000L,
+            ),
+        )
+        assertFalse(
+            PalmRejectionGuard.isFingerLassoBlockedByStylus(
+                nowMs = 5_300L,
+                stylusTouching = false,
+                stylusHovering = false,
+                lastStylusTouchMs = 5_000L,
+                lastStylusHoverMs = 5_000L,
+            ),
+        )
+        // Immediately allowed after clearing touch cooldown when stylus is away
+        assertFalse(
+            PalmRejectionGuard.isFingerLassoBlockedByStylus(
+                nowMs = 5_050L,
+                stylusTouching = false,
+                stylusHovering = false,
+                lastStylusTouchMs = 0L,
+                lastStylusHoverMs = 0L,
+            ),
+        )
     }
 }

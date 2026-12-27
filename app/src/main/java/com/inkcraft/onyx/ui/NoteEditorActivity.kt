@@ -237,6 +237,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         if (penProximityState != PenProximityState.DOWN) {
             sideButtonDetector.reset()
             updatePenProximity(PenProximityState.AWAY)
+            if (::binding.isInitialized) {
+                binding.lassoOverlay.onStylusActivity(
+                    eventTimeMs = SystemClock.uptimeMillis(),
+                    touchingGlass = false,
+                    hovering = false,
+                )
+            }
         }
     }
 
@@ -668,6 +675,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                     if (::gestureDetector.isInitialized) {
                         gestureDetector.onStylusActivity(ev.eventTime, touchingGlass = false)
                     }
+                    if (::binding.isInitialized) {
+                        binding.lassoOverlay.onStylusActivity(
+                            eventTimeMs = ev.eventTime,
+                            touchingGlass = false,
+                            hovering = true,
+                        )
+                    }
                     mainHandler.postDelayed(penAwayFallbackRunnable, 650L)
 
                     if (penManager.isSplitModeEnabled && !lassoMode && !penBundle.isErasing) {
@@ -698,6 +712,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                     }
                 }
                 MotionEvent.ACTION_HOVER_EXIT -> {
+                    if (::binding.isInitialized) {
+                        binding.lassoOverlay.onStylusActivity(
+                            eventTimeMs = ev.eventTime,
+                            touchingGlass = false,
+                            hovering = false,
+                        )
+                    }
                     mainHandler.removeCallbacks(penAwayFallbackRunnable)
                     mainHandler.postDelayed(penAwayFallbackRunnable, 220L)
                 }
@@ -745,6 +766,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                     if (::gestureDetector.isInitialized) {
                         gestureDetector.onStylusActivity(ev.eventTime, touchingGlass = true)
                     }
+                    if (::binding.isInitialized) {
+                        binding.lassoOverlay.onStylusActivity(
+                            eventTimeMs = ev.eventTime,
+                            touchingGlass = true,
+                            hovering = true,
+                        )
+                    }
                 }
                 MotionEvent.ACTION_UP,
                 MotionEvent.ACTION_CANCEL,
@@ -754,6 +782,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                     updatePenProximity(PenProximityState.NEAR)
                     if (::gestureDetector.isInitialized) {
                         gestureDetector.onStylusActivity(ev.eventTime, touchingGlass = false)
+                    }
+                    if (::binding.isInitialized) {
+                        binding.lassoOverlay.onStylusActivity(
+                            eventTimeMs = ev.eventTime,
+                            touchingGlass = false,
+                            hovering = true,
+                        )
                     }
                     mainHandler.postDelayed(penAwayFallbackRunnable, 280L)
                 }
@@ -1188,7 +1223,19 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
     private fun initListeners() {
         surfaceView.setOnTouchListener { _, event ->
-            if (lassoMode) true else gestureDetector.onTouchEvent(event)
+            if (lassoMode) {
+                val canForwardFreehandFinger = !dialogOverlayShowing &&
+                    (binding.lassoOverlay.isDrawingFreehandFingerLoop() ||
+                        (activeLassoInputMode == LassoOverlayView.LassoInputMode.FREEHAND &&
+                            !binding.lassoOverlay.hasActiveSelection()))
+                if (canForwardFreehandFinger) {
+                    binding.lassoOverlay.handleExternalFreehandFingerTouch(event)
+                } else {
+                    true
+                }
+            } else {
+                gestureDetector.onTouchEvent(event)
+            }
         }
 
         binding.btnBack.setOnClickListener { finish() }
@@ -1394,6 +1441,22 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         binding.lassoOverlay.onOutsideTapExitToNormal = {
             if (lassoMode) {
                 exitLassoMode()
+            }
+        }
+        binding.lassoOverlay.onFingerFreehandLoopStarted = {
+            if (lassoMode) {
+                disarmHardwareLassoDashAndPauseRaw()
+            }
+        }
+        binding.lassoOverlay.onFingerLassoLoopCompleted = { touchPointList ->
+            onFingerLassoLoopCompleted(touchPointList)
+        }
+        binding.lassoOverlay.onFingerLassoLoopCancelled = {
+            if (lassoMode &&
+                activeLassoInputMode == LassoOverlayView.LassoInputMode.FREEHAND &&
+                !binding.lassoOverlay.hasActiveSelection()
+            ) {
+                armHardwareLassoDash()
             }
         }
         binding.lassoOverlay.onPushSpaceCompleted = { movedCount, deltaPageY ->
@@ -2326,6 +2389,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         if (studyTapeMode) exitStudyTapeMode()
         lassoMode = true
         activeLassoInputMode = preferredLassoInputMode
+        binding.lassoOverlay.clearStylusCooldownForFingerEntry()
         binding.lassoOverlay.setInputMode(activeLassoInputMode)
         val targetTop = penManager.isSplitModeEnabled && lastEditedTopPane && preselectImageId == null
         penManager.isActiveInputOnTopPane = targetTop
@@ -2525,6 +2589,83 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                     }
                 }
             }, { it.printStackTrace() })
+    }
+
+    private fun onFingerLassoLoopCompleted(touchPointList: TouchPointList) {
+        if (!lassoMode) return
+        val firstY = touchPointList.points?.firstOrNull()?.y ?: Float.MAX_VALUE
+        val loopOnTop = penManager.isScreenYInTopPane(firstY)
+        val needReload = (penManager.isSplitModeEnabled && loopOnTop != penManager.isActiveInputOnTopPane) ||
+            !binding.lassoOverlay.isPageDataLoaded()
+        if (needReload) {
+            penManager.isActiveInputOnTopPane = loopOnTop
+            lastEditedTopPane = loopOnTop
+            val pagePoints = penManager.screenToPanePagePoints(touchPointList, loopOnTop)
+            penManager.createObservable()
+                .map { pm ->
+                    pm.isActiveInputOnTopPane = loopOnTop
+                    pm.snapshotActiveShapesForLasso()
+                }
+                .subscribe({ shapes ->
+                    mainHandler.post {
+                        if (!lassoMode || isFinishing || isDestroyed) return@post
+                        binding.lassoOverlay.loadPageData(
+                            shapes = shapes,
+                            images = if (loopOnTop) splitPageImages else currentPageImages,
+                            currentViewport = penManager.getViewportState(loopOnTop),
+                            preselectImageId = null,
+                            paneTopY = penManager.getPaneTopY(loopOnTop).toFloat(),
+                        )
+                        finishFingerLassoLoopSelection(pagePoints)
+                    }
+                }, { it.printStackTrace() })
+            return
+        }
+        val pagePoints = penManager.screenToPagePoints(touchPointList)
+        finishFingerLassoLoopSelection(pagePoints)
+    }
+
+    private fun finishFingerLassoLoopSelection(pagePoints: TouchPointList) {
+        if (!lassoMode) return
+        val summary = binding.lassoOverlay.applyHardwareLassoLoop(pagePoints)
+        if (!summary.isEmpty) {
+            disarmHardwareLassoDashAndPauseRaw()
+            binding.lassoOverlay.invalidate()
+            runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.REGAL) }
+            refreshLassoActionBarOnEink()
+        } else {
+            // Erase any residual A2 dashed finger loop trail via flashless Regal, then re-arm 0ms stylus dash
+            penManager.createObservable()
+                .map { pm ->
+                    pm.renderToScreenWithMode(UpdateMode.REGAL)
+                    pm
+                }
+                .subscribe({
+                    mainHandler.post {
+                        if (!binding.lassoOverlay.isDrawingFreehandFingerLoop()) {
+                            runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.REGAL) }
+                        }
+                        if (lassoMode &&
+                            activeLassoInputMode == LassoOverlayView.LassoInputMode.FREEHAND &&
+                            !binding.lassoOverlay.hasActiveSelection() &&
+                            !binding.lassoOverlay.isDrawingFreehandFingerLoop()
+                        ) {
+                            armHardwareLassoDash()
+                        }
+                    }
+                }, {
+                    it.printStackTrace()
+                    mainHandler.post {
+                        if (lassoMode &&
+                            activeLassoInputMode == LassoOverlayView.LassoInputMode.FREEHAND &&
+                            !binding.lassoOverlay.hasActiveSelection() &&
+                            !binding.lassoOverlay.isDrawingFreehandFingerLoop()
+                        ) {
+                            armHardwareLassoDash()
+                        }
+                    }
+                })
+        }
     }
 
     private fun pasteLassoClipboard() {

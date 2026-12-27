@@ -2,6 +2,7 @@ package com.inkcraft.onyx.model
 
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -223,5 +224,72 @@ object LassoTransformMath {
             mm < 0 -> "$mm mm"
             else -> "0 mm"
         }
+    }
+
+    enum class SelectionHitZone {
+        NONE,
+        MOVE,
+        RESIZE_TL,
+        RESIZE_TR,
+        RESIZE_BL,
+        RESIZE_BR,
+        ROTATE,
+        BLOCKED_HANDLE,
+    }
+
+    /**
+     * Resolves which interactive zone of an active Lasso selection box was touched at screen
+     * coordinates ([sx], [sy]).
+     *
+     * - When [allowResizeAndRotate] is `true` (EMR stylus / eraser): rotation handle, 4 corner
+     *   resize handles, and interior move all work as usual.
+     * - When [allowResizeAndRotate] is `false` (finger touch): ONLY moving is allowed. Touching
+     *   inside the box (including a comfortable [fingerMoveEdgeSlop] halo around edges/corners so
+     *   small selections are effortless to drag with a fingertip) resolves to [SelectionHitZone.MOVE].
+     *   Touching the outer rotation handle or outer corner handle halo resolves to
+     *   [SelectionHitZone.BLOCKED_HANDLE] so fingers never resize, rotate, or accidentally dismiss
+     *   the selection; tapping empty paper outside returns [SelectionHitZone.NONE].
+     */
+    fun hitTestSelectionBounds(
+        sx: Float,
+        sy: Float,
+        boxLeft: Float,
+        boxTop: Float,
+        boxRight: Float,
+        boxBottom: Float,
+        rotateHandleX: Float,
+        rotateHandleY: Float,
+        handleHitRadius: Float,
+        allowResizeAndRotate: Boolean,
+        fingerMoveEdgeSlop: Float = 24f,
+    ): SelectionHitZone {
+        val hitRotate = hypot(sx - rotateHandleX, sy - rotateHandleY) <= handleHitRadius
+        val hitTl = hypot(sx - boxLeft, sy - boxTop) <= handleHitRadius
+        val hitTr = hypot(sx - boxRight, sy - boxTop) <= handleHitRadius
+        val hitBl = hypot(sx - boxLeft, sy - boxBottom) <= handleHitRadius
+        val hitBr = hypot(sx - boxRight, sy - boxBottom) <= handleHitRadius
+
+        if (allowResizeAndRotate) {
+            return when {
+                hitRotate -> SelectionHitZone.ROTATE
+                hitTl -> SelectionHitZone.RESIZE_TL
+                hitTr -> SelectionHitZone.RESIZE_TR
+                hitBl -> SelectionHitZone.RESIZE_BL
+                hitBr -> SelectionHitZone.RESIZE_BR
+                sx in boxLeft..boxRight && sy in boxTop..boxBottom -> SelectionHitZone.MOVE
+                else -> SelectionHitZone.NONE
+            }
+        }
+
+        val slop = fingerMoveEdgeSlop.coerceAtLeast(0f)
+        if (sx in (boxLeft - slop)..(boxRight + slop) &&
+            sy in (boxTop - slop)..(boxBottom + slop)
+        ) {
+            return SelectionHitZone.MOVE
+        }
+        if (hitRotate || hitTl || hitTr || hitBl || hitBr) {
+            return SelectionHitZone.BLOCKED_HANDLE
+        }
+        return SelectionHitZone.NONE
     }
 }

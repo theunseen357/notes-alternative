@@ -20,6 +20,7 @@ import com.inkcraft.onyx.data.LassoClipboard
 import com.inkcraft.onyx.model.AutoShapeRecognizer
 import com.inkcraft.onyx.model.LassoTransformMath
 import com.inkcraft.onyx.model.PageImage
+import com.inkcraft.onyx.model.PalmRejectionGuard
 import com.inkcraft.onyx.model.ViewportState
 import com.inkcraft.onyx.pen.data.ShapeFactory
 import com.inkcraft.onyx.pen.data.ShapeTexture
@@ -81,11 +82,12 @@ class LassoOverlayView @JvmOverloads constructor(
         PUSH_SPACE,
     }
 
-    private enum class DragMode { NONE, MOVE, RESIZE_TL, RESIZE_TR, RESIZE_BL, RESIZE_BR, ROTATE, DRAW_BOX, PUSH_SPACE }
+    private enum class DragMode { NONE, MOVE, RESIZE_TL, RESIZE_TR, RESIZE_BL, RESIZE_BR, ROTATE, DRAW_BOX, PUSH_SPACE, DRAW_FREEHAND }
 
     private var inputMode: LassoInputMode = LassoInputMode.FREEHAND
     private var viewport = ViewportState.IDENTITY
     private var paneOriginY: Float = 0f
+    private var pageDataLoaded: Boolean = false
     private val allShapes = mutableListOf<Shape>()
     private val allImages = mutableListOf<PageImage>()
     private val imgBitmapCache = HashMap<String, Bitmap>()
@@ -110,6 +112,25 @@ class LassoOverlayView @JvmOverloads constructor(
     private var anchorPageY = 0f
     private var origBounds = RectF()
 
+    // Single-pointer tracking + stylus-proximity palm rejection for finger Lasso
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
+    private var activeDragIsFinger = false
+    private var fingerDragStartTimeMs = 0L
+    private var ignoringCurrentGesture = false
+    private var stylusTouchingGlass = false
+    private var stylusHovering = false
+    private var lastStylusTouchMs = 0L
+    private var lastStylusHoverMs = 0L
+
+    // Finger freehand Lasso loop state (screen coordinates; stylus continues using 0ms hardware dash)
+    private val freehandScreenPath = Path()
+    private val freehandScreenPoints = ArrayList<TouchPoint>(128)
+    private var freehandPointerId = MotionEvent.INVALID_POINTER_ID
+    private var freehandStartTimeMs = 0L
+    private var freehandIgnoringGesture = false
+    private var lastFreehandScreenX = 0f
+    private var lastFreehandScreenY = 0f
+
     private var liveTranslateX = 0f
     private var liveTranslateY = 0f
     private var liveScaleX = 1f
@@ -130,6 +151,12 @@ class LassoOverlayView @JvmOverloads constructor(
     var onDeselectedToDrawLoop: (() -> Unit)? = null
     /** Called when user taps outside an active selection (lasso or image) to exit back to normal drawing mode. */
     var onOutsideTapExitToNormal: (() -> Unit)? = null
+    /** Called on finger ACTION_DOWN when starting a freehand finger Lasso loop so editor pauses hardware raw dash. */
+    var onFingerFreehandLoopStarted: (() -> Unit)? = null
+    /** Called on finger ACTION_UP with the screen-space TouchPointList of the drawn freehand Lasso loop. */
+    var onFingerLassoLoopCompleted: ((TouchPointList) -> Unit)? = null
+    /** Called if a finger freehand Lasso loop is cancelled/aborted by palm/stylus so editor can re-arm hardware dash. */
+    var onFingerLassoLoopCancelled: (() -> Unit)? = null
 
     /** Called ONCE on drag start to render clean background without selected items onto SurfaceView. */
     var onLiftSelectionFromSurface: ((
@@ -224,6 +251,14 @@ class LassoOverlayView @JvmOverloads constructor(
         color = 0x16000000
         style = Paint.Style.FILL
     }
+    private val freehandLassoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        strokeWidth = 3.5f
+        pathEffect = DashPathEffect(floatArrayOf(14f, 9f), 0f)
+    }
     private val pushCutLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.BLACK
         style = Paint.Style.STROKE
@@ -266,6 +301,50 @@ class LassoOverlayView @JvmOverloads constructor(
     fun hasActiveSelection(): Boolean =
         selectedShapeIndices.isNotEmpty() || selectedImageIds.isNotEmpty()
 
+    fun isPageDataLoaded(): Boolean = pageDataLoaded
+
+    fun isDrawingFreehandFingerLoop(): Boolean = dragMode == DragMode.DRAW_FREEHAND
+
+    /**
+     * Clears any residual stylus touch cooldown when entering Lasso mode (e.g. right after tapping
+     * the Side Rail Lasso button with the stylus) so deliberate finger selection works immediately.
+     */
+    fun clearStylusCooldownForFingerEntry() {
+        lastStylusTouchMs = 0L
+        stylusTouchingGlass = false
+    }
+
+    /**
+     * Tracks EMR stylus hover & glass contact to protect finger Lasso against resting-palm input,
+     * and retroactively aborts a palm-started finger loop/move if the stylus arrives right after.
+     */
+    fun onStylusActivity(eventTimeMs: Long, touchingGlass: Boolean, hovering: Boolean) {
+        stylusTouchingGlass = touchingGlass
+        stylusHovering = hovering
+        if (touchingGlass && eventTimeMs > lastStylusTouchMs) {
+            lastStylusTouchMs = eventTimeMs
+        }
+        if (hovering && eventTimeMs > lastStylusHoverMs) {
+            lastStylusHoverMs = eventTimeMs
+        }
+        if (dragMode == DragMode.DRAW_FREEHAND &&
+            (touchingGlass || hovering) &&
+            PalmRejectionGuard.shouldAbortActiveGestureOnStylusArrival(eventTimeMs, freehandStartTimeMs)
+        ) {
+            freehandIgnoringGesture = true
+            abortFreehandFingerLoop()
+            return
+        }
+        if (touchingGlass &&
+            activeDragIsFinger &&
+            dragMode == DragMode.MOVE &&
+            PalmRejectionGuard.shouldAbortActiveGestureOnStylusArrival(eventTimeMs, fingerDragStartTimeMs)
+        ) {
+            ignoringCurrentGesture = true
+            finishActiveTouchGesture(0f, 0f, commit = false)
+        }
+    }
+
     fun loadPageData(
         shapes: List<Shape>,
         images: List<PageImage>,
@@ -277,6 +356,7 @@ class LassoOverlayView @JvmOverloads constructor(
         recycleCaches()
         viewport = currentViewport
         paneOriginY = paneTopY
+        pageDataLoaded = true
         allShapes.clear()
         allShapes.addAll(shapes)
         allImages.clear()
@@ -669,11 +749,22 @@ class LassoOverlayView @JvmOverloads constructor(
 
     fun exitLassoMode() {
         dragSessionGen++
-        if (floatingDragging) {
+        if (floatingDragging || dragMode == DragMode.DRAW_BOX || dragMode == DragMode.DRAW_FREEHAND) {
             runCatching { EpdController.clearTransientUpdate(true) }
         }
         floatingDragging = false
         surfaceLiftedForDrag = false
+        dragMode = DragMode.NONE
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        activeDragIsFinger = false
+        fingerDragStartTimeMs = 0L
+        ignoringCurrentGesture = false
+        freehandPointerId = MotionEvent.INVALID_POINTER_ID
+        freehandStartTimeMs = 0L
+        freehandIgnoringGesture = false
+        freehandScreenPath.reset()
+        freehandScreenPoints.clear()
+        pageDataLoaded = false
         hideAndRecycleGhost()
         runCatching { EpdController.resetViewUpdateMode(this) }
         visibility = GONE
@@ -1224,6 +1315,16 @@ class LassoOverlayView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
 
+        if (dragMode == DragMode.DRAW_FREEHAND) {
+            if (freehandScreenPoints.size == 1) {
+                val p = freehandScreenPoints[0]
+                canvas.drawCircle(p.x, p.y, 4.5f, rotateDotPaint)
+            } else if (freehandScreenPoints.size >= 2) {
+                canvas.drawPath(freehandScreenPath, freehandLassoPaint)
+            }
+            return
+        }
+
         if (dragMode == DragMode.DRAW_BOX) {
             val r = RectF(
                 min(boxDragStartScreenX, boxDragCurScreenX),
@@ -1458,14 +1559,171 @@ class LassoOverlayView @JvmOverloads constructor(
         canvas.drawText(label, cx, baseline, modeBadgeTextPaint)
     }
 
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        val sx = event.x
-        val sy = event.y
-        val px = toPageX(sx)
-        val py = toPageY(sy)
-
-        when (event.actionMasked) {
+    /**
+     * Handles capacitive finger touch events forwarded from `surfaceView` while in Freehand Lasso
+     * mode with no active selection (where this overlay is normally GONE so Onyx's hardware raw
+     * overlay stays armed at 0ms for EMR stylus loops).
+     *
+     * Draws a live dashed loop in smooth A2 grayscale (`ANIMATION_QUALITY`) and delivers the
+     * completed screen-space loop via [onFingerLassoLoopCompleted] on finger lift.
+     */
+    fun handleExternalFreehandFingerTouch(event: MotionEvent): Boolean {
+        if (isStylusOrEraserEvent(event)) return false
+        val action = event.actionMasked
+        when (action) {
             MotionEvent.ACTION_DOWN -> {
+                if (isFingerBlockedByPalmOrStylus(event)) {
+                    freehandIgnoringGesture = true
+                    return true
+                }
+                freehandIgnoringGesture = false
+                freehandPointerId = event.getPointerId(0)
+                freehandStartTimeMs = event.eventTime
+                dragMode = DragMode.DRAW_FREEHAND
+                freehandScreenPath.reset()
+                freehandScreenPoints.clear()
+                val sx = event.x
+                val sy = event.y
+                freehandScreenPath.moveTo(sx, sy)
+                freehandScreenPoints.add(TouchPoint(sx, sy, 0.5f, 1f, event.eventTime))
+                lastFreehandScreenX = sx
+                lastFreehandScreenY = sy
+                lastGhostUpdateUptimeMs = 0L
+                visibility = VISIBLE
+                onFingerFreehandLoopStarted?.invoke()
+                runCatching { EpdController.applyTransientUpdate(UpdateMode.ANIMATION_QUALITY) }
+                invalidate()
+                return true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                if (freehandIgnoringGesture || dragMode != DragMode.DRAW_FREEHAND) return true
+                if (containsPalmContact(event)) {
+                    freehandIgnoringGesture = true
+                    abortFreehandFingerLoop()
+                    return true
+                }
+                val idx = event.findPointerIndex(freehandPointerId)
+                if (idx < 0) return true
+                var added = false
+                for (h in 0 until event.historySize) {
+                    val hx = event.getHistoricalX(idx, h)
+                    val hy = event.getHistoricalY(idx, h)
+                    if (hypot(hx - lastFreehandScreenX, hy - lastFreehandScreenY) >= FREEHAND_MIN_STEP_PX) {
+                        freehandScreenPath.lineTo(hx, hy)
+                        freehandScreenPoints.add(TouchPoint(hx, hy, 0.5f, 1f, event.getHistoricalEventTime(h)))
+                        lastFreehandScreenX = hx
+                        lastFreehandScreenY = hy
+                        added = true
+                    }
+                }
+                val ex = event.getX(idx)
+                val ey = event.getY(idx)
+                if (hypot(ex - lastFreehandScreenX, ey - lastFreehandScreenY) >= FREEHAND_MIN_STEP_PX) {
+                    freehandScreenPath.lineTo(ex, ey)
+                    freehandScreenPoints.add(TouchPoint(ex, ey, 0.5f, 1f, event.eventTime))
+                    lastFreehandScreenX = ex
+                    lastFreehandScreenY = ey
+                    added = true
+                }
+                if (added) {
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastGhostUpdateUptimeMs >= GHOST_MOVE_INTERVAL_MS) {
+                        lastGhostUpdateUptimeMs = now
+                        invalidate()
+                    }
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (!freehandIgnoringGesture &&
+                    dragMode == DragMode.DRAW_FREEHAND &&
+                    event.getPointerId(event.actionIndex) == freehandPointerId
+                ) {
+                    val idx = event.actionIndex
+                    freehandIgnoringGesture = true
+                    finishFreehandFingerLoop(event.getX(idx), event.getY(idx), event.eventTime)
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_UP -> {
+                if (freehandIgnoringGesture) {
+                    freehandIgnoringGesture = false
+                    return true
+                }
+                if (dragMode == DragMode.DRAW_FREEHAND) {
+                    val idx = event.findPointerIndex(freehandPointerId).takeIf { it >= 0 } ?: 0
+                    finishFreehandFingerLoop(event.getX(idx), event.getY(idx), event.eventTime)
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                freehandIgnoringGesture = false
+                if (dragMode == DragMode.DRAW_FREEHAND) {
+                    abortFreehandFingerLoop()
+                }
+                return true
+            }
+        }
+        return true
+    }
+
+    private fun finishFreehandFingerLoop(endX: Float, endY: Float, eventTime: Long) {
+        if (hypot(endX - lastFreehandScreenX, endY - lastFreehandScreenY) >= 1f) {
+            freehandScreenPoints.add(TouchPoint(endX, endY, 0.5f, 1f, eventTime))
+        }
+        val tpl = TouchPointList()
+        for (pt in freehandScreenPoints) {
+            tpl.add(pt)
+        }
+        freehandScreenPath.reset()
+        freehandScreenPoints.clear()
+        dragMode = DragMode.NONE
+        freehandPointerId = MotionEvent.INVALID_POINTER_ID
+        freehandStartTimeMs = 0L
+        runCatching { EpdController.clearTransientUpdate(true) }
+        invalidate()
+        onFingerLassoLoopCompleted?.invoke(tpl)
+    }
+
+    private fun abortFreehandFingerLoop() {
+        freehandScreenPath.reset()
+        freehandScreenPoints.clear()
+        dragMode = DragMode.NONE
+        freehandPointerId = MotionEvent.INVALID_POINTER_ID
+        freehandStartTimeMs = 0L
+        runCatching { EpdController.clearTransientUpdate(false) }
+        if (!hasActiveSelection() && inputMode == LassoInputMode.FREEHAND) {
+            visibility = GONE
+        }
+        invalidate()
+        onFingerLassoLoopCancelled?.invoke()
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val action = event.actionMasked
+
+        when (action) {
+            MotionEvent.ACTION_DOWN -> {
+                val isFinger = isFingerTouch(event, 0)
+                if (isFinger && isFingerBlockedByPalmOrStylus(event)) {
+                    ignoringCurrentGesture = true
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                    activeDragIsFinger = false
+                    return true
+                }
+                ignoringCurrentGesture = false
+                activePointerId = event.getPointerId(0)
+                activeDragIsFinger = isFinger
+                fingerDragStartTimeMs = if (isFinger) event.eventTime else 0L
+
+                val sx = event.x
+                val sy = event.y
+                val px = toPageX(sx)
+                val py = toPageY(sy)
                 dragStartPageX = px
                 dragStartPageY = py
                 resetLiveTransform()
@@ -1523,7 +1781,14 @@ class LassoOverlayView @JvmOverloads constructor(
                     }
                 }
 
-                val hit = hitTestSelection(sx, sy)
+                val hitZone = hitTestSelection(sx, sy, allowResizeAndRotate = !isFinger)
+                if (hitZone == LassoTransformMath.SelectionHitZone.BLOCKED_HANDLE) {
+                    // Finger touched rotation or outer resize handle: stay selected without resizing/rotating
+                    dragMode = DragMode.NONE
+                    ignoringCurrentGesture = true
+                    return true
+                }
+                val hit = mapHitZoneToDragMode(hitZone)
                 if (hit != DragMode.NONE) {
                     if (getSelectionSummary().isLockedSelection) {
                         // Locked image cannot be dragged/resized/rotated — keep selected so user can tap Unlock
@@ -1573,6 +1838,7 @@ class LassoOverlayView @JvmOverloads constructor(
                 } else {
                     // Tapped outside active selection (lasso or image) -> exit selection back to normal pen mode!
                     dragMode = DragMode.NONE
+                    ignoringCurrentGesture = true
                     selectedShapeIndices.clear()
                     selectedImageIds.clear()
                     selectionPageBounds.setEmpty()
@@ -1588,6 +1854,19 @@ class LassoOverlayView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_MOVE -> {
+                if (ignoringCurrentGesture) return true
+                if (activeDragIsFinger && containsPalmContact(event)) {
+                    ignoringCurrentGesture = true
+                    finishActiveTouchGesture(0f, 0f, commit = false)
+                    return true
+                }
+                val idx = event.findPointerIndex(activePointerId)
+                if (idx < 0) return true
+                val sx = event.getX(idx)
+                val sy = event.getY(idx)
+                val px = toPageX(sx)
+                val py = toPageY(sy)
+
                 when (dragMode) {
                     DragMode.MOVE -> {
                         liveTranslateX = px - dragStartPageX
@@ -1700,119 +1979,113 @@ class LassoOverlayView @JvmOverloads constructor(
                         }
                     }
 
-                    DragMode.NONE -> Unit
+                    DragMode.DRAW_FREEHAND, DragMode.NONE -> Unit
+                }
+            }
+
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (!ignoringCurrentGesture && event.getPointerId(event.actionIndex) == activePointerId) {
+                    val idx = event.actionIndex
+                    ignoringCurrentGesture = true
+                    finishActiveTouchGesture(event.getX(idx), event.getY(idx), commit = true)
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                    activeDragIsFinger = false
+                    fingerDragStartTimeMs = 0L
                 }
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                val prevDragMode = dragMode
-                if (prevDragMode == DragMode.DRAW_BOX) {
-                    dragMode = DragMode.NONE
-                    runCatching { EpdController.clearTransientUpdate(true) }
-                    if (event.actionMasked == MotionEvent.ACTION_UP) {
-                        val bw = abs(sx - boxDragStartScreenX)
-                        val bh = abs(sy - boxDragStartScreenY)
-                        if (bw < 24f && bh < 24f) {
-                            selectSingleTapAt(px, py)
-                        } else {
-                            val pRect = RectF(
-                                min(dragStartPageX, px),
-                                min(dragStartPageY, py),
-                                max(dragStartPageX, px),
-                                max(dragStartPageY, py),
-                            )
-                            selectInsideRectangle(pRect)
-                        }
-                    } else {
-                        invalidate()
-                    }
+                val commit = action == MotionEvent.ACTION_UP
+                if (ignoringCurrentGesture) {
+                    ignoringCurrentGesture = false
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                    activeDragIsFinger = false
+                    fingerDragStartTimeMs = 0L
                     return true
                 }
+                val idx = event.findPointerIndex(activePointerId).takeIf { it >= 0 } ?: 0
+                finishActiveTouchGesture(event.getX(idx), event.getY(idx), commit = commit)
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                activeDragIsFinger = false
+                fingerDragStartTimeMs = 0L
+            }
+        }
+        return true
+    }
 
-                if (prevDragMode == DragMode.PUSH_SPACE) {
-                    val wasFloating = floatingDragging
-                    val wasEmpty = pushNoItemsFeedback
-                    val dy = liveTranslateY
-                    val movedCount = selectedShapeIndices.size + selectedImageIds.size
-                    dragMode = DragMode.NONE
-                    pushNoItemsFeedback = false
-
-                    if (wasEmpty) {
-                        runCatching { EpdController.clearTransientUpdate(true) }
-                        invalidate()
-                        if (event.actionMasked == MotionEvent.ACTION_UP) {
-                            onPushSpaceCompleted?.invoke(0, 0f)
-                        }
-                        return true
-                    }
-
-                    if (wasFloating) {
-                        dragGhostView?.let { g ->
-                            g.translationX = 0f
-                            g.translationY = dy * viewport.scale
-                        }
-                    } else {
-                        runCatching { EpdController.clearTransientUpdate(true) }
-                    }
-
-                    if (event.actionMasked == MotionEvent.ACTION_UP && abs(dy) >= 8f) {
-                        commitLiveTransform()
-                        // Deselect after clean vertical space push so user sees the opened blank area cleanly
-                        selectedShapeIndices.clear()
-                        selectedImageIds.clear()
-                        selectionPageBounds.setEmpty()
-                        notifySelection()
-                        if (!wasFloating) invalidate()
-                        onDragActiveChanged?.invoke(false)
-                        onPushSpaceCompleted?.invoke(movedCount, dy)
-                    } else {
-                        // Quick tap without vertical drag -> keep lower content selected with handles!
-                        resetLiveTransform()
-                        if (wasFloating) {
-                            val restoreCb = onRestoreSurfaceAfterNoOpDrag
-                            if (restoreCb != null) {
-                                restoreCb.invoke {
-                                    finishFloatingDragCleanup()
-                                    onDragActiveChanged?.invoke(false)
-                                }
-                            } else {
-                                finishFloatingDragCleanup()
-                                runCatching { EpdController.clearTransientUpdate(true) }
-                                onDragActiveChanged?.invoke(false)
-                            }
-                        } else {
-                            onDragActiveChanged?.invoke(false)
-                            invalidate()
-                        }
-                    }
-                    return true
+    private fun finishActiveTouchGesture(sx: Float, sy: Float, commit: Boolean) {
+        val px = toPageX(sx)
+        val py = toPageY(sy)
+        val prevDragMode = dragMode
+        if (prevDragMode == DragMode.DRAW_BOX) {
+            dragMode = DragMode.NONE
+            runCatching { EpdController.clearTransientUpdate(true) }
+            if (commit) {
+                val bw = abs(sx - boxDragStartScreenX)
+                val bh = abs(sy - boxDragStartScreenY)
+                if (bw < 24f && bh < 24f) {
+                    selectSingleTapAt(px, py)
+                } else {
+                    val pRect = RectF(
+                        min(dragStartPageX, px),
+                        min(dragStartPageY, py),
+                        max(dragStartPageX, px),
+                        max(dragStartPageY, py),
+                    )
+                    selectInsideRectangle(pRect)
                 }
+            } else {
+                invalidate()
+            }
+            return
+        }
 
-                val wasFloating = floatingDragging
-                val activeDrag = prevDragMode != DragMode.NONE
-                val moved = activeDrag && hasActiveLiveTransform()
-                dragMode = DragMode.NONE
+        if (prevDragMode == DragMode.PUSH_SPACE) {
+            val wasFloating = floatingDragging
+            val wasEmpty = pushNoItemsFeedback
+            val dy = liveTranslateY
+            val movedCount = selectedShapeIndices.size + selectedImageIds.size
+            dragMode = DragMode.NONE
+            pushNoItemsFeedback = false
 
+            if (wasEmpty) {
+                runCatching { EpdController.clearTransientUpdate(true) }
+                invalidate()
+                if (commit) {
+                    onPushSpaceCompleted?.invoke(0, 0f)
+                }
+                return
+            }
+
+            if (wasFloating) {
+                dragGhostView?.let { g ->
+                    g.translationX = 0f
+                    g.translationY = dy * viewport.scale
+                }
+            } else {
+                runCatching { EpdController.clearTransientUpdate(true) }
+            }
+
+            if (commit && abs(dy) >= 8f) {
+                commitLiveTransform()
+                // Deselect after clean vertical space push so user sees the opened blank area cleanly
+                selectedShapeIndices.clear()
+                selectedImageIds.clear()
+                selectionPageBounds.setEmpty()
+                notifySelection()
+                if (!wasFloating) invalidate()
+                onDragActiveChanged?.invoke(false)
+                onPushSpaceCompleted?.invoke(movedCount, dy)
+            } else {
+                // Quick tap without vertical drag (or cancelled gesture) -> restore cleanly
+                resetLiveTransform()
+                if (!commit) {
+                    selectedShapeIndices.clear()
+                    selectedImageIds.clear()
+                    selectionPageBounds.setEmpty()
+                    notifySelection()
+                }
                 if (wasFloating) {
-                    // Snap ghost to exact final coordinates/angle right before committing
-                    dragGhostView?.let { g ->
-                        g.translationX = liveTranslateX * viewport.scale
-                        g.translationY = liveTranslateY * viewport.scale
-                        g.scaleX = liveScaleX
-                        g.scaleY = liveScaleY
-                        g.rotation = liveRotationDeg
-                    }
-                } else if (activeDrag) {
-                    runCatching { EpdController.clearTransientUpdate(true) }
-                }
-
-                if (moved) {
-                    commitLiveTransform()
-                    if (!wasFloating) {
-                        invalidate()
-                    }
-                    onDragActiveChanged?.invoke(false)
-                } else if (wasFloating) {
                     val restoreCb = onRestoreSurfaceAfterNoOpDrag
                     if (restoreCb != null) {
                         restoreCb.invoke {
@@ -1825,26 +2098,138 @@ class LassoOverlayView @JvmOverloads constructor(
                         onDragActiveChanged?.invoke(false)
                     }
                 } else {
-                    if (activeDrag) onDragActiveChanged?.invoke(false)
+                    onDragActiveChanged?.invoke(false)
                     invalidate()
                 }
             }
+            return
         }
-        return true
+
+        val wasFloating = floatingDragging
+        val activeDrag = prevDragMode != DragMode.NONE
+        val moved = commit && activeDrag && hasActiveLiveTransform()
+        dragMode = DragMode.NONE
+
+        if (!commit) {
+            resetLiveTransform()
+        }
+
+        if (wasFloating) {
+            // Snap ghost to exact final coordinates/angle right before committing
+            dragGhostView?.let { g ->
+                g.translationX = liveTranslateX * viewport.scale
+                g.translationY = liveTranslateY * viewport.scale
+                g.scaleX = liveScaleX
+                g.scaleY = liveScaleY
+                g.rotation = liveRotationDeg
+            }
+        } else if (activeDrag) {
+            runCatching { EpdController.clearTransientUpdate(true) }
+        }
+
+        if (moved) {
+            commitLiveTransform()
+            if (!wasFloating) {
+                invalidate()
+            }
+            onDragActiveChanged?.invoke(false)
+        } else if (wasFloating) {
+            val restoreCb = onRestoreSurfaceAfterNoOpDrag
+            if (restoreCb != null) {
+                restoreCb.invoke {
+                    finishFloatingDragCleanup()
+                    onDragActiveChanged?.invoke(false)
+                }
+            } else {
+                finishFloatingDragCleanup()
+                runCatching { EpdController.clearTransientUpdate(true) }
+                onDragActiveChanged?.invoke(false)
+            }
+        } else {
+            if (activeDrag) onDragActiveChanged?.invoke(false)
+            invalidate()
+        }
     }
 
-    private fun hitTestSelection(sx: Float, sy: Float): DragMode {
-        if (selectedShapeIndices.isEmpty() && selectedImageIds.isEmpty()) return DragMode.NONE
+    private fun isStylusOrEraserEvent(event: MotionEvent): Boolean {
+        for (i in 0 until event.pointerCount) {
+            val tool = event.getToolType(i)
+            if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun isFingerTouch(event: MotionEvent, pointerIndex: Int = 0): Boolean {
+        if (pointerIndex !in 0 until event.pointerCount) return false
+        val tool = event.getToolType(pointerIndex)
+        return tool != MotionEvent.TOOL_TYPE_STYLUS && tool != MotionEvent.TOOL_TYPE_ERASER
+    }
+
+    private fun containsPalmContact(event: MotionEvent): Boolean {
+        val flags = event.flags
+        for (i in 0 until event.pointerCount) {
+            if (PalmRejectionGuard.isPalmPointer(
+                    toolType = event.getToolType(i),
+                    eventFlags = flags,
+                    touchMajorPx = event.getTouchMajor(i),
+                    normalizedSize = event.getSize(i),
+                )
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun isFingerBlockedByPalmOrStylus(event: MotionEvent): Boolean {
+        if (containsPalmContact(event)) return true
+        return PalmRejectionGuard.isFingerLassoBlockedByStylus(
+            nowMs = event.eventTime,
+            stylusTouching = stylusTouchingGlass,
+            stylusHovering = stylusHovering,
+            lastStylusTouchMs = lastStylusTouchMs,
+            lastStylusHoverMs = lastStylusHoverMs,
+        )
+    }
+
+    private fun hitTestSelection(
+        sx: Float,
+        sy: Float,
+        allowResizeAndRotate: Boolean,
+    ): LassoTransformMath.SelectionHitZone {
+        if (selectedShapeIndices.isEmpty() && selectedImageIds.isEmpty()) {
+            return LassoTransformMath.SelectionHitZone.NONE
+        }
         val box = toScreenRect(selectionPageBounds)
         box.inset(-6f, -6f)
         val (rx, ry) = computeRotateHandleCenter(box)
-        if (hypot(sx - rx, sy - ry) <= HANDLE_HIT_RADIUS) return DragMode.ROTATE
-        if (hypot(sx - box.left, sy - box.top) <= HANDLE_HIT_RADIUS) return DragMode.RESIZE_TL
-        if (hypot(sx - box.right, sy - box.top) <= HANDLE_HIT_RADIUS) return DragMode.RESIZE_TR
-        if (hypot(sx - box.left, sy - box.bottom) <= HANDLE_HIT_RADIUS) return DragMode.RESIZE_BL
-        if (hypot(sx - box.right, sy - box.bottom) <= HANDLE_HIT_RADIUS) return DragMode.RESIZE_BR
-        if (box.contains(sx, sy)) return DragMode.MOVE
-        return DragMode.NONE
+        return LassoTransformMath.hitTestSelectionBounds(
+            sx = sx,
+            sy = sy,
+            boxLeft = box.left,
+            boxTop = box.top,
+            boxRight = box.right,
+            boxBottom = box.bottom,
+            rotateHandleX = rx,
+            rotateHandleY = ry,
+            handleHitRadius = HANDLE_HIT_RADIUS,
+            allowResizeAndRotate = allowResizeAndRotate,
+            fingerMoveEdgeSlop = FINGER_MOVE_EDGE_SLOP_PX,
+        )
+    }
+
+    private fun mapHitZoneToDragMode(zone: LassoTransformMath.SelectionHitZone): DragMode = when (zone) {
+        LassoTransformMath.SelectionHitZone.MOVE -> DragMode.MOVE
+        LassoTransformMath.SelectionHitZone.RESIZE_TL -> DragMode.RESIZE_TL
+        LassoTransformMath.SelectionHitZone.RESIZE_TR -> DragMode.RESIZE_TR
+        LassoTransformMath.SelectionHitZone.RESIZE_BL -> DragMode.RESIZE_BL
+        LassoTransformMath.SelectionHitZone.RESIZE_BR -> DragMode.RESIZE_BR
+        LassoTransformMath.SelectionHitZone.ROTATE -> DragMode.ROTATE
+        LassoTransformMath.SelectionHitZone.BLOCKED_HANDLE,
+        LassoTransformMath.SelectionHitZone.NONE,
+        -> DragMode.NONE
     }
 
     private fun commitLiveTransform() {
@@ -2335,6 +2720,8 @@ class LassoOverlayView @JvmOverloads constructor(
 
     companion object {
         private const val HANDLE_HIT_RADIUS = 56f
+        private const val FINGER_MOVE_EDGE_SLOP_PX = 24f
+        private const val FREEHAND_MIN_STEP_PX = 4f
         private const val HANDLE_HALF = 11f
         private const val ROTATE_HANDLE_OFFSET_PX = 52f
         private const val ROTATE_HANDLE_RADIUS = 16f
