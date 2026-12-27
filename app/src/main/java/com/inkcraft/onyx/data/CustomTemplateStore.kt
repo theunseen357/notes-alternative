@@ -512,6 +512,28 @@ object CustomTemplateStore {
         return true
     }
 
+    fun getStorageDir(context: Context): File = rootDir(context)
+
+    /**
+     * Atomically replaces all custom templates on disk from [stagedTemplatesDir] (extracted from a
+     * `backup.zip` archive) and clears memory caches so restored templates render immediately.
+     */
+    fun replaceAllFromStaging(context: Context, stagedTemplatesDir: File): Int = synchronized(lock) {
+        val targetDir = rootDir(context)
+        targetDir.listFiles()?.forEach { f ->
+            runCatching { f.deleteRecursively() }
+        }
+        stagedTemplatesDir.listFiles()?.forEach { src ->
+            if (src.isFile) {
+                val dst = File(targetDir, src.name)
+                src.copyTo(dst, overwrite = true)
+            }
+        }
+        clearMemoryCache()
+        PdfPageRenderer.clearMemoryCache()
+        listTemplates(context).size
+    }
+
     fun clearMemoryCache() {
         bitmapCache.evictAll()
     }

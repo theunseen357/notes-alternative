@@ -3140,8 +3140,8 @@ class LibraryActivity : AppCompatActivity() {
         ioExecutor.execute {
             val tempZip = File(cacheDir, "tmp_export_${System.currentTimeMillis()}.zip")
             try {
-                // 1. Build verified archive to temp file once
-                val stats = LibraryBackupManager.exportFullBackupToFile(repository, tempZip)
+                // 1. Build verified archive to temp file once (includes notes, PDFs, images, settings & custom templates)
+                val stats = LibraryBackupManager.exportFullBackupToFile(repository, tempZip, context = this)
 
                 // 2. Save locally to configured Backup Folder (custom SAF folder or default Documents/Notes Alternative/Backups)
                 mainHandler.post { setStatusBanner("Saving $fileName to ${folderDisplay.folderName}...") }
@@ -3232,7 +3232,7 @@ class LibraryActivity : AppCompatActivity() {
         EditorialSheetHelper.buildConfirmSheetDialog(
             activity = this,
             title = "Restore Full Backup",
-            message = "Restore library from \"$fileName\"?\n\nThis replaces your current library with all notebooks, folders, images, and PDFs stored inside the backup archive.",
+            message = "Restore library from \"$fileName\"?\n\nThis replaces your current library with all notebooks, folders, images, PDFs, app settings (including Side Rail pens), and custom templates stored inside the backup archive.",
             confirmText = "Restore Backup",
         ) {
             setStatusBanner("Validating & restoring \"$fileName\"...")
@@ -3242,12 +3242,24 @@ class LibraryActivity : AppCompatActivity() {
                     mainHandler.post {
                         setStatusBanner(null)
                         activeFolder = null
-                        reloadData()
+                        com.inkcraft.onyx.pen.data.StrokeColor.setHighlighterDarknessLevel(
+                            AppUiPrefs.getHighlighterDarkness(this).level,
+                        )
+                        val extras = buildList {
+                            if (stats.settingsRestored) add("settings")
+                            if (stats.customTemplateCount > 0) add("${stats.customTemplateCount} template(s)")
+                        }
+                        val extraText = if (extras.isNotEmpty()) " + ${extras.joinToString(" & ")}" else ""
                         Toast.makeText(
                             this,
-                            "Restored ${stats.notebookCount} notebook(s) & ${stats.folderCount} folder(s)!",
+                            "Restored ${stats.notebookCount} notebook(s), ${stats.folderCount} folder(s)$extraText!",
                             Toast.LENGTH_LONG,
                         ).show()
+                        if (stats.settingsRestored) {
+                            recreate()
+                        } else {
+                            reloadData()
+                        }
                     }
                 } catch (t: Throwable) {
                     t.printStackTrace()

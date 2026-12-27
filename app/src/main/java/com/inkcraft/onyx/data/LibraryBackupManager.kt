@@ -15,7 +15,8 @@ import java.util.zip.ZipOutputStream
 /**
  * Portable full-library `.zip` archive exporter and atomic validator/restorer.
  * Bundles SQLite database (after WAL checkpoint), all embedded page images/snips,
- * all imported PDFs, and a lightweight JSON manifest.
+ * all imported PDFs, portable app settings (Side Rail pens, editor & UI preferences),
+ * custom page templates, and a lightweight JSON manifest.
  */
 object LibraryBackupManager {
 
@@ -25,6 +26,8 @@ object LibraryBackupManager {
         val notebookCount: Int,
         val folderCount: Int,
         val mediaFileCount: Int,
+        val settingsRestored: Boolean = false,
+        val customTemplateCount: Int = 0,
     )
 
     fun exportFullBackupToUri(
@@ -33,23 +36,25 @@ object LibraryBackupManager {
         destinationUri: Uri,
     ): BackupStats {
         context.contentResolver.openOutputStream(destinationUri)?.use { rawOut ->
-            return exportFullBackupToOutputStream(repository, rawOut)
+            return exportFullBackupToOutputStream(repository, rawOut, context)
         } ?: throw IllegalStateException("Unable to open backup destination")
     }
 
     fun exportFullBackupToFile(
         repository: NoteRepository,
         destFile: File,
+        context: Context? = null,
     ): BackupStats {
         destFile.parentFile?.mkdirs()
         FileOutputStream(destFile).use { fos ->
-            return exportFullBackupToOutputStream(repository, fos)
+            return exportFullBackupToOutputStream(repository, fos, context)
         }
     }
 
     fun exportFullBackupToOutputStream(
         repository: NoteRepository,
         rawOut: OutputStream,
+        context: Context? = null,
     ): BackupStats {
         repository.checkpointForBackup()
         val dbFile = repository.getDatabaseFile()
@@ -59,10 +64,12 @@ object LibraryBackupManager {
         val notebooks = repository.listNotebooks(null).size
         val folders = repository.listFolders().size
         var mediaCount = 0
+        var customTemplateCount = 0
+        var hasSettings = false
 
         ZipOutputStream(BufferedOutputStream(rawOut)).use { zos ->
             // 1. Manifest
-            val manifest = """{"format":"inkcraft-backup","version":1,"createdAt":${System.currentTimeMillis()},"notebooks":$notebooks,"folders":$folders}"""
+            val manifest = """{"format":"inkcraft-backup","version":2,"createdAt":${System.currentTimeMillis()},"notebooks":$notebooks,"folders":$folders}"""
             zos.putNextEntry(ZipEntry("manifest.json"))
             zos.write(manifest.toByteArray(Charsets.UTF_8))
             zos.closeEntry()
@@ -85,9 +92,38 @@ object LibraryBackupManager {
                     mediaCount++
                 }
             }
+
+            // 5. Portable App Settings (Side Rail pens, UI & editor preferences — zero OAuth secrets/URIs)
+            if (context != null) {
+                val portablePrefs = BackupSettingsCodec.collectPortableSettings(context)
+                if (portablePrefs.isNotEmpty()) {
+                    val jsonBytes = BackupSettingsCodec.serialize(portablePrefs).toByteArray(Charsets.UTF_8)
+                    zos.putNextEntry(ZipEntry(BackupSettingsCodec.ENTRY_NAME))
+                    zos.write(jsonBytes)
+                    zos.closeEntry()
+                    hasSettings = true
+                }
+
+                // 6. User-imported Custom Page Templates (index.txt + standalone PDF/PNG assets)
+                val tplDir = CustomTemplateStore.getStorageDir(context)
+                tplDir.listFiles()?.forEach { f ->
+                    if (f.isFile) {
+                        writeFileEntry(zos, "custom_templates/${f.name}", f)
+                        if (f.name != "index.txt") {
+                            customTemplateCount++
+                        }
+                    }
+                }
+            }
         }
 
-        return BackupStats(notebooks, folders, mediaCount)
+        return BackupStats(
+            notebookCount = notebooks,
+            folderCount = folders,
+            mediaFileCount = mediaCount,
+            settingsRestored = hasSettings,
+            customTemplateCount = customTemplateCount,
+        )
     }
 
     fun restoreFullBackupFromUri(
@@ -100,7 +136,10 @@ object LibraryBackupManager {
         try {
             val stageImages = File(stageDir, "images").apply { mkdirs() }
             val stagePdfs = File(stageDir, "pdfs").apply { mkdirs() }
+            val stageTemplates = File(stageDir, "custom_templates").apply { mkdirs() }
             var stagedDb: File? = null
+            var stagedSettingsFile: File? = null
+            var hasCustomTemplatesInArchive = false
             var mediaCount = 0
 
             context.contentResolver.openInputStream(sourceUri)?.use { rawIn ->
@@ -136,6 +175,16 @@ object LibraryBackupManager {
                                     File(stagePdfs, base)
                                 } else null
                             }
+                            name == BackupSettingsCodec.ENTRY_NAME -> {
+                                File(stageDir, "preferences.json").also { stagedSettingsFile = it }
+                            }
+                            name.startsWith("custom_templates/") -> {
+                                val base = File(name).name
+                                if (base.isNotEmpty()) {
+                                    hasCustomTemplatesInArchive = true
+                                    File(stageTemplates, base)
+                                } else null
+                            }
                             else -> null
                         }
                         if (targetFile != null) {
@@ -164,12 +213,38 @@ object LibraryBackupManager {
                 stagedImagesDir = stageImages,
                 stagedPdfsDir = stagePdfs,
             )
+
+            // Restore Custom Page Templates if present in archive
+            val restoredTemplateCount = if (hasCustomTemplatesInArchive) {
+                CustomTemplateStore.replaceAllFromStaging(context, stageTemplates)
+            } else {
+                0
+            }
+
+            // Restore portable App Settings (Side Rail pens, editor & UI preferences) if present
+            var restoredSettings = false
+            val settingsCandidate = stagedSettingsFile
+            if (settingsCandidate != null && settingsCandidate.exists()) {
+                val parsed = runCatching {
+                    BackupSettingsCodec.deserialize(settingsCandidate.readText(Charsets.UTF_8))
+                }.getOrDefault(emptyMap())
+                if (parsed.isNotEmpty()) {
+                    restoredSettings = BackupSettingsCodec.applyPortableSettings(context, parsed) > 0
+                }
+            }
+
             NotebookThumbnailCache.clearMemoryCache()
             File(context.cacheDir, "thumbs").deleteRecursively()
 
             val notebooks = repository.listNotebooks(null).size
             val folders = repository.listFolders().size
-            return BackupStats(notebooks, folders, mediaCount)
+            return BackupStats(
+                notebookCount = notebooks,
+                folderCount = folders,
+                mediaFileCount = mediaCount,
+                settingsRestored = restoredSettings,
+                customTemplateCount = restoredTemplateCount,
+            )
         } finally {
             stageDir.deleteRecursively()
         }
