@@ -182,6 +182,19 @@ class LibraryActivity : AppCompatActivity() {
         }
     }
 
+    private val pickBackupFolderLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            StorageSettings.setBackupFolderUri(this, uri)
+            Toast.makeText(
+                this,
+                "Default backup folder: ${StorageSettings.getBackupFolderLabel(this)}",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
     private val exportZipBackupLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip"),
     ) { uri: Uri? ->
@@ -1917,10 +1930,13 @@ class LibraryActivity : AppCompatActivity() {
         fun syncSheetState() {
             val hasCustomNb = StorageSettings.getNotebookFolderUri(this) != null
             val hasCustomPdf = StorageSettings.getPdfExportFolderUri(this) != null
+            val hasCustomBackup = StorageSettings.getBackupFolderUri(this) != null
             val autoPdf = StorageSettings.isAutoExportPdfEnabled(this)
+            val uploadZipToDrive = StorageSettings.isUploadZipBackupToDriveEnabled(this)
 
             val nbFolder = StorageSettings.getNotebookFolderDisplay(this)
             val pdfFolder = StorageSettings.getPdfExportFolderDisplay(this)
+            val backupFolder = StorageSettings.getBackupFolderDisplay(this)
             sheetBinding.txtNotebookFolderName.text = nbFolder.folderName
             sheetBinding.txtNotebookFolderPath.text = nbFolder.fullPath
             EditorialSheetHelper.styleFolderModeBadge(
@@ -1935,9 +1951,18 @@ class LibraryActivity : AppCompatActivity() {
                 pdfFolder.isCustom,
                 pdfFolder.badgeText,
             )
+            sheetBinding.txtBackupFolderName.text = backupFolder.folderName
+            sheetBinding.txtBackupFolderPath.text = backupFolder.fullPath
+            EditorialSheetHelper.styleFolderModeBadge(
+                sheetBinding.badgeBackupFolderMode,
+                backupFolder.isCustom,
+                backupFolder.badgeText,
+            )
+            sheetBinding.txtBackupFolderSummary.text = "Saves to: ${backupFolder.fullPath}"
             EditorialSheetHelper.styleTogglePill(sheetBinding.btnToggleAutoPdf, autoPdf)
+            EditorialSheetHelper.styleTogglePill(sheetBinding.btnToggleUploadZipToDrive, uploadZipToDrive)
             sheetBinding.storageSyncActionsRow.visibility = if (hasCustomNb) View.VISIBLE else View.GONE
-            sheetBinding.btnResetStorage.visibility = if (hasCustomNb || hasCustomPdf) View.VISIBLE else View.GONE
+            sheetBinding.btnResetStorage.visibility = if (hasCustomNb || hasCustomPdf || hasCustomBackup) View.VISIBLE else View.GONE
             sheetBinding.sectionLibraryPrefs.visibility = View.VISIBLE
             sheetBinding.sectionLibraryBackup.visibility = View.VISIBLE
             val scale = AppUiPrefs.getUiScale(this)
@@ -1948,6 +1973,11 @@ class LibraryActivity : AppCompatActivity() {
             sheetBinding.txtAppVersionLabel.text = "APP UPDATES  •  v${BuildConfig.VERSION_NAME}"
             sheetBinding.txtGithubRepoLabel.text = AppUpdateManager.getConfiguredRepo(this)
             val driveSnap = GoogleDriveAuthManager.getSettingsSnapshot(this)
+            sheetBinding.txtUploadZipDriveSubtitle.text = if (driveSnap.isConnected) {
+                "Uploads exported .zip to ${driveSnap.rootFolderName}/Backups/"
+            } else {
+                "Connect Google Drive in Cloud tab to upload on export"
+            }
             sheetBinding.txtGdriveStatus.text = when {
                 driveSnap.isConnected -> {
                     val who = driveSnap.connectedEmail ?: "Connected"
@@ -2037,6 +2067,19 @@ class LibraryActivity : AppCompatActivity() {
         }
         sheetBinding.btnChangePdfFolder.setOnClickListener(changePdfFolder)
         sheetBinding.boxPdfFolderPath.setOnClickListener(changePdfFolder)
+        val changeBackupFolder = View.OnClickListener {
+            dialog.dismiss()
+            pickBackupFolderLauncher.launch(StorageSettings.getBackupFolderUri(this))
+        }
+        sheetBinding.btnChangeBackupFolder.setOnClickListener(changeBackupFolder)
+        sheetBinding.boxBackupFolderPath.setOnClickListener(changeBackupFolder)
+        val toggleUploadZipToDrive = View.OnClickListener {
+            val next = !StorageSettings.isUploadZipBackupToDriveEnabled(this)
+            StorageSettings.setUploadZipBackupToDriveEnabled(this, next)
+            syncSheetState()
+        }
+        sheetBinding.btnToggleUploadZipToDrive.setOnClickListener(toggleUploadZipToDrive)
+        sheetBinding.rowUploadZipToDrive.setOnClickListener(toggleUploadZipToDrive)
         val toggleAutoPdf = View.OnClickListener {
             val next = !StorageSettings.isAutoExportPdfEnabled(this)
             val hasCustomPdf = StorageSettings.getPdfExportFolderUri(this) != null
@@ -2074,6 +2117,7 @@ class LibraryActivity : AppCompatActivity() {
         sheetBinding.btnResetStorage.setOnClickListener {
             StorageSettings.setNotebookFolderUri(this, null)
             StorageSettings.setPdfExportFolderUri(this, null)
+            StorageSettings.setBackupFolderUri(this, null)
             StorageSettings.setAutoExportPdfEnabled(this, false)
             Toast.makeText(this, "Storage locations reset to App Default", Toast.LENGTH_SHORT).show()
             syncSheetState()
@@ -2096,7 +2140,7 @@ class LibraryActivity : AppCompatActivity() {
         sheetBinding.btnExportZipBackup.setOnClickListener {
             dialog.dismiss()
             val stamp = backupDateFormat.format(Date())
-            exportZipBackupLauncher.launch("NotesAlternative-Backup-$stamp.zip")
+            exportFullZipBackupToDefaultAndDrive("NotesAlternative-Backup-$stamp.zip")
         }
         sheetBinding.btnRestoreZipBackup.setOnClickListener {
             dialog.dismiss()
@@ -3089,6 +3133,76 @@ class LibraryActivity : AppCompatActivity() {
     }
 
     // ---- Full Library ZIP Backup & Restore ----
+
+    private fun exportFullZipBackupToDefaultAndDrive(fileName: String) {
+        val folderDisplay = StorageSettings.getBackupFolderDisplay(this)
+        setStatusBanner("Creating $fileName...")
+        ioExecutor.execute {
+            val tempZip = File(cacheDir, "tmp_export_${System.currentTimeMillis()}.zip")
+            try {
+                // 1. Build verified archive to temp file once
+                val stats = LibraryBackupManager.exportFullBackupToFile(repository, tempZip)
+
+                // 2. Save locally to configured Backup Folder (custom SAF folder or default Documents/Notes Alternative/Backups)
+                mainHandler.post { setStatusBanner("Saving $fileName to ${folderDisplay.folderName}...") }
+                val customTree = StorageSettings.getBackupFolderUri(this)
+                val copyWriter: (java.io.OutputStream) -> Unit = { out ->
+                    tempZip.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
+                }
+                if (customTree != null) {
+                    StorageSettings.writeFileInTree(this, customTree, fileName, "application/zip", copyWriter)
+                } else {
+                    StorageSettings.writeZipBackupToDefaultPublicFolder(this, fileName, copyWriter)
+                }
+
+                // 3. If Google Drive is connected & toggle enabled, stream the .zip to <Root>/Backups/
+                val driveSnap = GoogleDriveAuthManager.getSettingsSnapshot(this)
+                val wantDriveUpload = StorageSettings.isUploadZipBackupToDriveEnabled(this) && driveSnap.isConnected
+                var driveUploadedPath: String? = null
+                var driveError: String? = null
+                if (wantDriveUpload) {
+                    mainHandler.post { setStatusBanner("Uploading $fileName to Google Drive...") }
+                    try {
+                        driveUploadedPath = GoogleDriveSyncManager.uploadZipBackupFile(
+                            context = applicationContext,
+                            zipFile = tempZip,
+                            fileName = fileName,
+                        ) { sent, total ->
+                            val pct = if (total > 0L) ((sent * 100L) / total).toInt().coerceIn(0, 100) else 0
+                            mainHandler.post {
+                                setStatusBanner("Uploading $fileName to Google Drive ($pct%)...")
+                            }
+                        }
+                    } catch (err: Throwable) {
+                        err.printStackTrace()
+                        driveError = err.message ?: "Upload failed"
+                    }
+                }
+
+                mainHandler.post {
+                    setStatusBanner(null)
+                    val summary = "${stats.notebookCount} notes, ${stats.folderCount} folders"
+                    val msg = when {
+                        driveUploadedPath != null ->
+                            "Backup saved to ${folderDisplay.folderName} & uploaded to Google Drive ($summary)"
+                        driveError != null ->
+                            "Backup saved to ${folderDisplay.folderName} ($summary) • Drive upload failed: $driveError"
+                        else ->
+                            "Backup saved to ${folderDisplay.folderName} ($summary)"
+                    }
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                }
+            } catch (t: Throwable) {
+                t.printStackTrace()
+                mainHandler.post {
+                    setStatusBanner(null)
+                    Toast.makeText(this, "Backup failed: ${t.message}", Toast.LENGTH_LONG).show()
+                }
+            } finally {
+                runCatching { tempZip.delete() }
+            }
+        }
+    }
 
     private fun exportFullZipBackup(destUri: Uri) {
         setStatusBanner("Creating full library .zip backup...")

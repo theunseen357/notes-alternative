@@ -201,6 +201,35 @@ object GoogleDriveSyncManager {
         return RestoreReport(restored, skipped, failed, lastErr)
     }
 
+    /**
+     * Streams a full library `.zip` backup snapshot directly into `<Root>/Backups/<fileName>` on Google Drive.
+     * Returns the Drive folder path where the backup was uploaded.
+     */
+    fun uploadZipBackupFile(
+        context: Context,
+        zipFile: File,
+        fileName: String,
+        onProgress: ((sentBytes: Long, totalBytes: Long) -> Unit)? = null,
+    ): String {
+        val settings = GoogleDriveAuthManager.getSettingsSnapshot(context)
+        val accessToken = GoogleDriveAuthManager.getValidAccessToken(context)
+        val folderCache = HashMap<String, String>()
+        val backupFolderId = GoogleDriveApiClient.ensureFolderPath(
+            accessToken = accessToken,
+            segments = listOf(settings.rootFolderName, "Backups"),
+            folderCache = folderCache,
+        )
+        GoogleDriveApiClient.upsertFileStreaming(
+            accessToken = accessToken,
+            parentFolderId = backupFolderId,
+            fileName = fileName,
+            mimeType = "application/zip",
+            file = zipFile,
+            onBytesSent = onProgress,
+        )
+        return "${settings.rootFolderName}/Backups/$fileName"
+    }
+
     fun clearSyncCache(context: Context) {
         context.applicationContext
             .getSharedPreferences(PREFS_SYNC_STATE, Context.MODE_PRIVATE)

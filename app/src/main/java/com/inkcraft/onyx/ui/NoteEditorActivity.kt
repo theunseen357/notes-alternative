@@ -4695,6 +4695,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         sheetBinding.sectionAppUpdates.visibility = View.GONE
         sheetBinding.sectionLibraryBackup.visibility = View.GONE
         sheetBinding.rowGoogleDriveSync.visibility = View.GONE
+        sheetBinding.rowBackupFolder.visibility = View.GONE
+        sheetBinding.dividerBackupFolder.visibility = View.GONE
 
         val refreshStorageScroll = EditorialSheetHelper.attachEinkScrollIndicator(
             scrollView = sheetBinding.storageSettingsScroll,

@@ -7,6 +7,7 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.OutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -31,6 +32,25 @@ object LibraryBackupManager {
         repository: NoteRepository,
         destinationUri: Uri,
     ): BackupStats {
+        context.contentResolver.openOutputStream(destinationUri)?.use { rawOut ->
+            return exportFullBackupToOutputStream(repository, rawOut)
+        } ?: throw IllegalStateException("Unable to open backup destination")
+    }
+
+    fun exportFullBackupToFile(
+        repository: NoteRepository,
+        destFile: File,
+    ): BackupStats {
+        destFile.parentFile?.mkdirs()
+        FileOutputStream(destFile).use { fos ->
+            return exportFullBackupToOutputStream(repository, fos)
+        }
+    }
+
+    fun exportFullBackupToOutputStream(
+        repository: NoteRepository,
+        rawOut: OutputStream,
+    ): BackupStats {
         repository.checkpointForBackup()
         val dbFile = repository.getDatabaseFile()
         if (!dbFile.exists() || dbFile.length() == 0L) {
@@ -40,34 +60,32 @@ object LibraryBackupManager {
         val folders = repository.listFolders().size
         var mediaCount = 0
 
-        context.contentResolver.openOutputStream(destinationUri)?.use { rawOut ->
-            ZipOutputStream(BufferedOutputStream(rawOut)).use { zos ->
-                // 1. Manifest
-                val manifest = """{"format":"inkcraft-backup","version":1,"createdAt":${System.currentTimeMillis()},"notebooks":$notebooks,"folders":$folders}"""
-                zos.putNextEntry(ZipEntry("manifest.json"))
-                zos.write(manifest.toByteArray(Charsets.UTF_8))
-                zos.closeEntry()
+        ZipOutputStream(BufferedOutputStream(rawOut)).use { zos ->
+            // 1. Manifest
+            val manifest = """{"format":"inkcraft-backup","version":1,"createdAt":${System.currentTimeMillis()},"notebooks":$notebooks,"folders":$folders}"""
+            zos.putNextEntry(ZipEntry("manifest.json"))
+            zos.write(manifest.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
 
-                // 2. SQLite database
-                writeFileEntry(zos, NoteDatabase.DB_NAME, dbFile)
+            // 2. SQLite database
+            writeFileEntry(zos, NoteDatabase.DB_NAME, dbFile)
 
-                // 3. Embedded page images & snips
-                repository.imageStorageDir.listFiles()?.forEach { f ->
-                    if (f.isFile) {
-                        writeFileEntry(zos, "images/${f.name}", f)
-                        mediaCount++
-                    }
-                }
-
-                // 4. Imported PDF files
-                repository.pdfStorageDir.listFiles()?.forEach { f ->
-                    if (f.isFile) {
-                        writeFileEntry(zos, "pdfs/${f.name}", f)
-                        mediaCount++
-                    }
+            // 3. Embedded page images & snips
+            repository.imageStorageDir.listFiles()?.forEach { f ->
+                if (f.isFile) {
+                    writeFileEntry(zos, "images/${f.name}", f)
+                    mediaCount++
                 }
             }
-        } ?: throw IllegalStateException("Unable to open backup destination")
+
+            // 4. Imported PDF files
+            repository.pdfStorageDir.listFiles()?.forEach { f ->
+                if (f.isFile) {
+                    writeFileEntry(zos, "pdfs/${f.name}", f)
+                    mediaCount++
+                }
+            }
+        }
 
         return BackupStats(notebooks, folders, mediaCount)
     }

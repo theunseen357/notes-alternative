@@ -78,6 +78,8 @@ class StorageAndArchiveTest {
         assertEquals(true, sdCard.isCustom)
         assertEquals("PDFs", sdCard.folderName)
         assertEquals("External (ABCD-1234) \u203A Backups \u203A PDFs", sdCard.fullPath)
+
+        assertEquals("Documents/Notes Alternative/Backups/", StorageSettings.buildDefaultBackupRelativePath())
     }
 
     @Test

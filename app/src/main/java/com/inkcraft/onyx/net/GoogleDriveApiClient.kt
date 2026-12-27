@@ -2,7 +2,10 @@ package com.inkcraft.onyx.net
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -157,6 +160,110 @@ object GoogleDriveApiClient {
             bodyBytes = body,
         )
         return resp.optString("id").takeIf { it.isNotBlank() } ?: (existingId ?: "")
+    }
+
+    /**
+     * Streams an arbitrarily large local [file] (e.g. a 100+ MB library `backup.zip`) to Google Drive
+     * using Drive v3's two-step `uploadType=resumable` protocol with a fixed 64 KB buffer in RAM.
+     */
+    fun upsertFileStreaming(
+        accessToken: String,
+        parentFolderId: String,
+        fileName: String,
+        mimeType: String,
+        file: File,
+        onBytesSent: ((sent: Long, total: Long) -> Unit)? = null,
+    ): String {
+        val totalBytes = file.length()
+        val existingId = findChildByName(accessToken, parentFolderId, fileName, onlyFolder = false)
+        val meta = JSONObject().apply {
+            put("name", fileName)
+            put("mimeType", mimeType)
+            if (existingId == null) {
+                put("parents", JSONArray().put(parentFolderId))
+            }
+        }
+        val metaBytes = meta.toString().toByteArray(StandardCharsets.UTF_8)
+        val initEndpoint = if (existingId != null) {
+            "$UPLOAD_BASE/files/${enc(existingId)}?uploadType=resumable&fields=id"
+        } else {
+            "$UPLOAD_BASE/files?uploadType=resumable&fields=id"
+        }
+
+        // Step 1: Initiate resumable upload session
+        val initConn = (URL(initEndpoint).openConnection() as HttpURLConnection).apply {
+            if (existingId != null) {
+                requestMethod = "POST"
+                setRequestProperty("X-HTTP-Method-Override", "PATCH")
+            } else {
+                requestMethod = "POST"
+            }
+            connectTimeout = 20_000
+            readTimeout = 60_000
+            doOutput = true
+            setRequestProperty("Authorization", "Bearer $accessToken")
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("X-Upload-Content-Type", mimeType)
+            setRequestProperty("X-Upload-Content-Length", totalBytes.toString())
+        }
+        val sessionUri = try {
+            initConn.outputStream.use { it.write(metaBytes) }
+            val code = initConn.responseCode
+            if (code !in 200..299) {
+                val errText = initConn.errorStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val msg = runCatching {
+                    JSONObject(errText).optJSONObject("error")?.optString("message")
+                }.getOrNull().orEmpty().ifBlank { "HTTP $code" }
+                throw IllegalStateException("Google Drive upload init failed: $msg")
+            }
+            initConn.getHeaderField("Location")?.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("Google Drive did not return resumable upload Location")
+        } finally {
+            initConn.disconnect()
+        }
+
+        // Step 2: Stream file bytes directly without buffering the archive in RAM
+        val putConn = (URL(sessionUri).openConnection() as HttpURLConnection).apply {
+            requestMethod = "PUT"
+            connectTimeout = 25_000
+            readTimeout = 180_000
+            doOutput = true
+            setFixedLengthStreamingMode(totalBytes)
+            setRequestProperty("Content-Type", mimeType)
+        }
+        try {
+            putConn.outputStream.use { out ->
+                BufferedInputStream(FileInputStream(file), 64 * 1024).use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    var sent = 0L
+                    var lastReported = 0L
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        out.write(buf, 0, read)
+                        sent += read
+                        if (sent - lastReported >= 256 * 1024L || sent == totalBytes) {
+                            lastReported = sent
+                            onBytesSent?.invoke(sent, totalBytes)
+                        }
+                    }
+                    out.flush()
+                }
+            }
+            val code = putConn.responseCode
+            val stream = if (code in 200..299) putConn.inputStream else putConn.errorStream
+            val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                val msg = runCatching {
+                    JSONObject(text).optJSONObject("error")?.optString("message")
+                }.getOrNull().orEmpty().ifBlank { "HTTP $code" }
+                throw IllegalStateException("Google Drive upload failed: $msg")
+            }
+            val resp = if (text.isBlank()) JSONObject() else JSONObject(text)
+            return resp.optString("id").takeIf { it.isNotBlank() } ?: (existingId ?: "")
+        } finally {
+            putConn.disconnect()
+        }
     }
 
     /**

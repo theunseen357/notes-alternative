@@ -24,9 +24,13 @@ object StorageSettings {
     private const val SYNC_INDEX_PREFS_NAME = "notes_alt_sync_index_prefs"
     private const val KEY_NOTEBOOK_FOLDER_URI = "notebook_folder_uri"
     private const val KEY_PDF_EXPORT_FOLDER_URI = "pdf_export_folder_uri"
+    private const val KEY_BACKUP_FOLDER_URI = "backup_folder_uri"
     private const val KEY_AUTO_EXPORT_PDF = "auto_export_pdf_on_save"
+    private const val KEY_UPLOAD_ZIP_BACKUP_TO_DRIVE = "upload_zip_backup_to_drive"
     const val DEFAULT_PUBLIC_PDF_ROOT = "Documents/Notes Alternative"
     const val DEFAULT_PUBLIC_PDF_LABEL = "Documents / Notes Alternative"
+    const val DEFAULT_PUBLIC_BACKUP_SUBFOLDER = "Backups"
+    const val DEFAULT_PUBLIC_BACKUP_LABEL = "Documents / Notes Alternative / Backups"
 
     data class TreeArchiveEntry(
         val subfolderName: String?,
@@ -85,6 +89,61 @@ object StorageSettings {
 
     fun setAutoExportPdfEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_AUTO_EXPORT_PDF, enabled).apply()
+    }
+
+    fun getBackupFolderUri(context: Context): Uri? {
+        val raw = prefs(context).getString(KEY_BACKUP_FOLDER_URI, null) ?: return null
+        val uri = runCatching { Uri.parse(raw) }.getOrNull() ?: return null
+        return if (hasPersistedWriteAccess(context, uri)) uri else null
+    }
+
+    fun setBackupFolderUri(context: Context, treeUri: Uri?) {
+        if (treeUri != null) {
+            persistTreePermission(context, treeUri)
+            prefs(context).edit().putString(KEY_BACKUP_FOLDER_URI, treeUri.toString()).apply()
+        } else {
+            prefs(context).edit().remove(KEY_BACKUP_FOLDER_URI).apply()
+        }
+    }
+
+    fun isUploadZipBackupToDriveEnabled(context: Context): Boolean {
+        return prefs(context).getBoolean(KEY_UPLOAD_ZIP_BACKUP_TO_DRIVE, true)
+    }
+
+    fun setUploadZipBackupToDriveEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_UPLOAD_ZIP_BACKUP_TO_DRIVE, enabled).apply()
+    }
+
+    fun getBackupFolderLabel(context: Context): String {
+        val uri = getBackupFolderUri(context) ?: return "$DEFAULT_PUBLIC_BACKUP_LABEL (Default)"
+        return formatTreeUriForDisplay(uri.toString())
+    }
+
+    fun getBackupFolderDisplay(context: Context): StorageFolderDisplay {
+        val uri = getBackupFolderUri(context)
+        return parseTreeUriForCard(
+            uriString = uri?.toString(),
+            defaultFolderName = DEFAULT_PUBLIC_BACKUP_SUBFOLDER,
+            defaultFullPath = "Internal Storage \u203A Documents \u203A Notes Alternative \u203A Backups",
+            resolvedDisplayName = uri?.let { queryTreeRootDisplayName(context, it) },
+        )
+    }
+
+    fun buildDefaultBackupRelativePath(): String =
+        buildDefaultPdfRelativePath(DEFAULT_PUBLIC_BACKUP_SUBFOLDER)
+
+    fun writeZipBackupToDefaultPublicFolder(
+        context: Context,
+        fileName: String,
+        writer: (OutputStream) -> Unit,
+    ): String {
+        return writeFileInDefaultPublicPdfFolder(
+            context = context,
+            subfolderName = DEFAULT_PUBLIC_BACKUP_SUBFOLDER,
+            fileName = fileName,
+            mimeType = "application/zip",
+            writer = writer,
+        )
     }
 
     fun getNotebookFolderLabel(context: Context): String {
