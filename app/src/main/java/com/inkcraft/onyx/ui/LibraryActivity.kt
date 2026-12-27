@@ -18,8 +18,13 @@ import android.os.Looper
 import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.InputType
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.TextPaint
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.text.method.LinkMovementMethod
+import android.text.style.ClickableSpan
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
@@ -1952,7 +1957,7 @@ class LibraryActivity : AppCompatActivity() {
                         "Connected ($who)"
                     }
                 }
-                driveSnap.clientId.isNotBlank() -> "Client ID saved • Tap Sync to sign in"
+                driveSnap.clientId.isNotBlank() -> "Client ID saved • Tap Sync to connect"
                 else -> "Mirror folder tree (.notesalt + Vector PDF)"
             }
             EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
@@ -2395,19 +2400,104 @@ class LibraryActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = (7 * dp).toInt() }
         }
-        guideContent.addView(TextView(this).apply {
-            text = "1. Open console.cloud.google.com and create a free project.\n" +
-                "2. APIs & Services > Library > enable \"Google Drive API\".\n" +
-                "3. OAuth Consent Screen > External > add your Gmail under Test Users.\n" +
-                "4. Credentials > Create Credentials > OAuth Client ID:\n" +
+        fun openExternalUrl(url: String) {
+            runCatching {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }.onFailure {
+                Toast.makeText(this, "No browser found to open $url", Toast.LENGTH_LONG).show()
+            }
+        }
+
+        val urlCloudConsole = "https://console.cloud.google.com/projectcreate"
+        val urlDriveApi = "https://console.cloud.google.com/apis/library/drive.googleapis.com"
+        val urlConsentScreen = "https://console.cloud.google.com/apis/credentials/consent"
+        val urlCredentials = "https://console.cloud.google.com/apis/credentials"
+
+        val guideSpannable = SpannableStringBuilder()
+        fun appendGuideLink(label: String, url: String) {
+            val start = guideSpannable.length
+            guideSpannable.append(label)
+            val end = guideSpannable.length
+            guideSpannable.setSpan(
+                object : ClickableSpan() {
+                    override fun onClick(widget: View) {
+                        openExternalUrl(url)
+                    }
+
+                    override fun updateDrawState(ds: TextPaint) {
+                        super.updateDrawState(ds)
+                        ds.color = black
+                        ds.isUnderlineText = true
+                        ds.isFakeBoldText = true
+                    }
+                },
+                start,
+                end,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+        }
+        guideSpannable.append("1. Open ")
+        appendGuideLink("console.cloud.google.com", urlCloudConsole)
+        guideSpannable.append(" and create a free project.\n2. Open ")
+        appendGuideLink("Google Drive API Library", urlDriveApi)
+        guideSpannable.append(" and click Enable.\n3. Open ")
+        appendGuideLink("OAuth Consent Screen", urlConsentScreen)
+        guideSpannable.append(" > External > add your Gmail under Test Users.\n4. Open ")
+        appendGuideLink("OAuth Credentials", urlCredentials)
+        guideSpannable.append(
+            " > Create Credentials > OAuth Client ID:\n" +
                 "   • Android (Recommended, no secret): Package & SHA-1 below, check \"Enable custom URI scheme\".\n" +
                 "   • Desktop app (Loopback): paste both Client ID & Client Secret.\n" +
-                "5. Tap \"Client ID\" above, paste it, and tap \"Sign in with Google\".\n\n" +
-                "Privacy: uses drive.file scope only (cannot read your other Drive files)."
+                "5. Tap \"Set Up OAuth Client ID\" above, paste it, then tap \"Connect Google Drive\".\n\n" +
+                "Privacy: uses drive.file scope only (cannot read your other Drive files).",
+        )
+
+        guideContent.addView(TextView(this).apply {
+            text = guideSpannable
+            movementMethod = LinkMovementMethod.getInstance()
+            highlightColor = Color.TRANSPARENT
             textSize = 11f
             setTextColor(black)
-            setLineSpacing(2f * dp, 1f)
+            setLineSpacing(2.5f * dp, 1f)
         })
+
+        // Direct 1-tap E-Ink link pills for each required Google Cloud setup page
+        fun makeLinkPill(label: String, url: String, marginEndDp: Int): TextView =
+            TextView(this).apply {
+                text = label
+                textSize = 11f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(black)
+                setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+                gravity = Gravity.CENTER
+                setPadding((8 * dp).toInt(), (7 * dp).toInt(), (8 * dp).toInt(), (7 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = (marginEndDp * dp).toInt()
+                }
+                setOnClickListener { openExternalUrl(url) }
+            }
+
+        val linkRow1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (9 * dp).toInt() }
+        }
+        linkRow1.addView(makeLinkPill("1. Cloud Console \u2197", urlCloudConsole, 6))
+        linkRow1.addView(makeLinkPill("2. Enable Drive API \u2197", urlDriveApi, 0))
+        guideContent.addView(linkRow1)
+
+        val linkRow2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (6 * dp).toInt() }
+        }
+        linkRow2.addView(makeLinkPill("3. Consent Screen \u2197", urlConsentScreen, 6))
+        linkRow2.addView(makeLinkPill("4. Credentials \u2197", urlCredentials, 0))
+        guideContent.addView(linkRow2)
         guideContent.addView(TextView(this).apply {
             text = "Package: ${GoogleDriveAuthManager.APP_PACKAGE}\n" +
                 "SHA-1: ${GoogleDriveAuthManager.APP_SIGNING_SHA1}\n" +
@@ -2463,11 +2553,11 @@ class LibraryActivity : AppCompatActivity() {
 
         fun refreshDriveUi() {
             val snap = GoogleDriveAuthManager.getSettingsSnapshot(this)
-            txtStatusBadge.text = if (snap.isConnected) "CONNECTED • DRIVE.FILE SCOPE" else "GOOGLE DRIVE ACCOUNT"
+            txtStatusBadge.text = if (snap.isConnected) "CONNECTED • DRIVE.FILE SCOPE" else "GOOGLE DRIVE OAUTH"
             txtAccountLine.text = when {
                 snap.isConnected -> snap.connectedEmail ?: "Google Drive Connected"
-                snap.clientId.isNotBlank() -> "Ready to sign in (Client ID saved)"
-                else -> "Not connected — configure Client ID below"
+                snap.clientId.isNotBlank() -> "Ready to connect (Client ID saved)"
+                else -> "OAuth Client ID not configured yet"
             }
             txtFolderPreview.text = "Tree: ${snap.rootFolderName}/Notebooks/<Folders>/ & /PDFs/<Folders>/"
             txtLastSyncLine.text = if (snap.lastSyncAtMs > 0L) {
@@ -2476,17 +2566,36 @@ class LibraryActivity : AppCompatActivity() {
             } else {
                 "No cloud sync run yet"
             }
-            if (snap.isConnected) {
-                btnSignInOrDisconnect.text = "Disconnect"
-                btnSignInOrDisconnect.setBackgroundResource(R.drawable.bg_editorial_pill_btn)
-                btnSignInOrDisconnect.setTextColor(black)
-                syncActionsContainer.visibility = View.VISIBLE
-            } else {
-                btnSignInOrDisconnect.text = "Sign in with Google"
-                btnSignInOrDisconnect.setBackgroundResource(R.drawable.bg_island_active)
-                btnSignInOrDisconnect.setTextColor(white)
-                syncActionsContainer.visibility = View.GONE
+            val authLp = btnSignInOrDisconnect.layoutParams as? LinearLayout.LayoutParams
+            when {
+                snap.isConnected -> {
+                    btnSignInOrDisconnect.text = "Disconnect"
+                    btnSignInOrDisconnect.setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+                    btnSignInOrDisconnect.setTextColor(black)
+                    authLp?.marginEnd = (8 * dp).toInt()
+                    btnConfigureClient.text = "Edit Client ID"
+                    btnConfigureClient.visibility = View.VISIBLE
+                    syncActionsContainer.visibility = View.VISIBLE
+                }
+                snap.clientId.isBlank() -> {
+                    btnSignInOrDisconnect.text = "Set Up OAuth Client ID"
+                    btnSignInOrDisconnect.setBackgroundResource(R.drawable.bg_island_active)
+                    btnSignInOrDisconnect.setTextColor(white)
+                    authLp?.marginEnd = 0
+                    btnConfigureClient.visibility = View.GONE
+                    syncActionsContainer.visibility = View.GONE
+                }
+                else -> {
+                    btnSignInOrDisconnect.text = "Connect Google Drive"
+                    btnSignInOrDisconnect.setBackgroundResource(R.drawable.bg_island_active)
+                    btnSignInOrDisconnect.setTextColor(white)
+                    authLp?.marginEnd = (8 * dp).toInt()
+                    btnConfigureClient.text = "Edit Client ID"
+                    btnConfigureClient.visibility = View.VISIBLE
+                    syncActionsContainer.visibility = View.GONE
+                }
             }
+            if (authLp != null) btnSignInOrDisconnect.layoutParams = authLp
             EditorialSheetHelper.styleTogglePill(pillNotesalt, snap.syncNotesaltEnabled)
             EditorialSheetHelper.styleTogglePill(pillPdf, snap.syncPdfEnabled)
             EditorialSheetHelper.styleTogglePill(pillAutoWifi, snap.autoSyncWifiEnabled)
@@ -2529,7 +2638,6 @@ class LibraryActivity : AppCompatActivity() {
                     ),
                 )
             } else if (snap.clientId.isBlank()) {
-                Toast.makeText(this, "Enter your Google OAuth Client ID first", Toast.LENGTH_SHORT).show()
                 showGoogleDriveCredentialsDialog {
                     guideExpanded = false
                     refreshDriveUi()
@@ -2562,7 +2670,7 @@ class LibraryActivity : AppCompatActivity() {
             }
         }
 
-        pillNotesalt.setOnClickListener {
+        val toggleNotesalt = View.OnClickListener {
             val snap = GoogleDriveAuthManager.getSettingsSnapshot(this)
             val next = !snap.syncNotesaltEnabled
             if (!next && !snap.syncPdfEnabled) {
@@ -2572,7 +2680,10 @@ class LibraryActivity : AppCompatActivity() {
                 refreshDriveUi()
             }
         }
-        pillPdf.setOnClickListener {
+        pillNotesalt.setOnClickListener(toggleNotesalt)
+        rowNotesalt.setOnClickListener(toggleNotesalt)
+
+        val togglePdf = View.OnClickListener {
             val snap = GoogleDriveAuthManager.getSettingsSnapshot(this)
             val next = !snap.syncPdfEnabled
             if (!next && !snap.syncNotesaltEnabled) {
@@ -2582,11 +2693,16 @@ class LibraryActivity : AppCompatActivity() {
                 refreshDriveUi()
             }
         }
-        pillAutoWifi.setOnClickListener {
+        pillPdf.setOnClickListener(togglePdf)
+        rowPdf.setOnClickListener(togglePdf)
+
+        val toggleAutoWifi = View.OnClickListener {
             val snap = GoogleDriveAuthManager.getSettingsSnapshot(this)
             GoogleDriveAuthManager.setSyncOptions(this, autoSyncWifi = !snap.autoSyncWifiEnabled)
             refreshDriveUi()
         }
+        pillAutoWifi.setOnClickListener(toggleAutoWifi)
+        rowAutoWifi.setOnClickListener(toggleAutoWifi)
 
         btnSyncNow.setOnClickListener {
             runGoogleDriveSyncNow(forceFull = false) { refreshDriveUi() }
