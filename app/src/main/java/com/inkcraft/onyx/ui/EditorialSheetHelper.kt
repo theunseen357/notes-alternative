@@ -2505,6 +2505,20 @@ object EditorialSheetHelper {
     }
 
     /**
+     * Styles a compact status pill ("Custom" vs "Default") on selected-folder location cards.
+     */
+    fun styleFolderModeBadge(view: TextView, isCustom: Boolean, label: String) {
+        view.text = label
+        if (isCustom) {
+            view.setBackgroundResource(R.drawable.bg_seg_track_selected)
+            view.setTextColor(Color.WHITE)
+        } else {
+            view.setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+            view.setTextColor(0xFF4A4A4A.toInt())
+        }
+    }
+
+    /**
      * Pure-Canvas monochrome E-Ink pill switch (track + circular thumb) drawn with exact vector
      * proportions inside any container bounds without stretching or frame-by-frame animation.
      */

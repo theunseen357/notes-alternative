@@ -34,6 +34,13 @@ object StorageSettings {
         val docUri: Uri,
     )
 
+    data class StorageFolderDisplay(
+        val isCustom: Boolean,
+        val badgeText: String,
+        val folderName: String,
+        val fullPath: String,
+    )
+
     fun getNotebookFolderUri(context: Context): Uri? {
         val raw = prefs(context).getString(KEY_NOTEBOOK_FOLDER_URI, null) ?: return null
         val uri = runCatching { Uri.parse(raw) }.getOrNull() ?: return null
@@ -88,6 +95,117 @@ object StorageSettings {
     fun getPdfExportFolderLabel(context: Context): String {
         val uri = getPdfExportFolderUri(context) ?: return "$DEFAULT_PUBLIC_PDF_LABEL (Default)"
         return formatTreeUriForDisplay(uri.toString())
+    }
+
+    fun getNotebookFolderDisplay(context: Context): StorageFolderDisplay {
+        val uri = getNotebookFolderUri(context)
+        return parseTreeUriForCard(
+            uriString = uri?.toString(),
+            defaultFolderName = "App Internal Storage",
+            defaultFullPath = "Private app storage — tap Change to sync .notesalt files to a folder",
+            resolvedDisplayName = uri?.let { queryTreeRootDisplayName(context, it) },
+        )
+    }
+
+    fun getPdfExportFolderDisplay(context: Context): StorageFolderDisplay {
+        val uri = getPdfExportFolderUri(context)
+        return parseTreeUriForCard(
+            uriString = uri?.toString(),
+            defaultFolderName = "Notes Alternative",
+            defaultFullPath = "Internal Storage \u203A Documents \u203A Notes Alternative",
+            resolvedDisplayName = uri?.let { queryTreeRootDisplayName(context, it) },
+        )
+    }
+
+    private fun queryTreeRootDisplayName(context: Context, treeUri: Uri): String? {
+        return runCatching {
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+            val projection = arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            context.contentResolver.query(docUri, projection, null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() } else null
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Pure Kotlin formatter producing a clear, high-contrast folder card display (leaf folder name,
+     * Custom/Default badge, and clean multi-segment breadcrumb path using ` › ` separators).
+     */
+    fun parseTreeUriForCard(
+        uriString: String?,
+        defaultFolderName: String,
+        defaultFullPath: String,
+        resolvedDisplayName: String? = null,
+    ): StorageFolderDisplay {
+        if (uriString.isNullOrBlank()) {
+            return StorageFolderDisplay(
+                isCustom = false,
+                badgeText = "Default",
+                folderName = defaultFolderName,
+                fullPath = defaultFullPath,
+            )
+        }
+        val decoded = runCatching { URLDecoder.decode(uriString, "UTF-8") }.getOrDefault(uriString)
+        val treeMarker = "/tree/"
+        val idx = decoded.indexOf(treeMarker)
+        if (idx < 0) {
+            val leaf = resolvedDisplayName?.takeIf { it.isNotBlank() }
+                ?: decoded.substringAfterLast('/').ifBlank { "Selected Folder" }
+            return StorageFolderDisplay(
+                isCustom = true,
+                badgeText = "Custom",
+                folderName = leaf,
+                fullPath = decoded,
+            )
+        }
+        var tail = decoded.substring(idx + treeMarker.length)
+        val docMarker = "/document/"
+        val docIdx = tail.indexOf(docMarker)
+        if (docIdx >= 0) {
+            tail = tail.substring(0, docIdx)
+        }
+        val colonIdx = tail.indexOf(':')
+        if (colonIdx < 0) {
+            val leaf = resolvedDisplayName?.takeIf { it.isNotBlank() }
+                ?: tail.trim('/').substringAfterLast('/').ifBlank { "Selected Folder" }
+            return StorageFolderDisplay(
+                isCustom = true,
+                badgeText = "Custom",
+                folderName = leaf,
+                fullPath = tail.trim('/').ifBlank { leaf },
+            )
+        }
+        val volume = tail.substring(0, colonIdx)
+        val segments = tail.substring(colonIdx + 1)
+            .split('/')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+        val rootLabel = if (volume.equals("primary", ignoreCase = true)) {
+            "Internal Storage"
+        } else {
+            "External ($volume)"
+        }
+
+        if (segments.isEmpty()) {
+            val leaf = resolvedDisplayName?.takeIf { it.isNotBlank() } ?: "$rootLabel (Root)"
+            return StorageFolderDisplay(
+                isCustom = true,
+                badgeText = "Custom",
+                folderName = leaf,
+                fullPath = rootLabel,
+            )
+        }
+
+        val leaf = segments.last()
+        val breadcrumb = (listOf(rootLabel) + segments).joinToString(" \u203A ")
+        return StorageFolderDisplay(
+            isCustom = true,
+            badgeText = "Custom",
+            folderName = leaf,
+            fullPath = breadcrumb,
+        )
     }
 
     /**

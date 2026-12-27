@@ -4619,7 +4619,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             contentView = sheetBinding.root,
             maxWidthDp = 640,
             widthFraction = 0.92f,
-            fixedHeightDp = 440,
+            fixedHeightDp = 490,
         )
 
         sheetBinding.txtStorageSubtitle.text = "Notebook & PDF export folders"
@@ -4675,8 +4675,22 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             val hasCustomPdf = StorageSettings.getPdfExportFolderUri(this) != null
             val autoPdf = StorageSettings.isAutoExportPdfEnabled(this)
 
-            sheetBinding.txtNotebookFolderPath.text = StorageSettings.getNotebookFolderLabel(this)
-            sheetBinding.txtPdfFolderPath.text = StorageSettings.getPdfExportFolderLabel(this)
+            val nbFolder = StorageSettings.getNotebookFolderDisplay(this)
+            val pdfFolder = StorageSettings.getPdfExportFolderDisplay(this)
+            sheetBinding.txtNotebookFolderName.text = nbFolder.folderName
+            sheetBinding.txtNotebookFolderPath.text = nbFolder.fullPath
+            EditorialSheetHelper.styleFolderModeBadge(
+                sheetBinding.badgeNotebookFolderMode,
+                nbFolder.isCustom,
+                nbFolder.badgeText,
+            )
+            sheetBinding.txtPdfFolderName.text = pdfFolder.folderName
+            sheetBinding.txtPdfFolderPath.text = pdfFolder.fullPath
+            EditorialSheetHelper.styleFolderModeBadge(
+                sheetBinding.badgePdfFolderMode,
+                pdfFolder.isCustom,
+                pdfFolder.badgeText,
+            )
             EditorialSheetHelper.styleTogglePill(sheetBinding.btnToggleAutoPdf, autoPdf)
             sheetBinding.storageSyncActionsRow.visibility = if (hasCustomNb) View.VISIBLE else View.GONE
             sheetBinding.btnResetStorage.visibility = if (hasCustomNb || hasCustomPdf) View.VISIBLE else View.GONE
@@ -4690,14 +4704,18 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         }
         sheetBinding.btnOpenBooxGuide.setOnClickListener(openBooxGuide)
         sheetBinding.rowBooxOptimizationGuide.setOnClickListener(openBooxGuide)
-        sheetBinding.btnChangeNotebookFolder.setOnClickListener {
+        val changeNotebookFolder = View.OnClickListener {
             dialog.dismiss()
             pickNotebookFolderLauncher.launch(StorageSettings.getNotebookFolderUri(this))
         }
-        sheetBinding.btnChangePdfFolder.setOnClickListener {
+        sheetBinding.btnChangeNotebookFolder.setOnClickListener(changeNotebookFolder)
+        sheetBinding.boxNotebookFolderPath.setOnClickListener(changeNotebookFolder)
+        val changePdfFolder = View.OnClickListener {
             dialog.dismiss()
             pickPdfExportFolderLauncher.launch(StorageSettings.getPdfExportFolderUri(this))
         }
+        sheetBinding.btnChangePdfFolder.setOnClickListener(changePdfFolder)
+        sheetBinding.boxPdfFolderPath.setOnClickListener(changePdfFolder)
         val toggleAutoPdf = View.OnClickListener {
             val next = !StorageSettings.isAutoExportPdfEnabled(this)
             val hasCustomPdf = StorageSettings.getPdfExportFolderUri(this) != null

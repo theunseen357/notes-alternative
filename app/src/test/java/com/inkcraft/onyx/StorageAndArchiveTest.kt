@@ -40,6 +40,47 @@ class StorageAndArchiveTest {
     }
 
     @Test
+    fun parsesSafTreeUrisIntoClearFolderCards() {
+        val defaultCard = StorageSettings.parseTreeUriForCard(
+            uriString = null,
+            defaultFolderName = "Notes Alternative",
+            defaultFullPath = "Internal Storage \u203A Documents \u203A Notes Alternative",
+        )
+        assertEquals(false, defaultCard.isCustom)
+        assertEquals("Default", defaultCard.badgeText)
+        assertEquals("Notes Alternative", defaultCard.folderName)
+        assertEquals("Internal Storage \u203A Documents \u203A Notes Alternative", defaultCard.fullPath)
+
+        val nestedCard = StorageSettings.parseTreeUriForCard(
+            uriString = "content://com.android.externalstorage.documents/tree/primary%3ADocuments%2FUniversity%2FMy%20Notebooks",
+            defaultFolderName = "App Internal Storage",
+            defaultFullPath = "Default",
+        )
+        assertEquals(true, nestedCard.isCustom)
+        assertEquals("Custom", nestedCard.badgeText)
+        assertEquals("My Notebooks", nestedCard.folderName)
+        assertEquals("Internal Storage \u203A Documents \u203A University \u203A My Notebooks", nestedCard.fullPath)
+
+        val rootCard = StorageSettings.parseTreeUriForCard(
+            uriString = "content://com.android.externalstorage.documents/tree/primary%3A",
+            defaultFolderName = "App Internal Storage",
+            defaultFullPath = "Default",
+        )
+        assertEquals(true, rootCard.isCustom)
+        assertEquals("Internal Storage (Root)", rootCard.folderName)
+        assertEquals("Internal Storage", rootCard.fullPath)
+
+        val sdCard = StorageSettings.parseTreeUriForCard(
+            uriString = "content://com.android.externalstorage.documents/tree/ABCD-1234%3ABackups%2FPDFs",
+            defaultFolderName = "Notes Alternative",
+            defaultFullPath = "Default",
+        )
+        assertEquals(true, sdCard.isCustom)
+        assertEquals("PDFs", sdCard.folderName)
+        assertEquals("External (ABCD-1234) \u203A Backups \u203A PDFs", sdCard.fullPath)
+    }
+
+    @Test
     fun roundTripsCompleteNotebookArchiveWithPagesImagesAndPdf() {
         val sampleShapeBytes = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)
         val sampleImgBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A)
