@@ -1702,7 +1702,7 @@ public class PenManager {
     }
 
     @WorkerThread
-    public void loadPageContent(
+    public boolean loadPageContent(
             List<Shape> shapes,
             PageTemplate template,
             @Nullable String customTemplateId,
@@ -1744,12 +1744,14 @@ public class PenManager {
             }
         }
         getRenderContext().eraseArgs = null;
-        if (getRenderContext().bitmap != null) {
+        boolean posted = false;
+        if (ensureCanvasBitmapReady()) {
             setRawDrawingRenderEnabled(false);
             redrawAllShapesToBitmap();
-            renderToScreen();
+            posted = renderToScreenVerified();
         }
         notifyPageState(false);
+        return posted;
     }
 
     /**
@@ -1758,7 +1760,7 @@ public class PenManager {
      * across A4 page boundaries while persisting back into individual A4 SQLite pages!
      */
     @WorkerThread
-    public void loadContinuousNotebookContent(
+    public boolean loadContinuousNotebookContent(
             @NonNull List<ContinuousPageMeta> metas,
             int a4HeightPx,
             @Nullable List<Shape> virtualShapes,
@@ -1808,12 +1810,14 @@ public class PenManager {
             }
         }
         getRenderContext().eraseArgs = null;
-        if (getRenderContext().bitmap != null) {
+        boolean posted = false;
+        if (ensureCanvasBitmapReady()) {
             setRawDrawingRenderEnabled(false);
             redrawAllShapesToBitmap();
-            renderToScreen();
+            posted = renderToScreenVerified();
         }
         notifyPageState(false);
+        return posted;
     }
 
     @WorkerThread
@@ -2454,6 +2458,17 @@ public class PenManager {
         return target;
     }
 
+    /**
+     * Destroys singleton PenManager state ONLY if it still belongs to [expectedHost] (or has no host),
+     * preventing a delayed onDestroy() of an older NoteEditorActivity from wiping a freshly launched one.
+     */
+    public void destroyIfHost(@Nullable SurfaceView expectedHost) {
+        if (expectedHost != null && this.surfaceView != null && this.surfaceView != expectedHost) {
+            return;
+        }
+        destroy();
+    }
+
     public void destroy() {
         getRenderContext().eraseArgs = null;
         getRenderContext().recycleBitmap();
@@ -2490,6 +2505,14 @@ public class PenManager {
         lastAttachedGlobalRect.setEmpty();
         logicalPageHeightPx = 0;
         currentMode = InteractiveMode.SCRIBBLE;
+    }
+
+    @WorkerThread
+    public void releaseRawSessionIfHost(@Nullable SurfaceView expectedHost) {
+        if (expectedHost != null && this.surfaceView != null && this.surfaceView != expectedHost) {
+            return;
+        }
+        releaseRawSession();
     }
 
     @WorkerThread
@@ -2667,6 +2690,21 @@ public class PenManager {
             return;
         }
         getRenderContext().canvas = new Canvas(bitmap);
+    }
+
+    @WorkerThread
+    public boolean ensureCanvasBitmapReady() {
+        Bitmap existing = getRenderContext().bitmap;
+        if (BitmapUtils.isValid(existing)) {
+            return true;
+        }
+        Bitmap created = createBitmap();
+        if (created == null) {
+            return false;
+        }
+        getRenderContext().bitmap = created;
+        bindCanvasToBitmap();
+        return true;
     }
 
     @WorkerThread
@@ -2860,6 +2898,50 @@ public class PenManager {
         if (EraserTrackHelper.shouldForceRawDrawing(penBundle, penBundle.getCurrentEraseType())) {
             forceRawDrawingEnabled();
         }
+    }
+
+    /**
+     * Configures pen/eraser stroke parameters and limit rects while keeping raw-drawing render
+     * PAUSED so SurfaceFlinger flushes the newly posted PDF/page SurfaceView frame onto Boox E-Ink
+     * before [ResumeRawDrawingRequest] enables the raw-ink hardware overlay after the EPD settle delay.
+     */
+    @WorkerThread
+    public void prepareCurrentPenStatePaused() {
+        if (getTouchHelper() == null) {
+            return;
+        }
+        if (!getTouchHelper().isRawDrawingCreated()) {
+            getTouchHelper().restartRawDrawing();
+        }
+        syncCurrentLimitAndExcludeRects();
+        PenBundle penBundle = PenBundle.getInstance();
+        setPenUpRefreshEnabled(penBundle.isEnablePenUpRefresh());
+        setPenUpRefreshTimeMs(penBundle.getPenUpRefreshTimeMs());
+        setRawDrawingEnabled(true);
+        activeRenderMode(InteractiveMode.SCRIBBLE);
+        if (!penBundle.isEraseTool()) {
+            setBrushRawDrawingEnabled(true);
+            int shapeType = penBundle.getCurrentShapeType();
+            int texture = penBundle.getCurrentTexture();
+            int strokeStyle = ShapeFactory.getStrokeStyle(shapeType, texture);
+            setStrokeStyle(strokeStyle);
+            setStrokeWidth(penBundle.getCurrentStrokeWidth());
+            boolean isMarker = (shapeType == ShapeFactory.SHAPE_MARKER_SCRIBBLE);
+            setStrokeColor(StrokeColor.toEinkDisplayColor(penBundle.getCurrentStrokeColor(), isMarker));
+            if (ShapeTexture.isDashed(texture)) {
+                float dashWidthPx = Math.max(2f, mmToPx(penBundle.getCurrentStrokeWidth()) * getActiveViewportState().getScale());
+                Device.currentDevice().setStrokeParameters(TouchHelper.STROKE_STYLE_DASH, new float[]{dashWidthPx});
+            } else {
+                applyStrokeParameters(shapeType, strokeStyle);
+            }
+            warmDashDeviceParameters(penBundle);
+            applyCapEraseStrokeConfig(penBundle);
+        } else {
+            applyEraseTouchHelperParams(penBundle);
+            warmDashDeviceParameters(penBundle);
+            applyEraseResumeAttrs(penBundle);
+        }
+        setRawDrawingRenderEnabled(false);
     }
 
     @WorkerThread
@@ -3145,6 +3227,42 @@ public class PenManager {
     @WorkerThread
     public void renderToScreen() {
         getRendererHelper().renderToScreen(getCurrentMode(), getSurfaceView(), getRenderContext());
+    }
+
+    /**
+     * Posts the rendered offscreen bitmap to the SurfaceView and returns true ONLY if the
+     * SurfaceView surface was valid, the hardware canvas locked cleanly, and the bitmap blitted.
+     */
+    @WorkerThread
+    public boolean renderToScreenVerified() {
+        SurfaceView sv = getSurfaceView();
+        Bitmap bmp = getRenderContext().bitmap;
+        if (sv == null || !isHostSurfaceValid(sv) || !BitmapUtils.isValid(bmp)) {
+            return false;
+        }
+        int w = sv.getWidth();
+        int h = sv.getHeight();
+        if (w <= 0 || h <= 0) {
+            return false;
+        }
+        Canvas canvas = CanvasUtils.lockHardwareCanvas(sv.getHolder(), null);
+        if (canvas == null) {
+            return false;
+        }
+        boolean drew = false;
+        try {
+            canvas.drawColor(Color.WHITE);
+            Rect src = new Rect(0, 0, bmp.getWidth(), bmp.getHeight());
+            Rect dst = new Rect(0, 0, w, h);
+            BitmapUtils.safelyDrawBitmap(canvas, bmp, src, dst, null);
+            drew = true;
+        } catch (Exception e) {
+            e.printStackTrace();
+        } finally {
+            EpdController.enablePost(sv, 1);
+            CanvasUtils.unlockCanvasAndPost(sv, canvas);
+        }
+        return drew;
     }
 
     /**

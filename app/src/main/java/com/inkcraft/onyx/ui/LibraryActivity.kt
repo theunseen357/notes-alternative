@@ -1177,7 +1177,8 @@ class LibraryActivity : AppCompatActivity() {
                 val nb = repository.importPdfNotebook(uri, null, title, targetFolderId, scrollMode)
                 mainHandler.post {
                     setStatusBanner(null)
-                    reloadData()
+                    // LibraryActivity.onResume() reloads covers when returning from the editor,
+                    // avoiding thumbnail PdfRenderer lock contention during initial PDF open.
                     openNotebook(nb)
                 }
             } catch (t: Throwable) {
@@ -1287,7 +1288,6 @@ class LibraryActivity : AppCompatActivity() {
                 val nb = repository.importPdfNotebook(null, file, file.nameWithoutExtension, activeFolder?.id)
                 mainHandler.post {
                     setStatusBanner(null)
-                    reloadData()
                     openNotebook(nb)
                 }
             } catch (t: Throwable) {
@@ -1584,7 +1584,9 @@ class LibraryActivity : AppCompatActivity() {
         }
         mainHandler.post {
             setStatusBanner(null)
-            reloadData()
+            if (createdList.size != 1) {
+                reloadData()
+            }
             val summary = if (createdList.size == 1) {
                 val nb = createdList.first()
                 val folderPathLabel = repository.getFolderPathString(nb.folderId, " / ")

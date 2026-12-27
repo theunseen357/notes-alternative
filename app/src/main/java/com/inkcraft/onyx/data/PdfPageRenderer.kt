@@ -156,37 +156,43 @@ object PdfPageRenderer {
             bitmapCache.get(key)?.let { cached ->
                 if (!cached.isRecycled) return cached
             }
-            val renderer = getOrOpenRendererLocked(pdfPath) ?: return null
-            val out = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
-            out.density = Bitmap.DENSITY_NONE
-            out.eraseColor(Color.WHITE)
-            try {
-                if (pageIndex < renderer.pageCount) {
-                    renderer.openPage(pageIndex).use { page ->
-                        val scale = min(
-                            targetWidth.toFloat() / page.width.toFloat(),
-                            targetHeight.toFloat() / page.height.toFloat(),
-                        )
-                        val drawW = page.width * scale
-                        val drawH = page.height * scale
-                        val dx = (targetWidth - drawW) / 2f
-                        val dy = (targetHeight - drawH) / 2f
+            for (attempt in 0..1) {
+                val wasReused = (openRenderer != null && openPdfPath == pdfPath)
+                val renderer = getOrOpenRendererLocked(pdfPath) ?: return null
+                val out = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+                out.density = Bitmap.DENSITY_NONE
+                out.eraseColor(Color.WHITE)
+                try {
+                    if (pageIndex < renderer.pageCount) {
+                        renderer.openPage(pageIndex).use { page ->
+                            val scale = min(
+                                targetWidth.toFloat() / page.width.toFloat(),
+                                targetHeight.toFloat() / page.height.toFloat(),
+                            )
+                            val drawW = page.width * scale
+                            val drawH = page.height * scale
+                            val dx = (targetWidth - drawW) / 2f
+                            val dy = (targetHeight - drawH) / 2f
 
-                        val matrix = Matrix().apply {
-                            postScale(scale, scale)
-                            postTranslate(dx, dy)
+                            val matrix = Matrix().apply {
+                                postScale(scale, scale)
+                                postTranslate(dx, dy)
+                            }
+                            page.render(out, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                         }
-                        page.render(out, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    }
+                    bitmapCache.put(key, out)
+                    return out
+                } catch (t: Throwable) {
+                    t.printStackTrace()
+                    closeOpenRendererLocked()
+                    out.recycle()
+                    if (!wasReused || attempt > 0) {
+                        return null
                     }
                 }
-                bitmapCache.put(key, out)
-                return out
-            } catch (t: Throwable) {
-                t.printStackTrace()
-                closeOpenRendererLocked()
-                out.recycle()
-                return null
             }
+            return null
         }
     }
 

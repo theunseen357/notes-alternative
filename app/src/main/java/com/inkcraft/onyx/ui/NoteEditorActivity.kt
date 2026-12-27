@@ -190,6 +190,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     private var currentPageDirty: Boolean = false
     private var notebookModifiedThisSession: Boolean = false
     private var initialPageLoaded: Boolean = false
+    private var pendingSurfaceRepost: Boolean = false
+    private var surfaceRepostAttempts: Int = 0
     private var snipAskDestination: Boolean = false
     private var autoAppendInFlight: Boolean = false
     private val isContinuousNotebook: Boolean
@@ -575,6 +577,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         mainHandler.removeCallbacks(splitAutoSaveRunnable)
         mainHandler.removeCallbacks(hideShapeBadgeRunnable)
         mainHandler.removeCallbacks(penAwayFallbackRunnable)
+        mainHandler.removeCallbacks(repostLoadedPageRunnable)
+        pendingSurfaceRepost = false
         viewportGestureActive = false
         panPreviewGeneration++
         hideAndRecyclePanPreview()
@@ -596,7 +600,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         }
         triggerAutoExportPdfIfNeeded()
         TouchUtils.enableFingerTouch(this)
-        runOnPenThread { it.releaseRawSession() }
+        val host = surfaceView
+        runOnPenThread { it.releaseRawSessionIfHost(host) }
         super.onPause()
     }
 
@@ -626,6 +631,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         mainHandler.removeCallbacks(splitAutoSaveRunnable)
         mainHandler.removeCallbacks(hideShapeBadgeRunnable)
         mainHandler.removeCallbacks(penAwayFallbackRunnable)
+        mainHandler.removeCallbacks(repostLoadedPageRunnable)
+        pendingSurfaceRepost = false
         viewportGestureActive = false
         panPreviewGeneration++
         hideAndRecyclePanPreview()
@@ -638,7 +645,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         flushSaveBlockingIfDirty()
         flushSplitSaveBlockingIfDirty()
         TouchUtils.enableFingerTouch(this)
-        penManager.destroy()
+        penManager.destroyIfHost(surfaceView)
         penBundle.resetToolToBrushOnSessionEnd()
         surfaceChangedFilter.dispose()
         deviceReceiver.enable(this, false)
@@ -1159,14 +1166,19 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     private fun initSurfaceView() {
         subscribeSurfaceChanged()
         val surfaceCallback = object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) {}
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                if (pendingSurfaceRepost || !initialPageLoaded) {
+                    surfaceChangedFilter.onNext(true)
+                }
+            }
 
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
                 surfaceChangedFilter.onNext(true)
             }
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {
-                runOnPenThread { it.releaseRawSession() }
+                val host = surfaceView
+                runOnPenThread { it.releaseRawSessionIfHost(host) }
             }
         }
         val holder = surfaceView.holder
@@ -3389,7 +3401,30 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         }
     }
 
+    private val repostLoadedPageRunnable: Runnable = Runnable {
+        if (isFinishing || isDestroyed || !pendingSurfaceRepost) return@Runnable
+        if (surfaceRepostAttempts >= MAX_SURFACE_REPOST_ATTEMPTS) {
+            pendingSurfaceRepost = false
+            return@Runnable
+        }
+        surfaceRepostAttempts++
+        if (surfaceView.width > 0 && surfaceView.height > 0 && surfaceView.holder.surface?.isValid == true) {
+            applyCurrentPenStateToScreen()
+        } else {
+            mainHandler.postDelayed(repostLoadedPageRunnable, SURFACE_REPOST_RETRY_MS)
+        }
+    }
+
+    private fun scheduleSurfaceRepostRetry() {
+        if (isFinishing || isDestroyed) return
+        pendingSurfaceRepost = true
+        if (surfaceRepostAttempts >= MAX_SURFACE_REPOST_ATTEMPTS) return
+        mainHandler.removeCallbacks(repostLoadedPageRunnable)
+        mainHandler.postDelayed(repostLoadedPageRunnable, SURFACE_REPOST_RETRY_MS)
+    }
+
     private fun renderToSurfaceView() {
+        if (isFinishing || isDestroyed) return
         Log.d(TAG, "renderToSurfaceView")
         val isSplit = binding.splitTopPane.visibility == View.VISIBLE
         if (!isSplit && surfaceView.height > 0) {
@@ -3398,29 +3433,41 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 AppUiPrefs.setLastMeasuredCanvasSizePx(this, surfaceView.width, surfaceView.height)
             }
         }
-        penManager.setLogicalPageHeightPx(computeLogicalPageHeightPx())
+        val logicalH = computeLogicalPageHeightPx()
         val activePage = pages.getOrNull(currentPageIdx)
         val nb = notebook
-        if (activePage != null) {
-            penManager.pageTemplate = activePage.template
-            penManager.setPdfBackground(nb?.pdfPath, activePage.pdfPageIndex)
+        val host = surfaceView
+        if (host.width <= 0 || host.height <= 0) {
+            return
         }
         val overlayExcludeView = if (zenFullscreen && binding.btnExitZen.visibility == View.VISIBLE) {
             binding.btnExitZen
         } else {
             null
         }
-        getRxManager().enqueue(
-            AttachNoteViewRequest(penManager)
-                .setHostView(surfaceView)
-                .setFloatMenuLayout(overlayExcludeView)
-                .setCallback(getRawInputCallback()),
-            object : RxCallback<AttachNoteViewRequest>() {
-                override fun onNext(@NonNull request: AttachNoteViewRequest) {
-                    val excludeViews = collectOverlayExcludeViews()
-                    if (excludeViews.isNotEmpty()) {
-                        runOnPenThread { pm -> pm.setExcludeRectViews(excludeViews) }
-                    }
+        val callback = getRawInputCallback()
+        val excludeViews = collectOverlayExcludeViews()
+
+        // Execute host attachment on PenManager's single serial worker thread (NOT a separate RxManager thread)
+        // so attachHostView, bitmap creation, PDF rendering, and renderToScreen can NEVER race!
+        penManager.createObservable()
+            .map { pm ->
+                pm.setLogicalPageHeightPx(logicalH)
+                if (activePage != null) {
+                    pm.pageTemplate = activePage.template
+                    pm.setPdfBackground(nb?.pdfPath, activePage.pdfPageIndex)
+                }
+                pm.setRawDrawingEnabled(false)
+                pm.attachHostView(host, overlayExcludeView, true, callback)
+                pm.setViewPoint(host)
+                if (excludeViews.isNotEmpty()) {
+                    pm.setExcludeRectViews(excludeViews)
+                }
+                pm
+            }
+            .subscribe({
+                mainHandler.post {
+                    if (isFinishing || isDestroyed) return@post
                     if (!initialPageLoaded && activePage != null) {
                         initialPageLoaded = true
                         loadPageIntoCanvas(activePage, null)
@@ -3432,7 +3479,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                                 pm.renderToScreen()
                             }
                         } else {
-                            mainHandler.post { armHardwareLassoDash() }
+                            armHardwareLassoDash()
                         }
                     } else {
                         applyCurrentPenStateToScreen()
@@ -3441,8 +3488,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                         TouchUtils.disableFingerTouchOnView(this@NoteEditorActivity, surfaceView)
                     }
                 }
-            },
-        )
+            }, { it.printStackTrace() })
     }
 
     private fun loadPageIntoCanvas(page: PageRecord, onLoadedMainThread: (() -> Unit)?) {
@@ -3461,22 +3507,32 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             val restoredHistory = NotebookHistoryStore.loadHistory(applicationContext, nbId, page.id, shapes)
             penManager.createObservable()
                 .map { pm ->
-                    pm.loadPageContent(shapes, page.template, page.customTemplateId, pdfPath, page.pdfPageIndex, images, tapes)
+                    val posted = pm.loadPageContent(shapes, page.template, page.customTemplateId, pdfPath, page.pdfPageIndex, images, tapes)
                     pm.restoreHistorySnapshot(false, restoredHistory)
-                    pm.applyCurrentPenState()
-                    pm
+                    // Keep raw-drawing render PAUSED until resumeAfterToolSwitch() finishes its EPD settle delay,
+                    // preventing Boox's hardware overlay from freezing over a freshly posted PDF frame!
+                    pm.prepareCurrentPenStatePaused()
+                    posted
                 }
-                .subscribe({
+                .subscribe({ posted ->
                     mainHandler.post {
+                        if (isFinishing || isDestroyed) return@post
                         currentPageImages = images.toMutableList()
                         currentPageTapes = tapes.toMutableList()
                         currentPageDirty = false
                         syncPageHeaderUi()
                         syncZoomPill(ViewportState.IDENTITY)
-                        if (studyTapeMode) {
-                            armStudyTapeDash()
-                        } else if (!lassoMode) {
-                            resumeAfterToolSwitch()
+                        if (posted) {
+                            pendingSurfaceRepost = false
+                            surfaceRepostAttempts = 0
+                            mainHandler.removeCallbacks(repostLoadedPageRunnable)
+                            if (studyTapeMode) {
+                                armStudyTapeDash()
+                            } else if (!lassoMode) {
+                                resumeAfterToolSwitch()
+                            }
+                        } else {
+                            scheduleSurfaceRepostRetry()
                         }
                         onLoadedMainThread?.invoke()
                     }
@@ -3546,7 +3602,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             )
             penManager.createObservable()
                 .map { pm ->
-                    pm.loadContinuousNotebookContent(
+                    val posted = pm.loadContinuousNotebookContent(
                         metas,
                         a4H,
                         allVirtualShapes,
@@ -3555,11 +3611,12 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                         initialVp,
                     )
                     pm.restoreHistorySnapshot(false, restoredHistory)
-                    pm.applyCurrentPenState()
-                    pm
+                    pm.prepareCurrentPenStatePaused()
+                    posted
                 }
-                .subscribe({
+                .subscribe({ posted ->
                     mainHandler.post {
+                        if (isFinishing || isDestroyed) return@post
                         if (appendedPage != null && pages.none { it.id == appendedPage.id }) {
                             pages += appendedPage
                         }
@@ -3569,10 +3626,17 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                         currentPageDirty = false
                         syncPageHeaderUi()
                         syncZoomPill(penManager.viewportState)
-                        if (studyTapeMode) {
-                            armStudyTapeDash()
-                        } else if (!lassoMode) {
-                            resumeAfterToolSwitch()
+                        if (posted) {
+                            pendingSurfaceRepost = false
+                            surfaceRepostAttempts = 0
+                            mainHandler.removeCallbacks(repostLoadedPageRunnable)
+                            if (studyTapeMode) {
+                                armStudyTapeDash()
+                            } else if (!lassoMode) {
+                                resumeAfterToolSwitch()
+                            }
+                        } else {
+                            scheduleSurfaceRepostRetry()
                         }
                         onLoadedMainThread?.invoke()
                     }
@@ -6304,15 +6368,28 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         hasFocus = hasWindowFocus()
         penManager.createObservable()
             .map { pm ->
-                pm.renderToScreen()
-                pm.applyCurrentPenState()
-                pm
+                pm.setRawDrawingRenderEnabled(false)
+                val posted = if (pm.ensureCanvasBitmapReady()) {
+                    pm.renderToScreenVerified()
+                } else {
+                    false
+                }
+                pm.prepareCurrentPenStatePaused()
+                posted
             }
-            .subscribe({
+            .subscribe({ posted ->
                 mainHandler.post {
+                    if (isFinishing || isDestroyed) return@post
                     syncZoomPill(penManager.viewportState)
-                    if (!lassoMode && isWindowClearForRawInput()) {
-                        resumeAfterToolSwitch()
+                    if (posted) {
+                        pendingSurfaceRepost = false
+                        surfaceRepostAttempts = 0
+                        mainHandler.removeCallbacks(repostLoadedPageRunnable)
+                        if (!lassoMode && isWindowClearForRawInput()) {
+                            resumeAfterToolSwitch()
+                        }
+                    } else {
+                        scheduleSurfaceRepostRetry()
                     }
                 }
             }, { it.printStackTrace() })
@@ -6420,6 +6497,12 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     @Subscribe(threadMode = ThreadMode.MAIN)
     fun onActivityFocusChangedEvent(event: ActivityFocusChangedEvent) {
         hasFocus = event.hasFocus
+        if (!initialPageLoaded) {
+            if (hasFocus) {
+                requestAttachNoteView()
+            }
+            return
+        }
         if (hasFocus && penManager.needsRawSessionRestart()) {
             requestAttachNoteView()
             return
@@ -6522,6 +6605,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         private const val ARGS_STATUS = "args_status"
         private const val AUTO_SAVE_DELAY_MS = 900L
         private const val PAN_PREVIEW_INTERVAL_MS = 20L
+        private const val SURFACE_REPOST_RETRY_MS = 120L
+        private const val MAX_SURFACE_REPOST_ATTEMPTS = 6
         private const val PREFS_NAME = "inkcraft_onyx_prefs"
         private const val KEY_PEN_UP_REFRESH = "pen_up_refresh"
         private const val KEY_PEN_UP_DELAY_MS = "pen_up_delay_ms"
