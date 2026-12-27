@@ -51,6 +51,7 @@ import com.inkcraft.onyx.databinding.ItemTopBarPenSlotBinding
 import com.inkcraft.onyx.model.A4RailGeometry
 import com.inkcraft.onyx.model.AutoShapeRecognizer
 import com.inkcraft.onyx.model.ContinuousPageMapper
+import com.inkcraft.onyx.model.EditorSettingsTab
 import com.inkcraft.onyx.model.FolderRecord
 import com.inkcraft.onyx.model.NotebookRecord
 import com.inkcraft.onyx.model.NotebookScrollMode
@@ -58,6 +59,8 @@ import com.inkcraft.onyx.model.PageImage
 import com.inkcraft.onyx.model.PagePreviewGeometry
 import com.inkcraft.onyx.model.PageRecord
 import com.inkcraft.onyx.model.PageTemplate
+import com.inkcraft.onyx.model.SettingsTabNavigation
+import com.inkcraft.onyx.model.StorageSettingsTab
 import com.inkcraft.onyx.model.PdfExportQuality
 import com.inkcraft.onyx.model.PenSlot
 import com.inkcraft.onyx.model.ScribbleToEraseDetector
@@ -4091,7 +4094,66 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         val activePage = pages.getOrNull(currentPageIdx)
         val nb = notebook
         val sheetBinding = DialogEditorSettingsBinding.inflate(layoutInflater)
-        val dialog = EditorialSheetHelper.createSheetDialog(this, sheetBinding.root, maxWidthDp = 620)
+        sheetBinding.root.clipToOutline = true
+        val dialog = EditorialSheetHelper.createSheetDialog(
+            activity = this,
+            contentView = sheetBinding.root,
+            maxWidthDp = 660,
+            widthFraction = 0.92f,
+            fixedHeightDp = 540,
+        )
+
+        val refreshEditorScroll = EditorialSheetHelper.attachEinkScrollIndicator(
+            scrollView = sheetBinding.editorSettingsScroll,
+            scrollRail = sheetBinding.editorSettingsScrollRail,
+            indicatorContainer = sheetBinding.editorSettingsScrollHintContainer,
+            indicatorLabel = sheetBinding.txtEditorSettingsScrollHint,
+            rootToInvalidate = sheetBinding.root,
+        )
+
+        fun selectEditorTab(tab: EditorSettingsTab, invalidateEink: Boolean = true) {
+            SettingsTabNavigation.lastEditorTab = tab
+            sheetBinding.panelEdPage.visibility = if (tab == EditorSettingsTab.PAGE) View.VISIBLE else View.GONE
+            sheetBinding.panelEdWriting.visibility = if (tab == EditorSettingsTab.WRITING) View.VISIBLE else View.GONE
+            sheetBinding.panelEdDisplay.visibility = if (tab == EditorSettingsTab.DISPLAY) View.VISIBLE else View.GONE
+            sheetBinding.panelEdTools.visibility = if (tab == EditorSettingsTab.TOOLS) View.VISIBLE else View.GONE
+
+            EditorialSheetHelper.styleSidebarTab(
+                sheetBinding.tabEdPage,
+                sheetBinding.iconTabEdPage,
+                sheetBinding.labelTabEdPage,
+                tab == EditorSettingsTab.PAGE,
+            )
+            EditorialSheetHelper.styleSidebarTab(
+                sheetBinding.tabEdWriting,
+                sheetBinding.iconTabEdWriting,
+                sheetBinding.labelTabEdWriting,
+                tab == EditorSettingsTab.WRITING,
+            )
+            EditorialSheetHelper.styleSidebarTab(
+                sheetBinding.tabEdDisplay,
+                sheetBinding.iconTabEdDisplay,
+                sheetBinding.labelTabEdDisplay,
+                tab == EditorSettingsTab.DISPLAY,
+            )
+            EditorialSheetHelper.styleSidebarTab(
+                sheetBinding.tabEdTools,
+                sheetBinding.iconTabEdTools,
+                sheetBinding.labelTabEdTools,
+                tab == EditorSettingsTab.TOOLS,
+            )
+
+            sheetBinding.editorSettingsScroll.scrollTo(0, 0)
+            refreshEditorScroll()
+            if (invalidateEink) {
+                EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+            }
+        }
+
+        sheetBinding.tabEdPage.setOnClickListener { selectEditorTab(EditorSettingsTab.PAGE) }
+        sheetBinding.tabEdWriting.setOnClickListener { selectEditorTab(EditorSettingsTab.WRITING) }
+        sheetBinding.tabEdDisplay.setOnClickListener { selectEditorTab(EditorSettingsTab.DISPLAY) }
+        sheetBinding.tabEdTools.setOnClickListener { selectEditorTab(EditorSettingsTab.TOOLS) }
 
         sheetBinding.txtSettingsTitle.text = nb?.title ?: "Notebook Settings"
         val pageMeta = if (activePage?.isPdfPage == true) {
@@ -4129,10 +4191,10 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         fun syncRefreshSegments() {
             val enabled = penBundle.isEnablePenUpRefresh
             val ms = penBundle.penUpRefreshTimeMs
-            EditorialSheetHelper.styleSegment(sheetBinding.segRefreshOff, !enabled)
-            EditorialSheetHelper.styleSegment(sheetBinding.segRefresh300, enabled && ms <= 350)
-            EditorialSheetHelper.styleSegment(sheetBinding.segRefresh450, enabled && ms in 351..550)
-            EditorialSheetHelper.styleSegment(sheetBinding.segRefresh700, enabled && ms > 550)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segRefreshOff, !enabled)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segRefresh300, enabled && ms <= 350)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segRefresh450, enabled && ms in 351..550)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segRefresh700, enabled && ms > 550)
         }
 
         fun applyPenUpRefresh(enabled: Boolean, ms: Int) {
@@ -4154,8 +4216,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         syncRefreshSegments()
 
         fun syncDeghostSegments() {
-            EditorialSheetHelper.styleSegment(sheetBinding.segDeghostRegal, !fullRefreshAfterMotion)
-            EditorialSheetHelper.styleSegment(sheetBinding.segDeghostGc, fullRefreshAfterMotion)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segDeghostRegal, !fullRefreshAfterMotion)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segDeghostGc, fullRefreshAfterMotion)
         }
 
         fun applyDeghostMode(useFullGc: Boolean) {
@@ -4172,10 +4234,10 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         // Highlighter E-Ink Darkness Selector (Light / Medium / Dark / Extra Dark)
         fun syncHighlighterDarknessSegments() {
             val mode = AppUiPrefs.getHighlighterDarkness(this)
-            EditorialSheetHelper.styleSegment(sheetBinding.segHlLight, mode == AppUiPrefs.HighlighterDarkness.LIGHT)
-            EditorialSheetHelper.styleSegment(sheetBinding.segHlMedium, mode == AppUiPrefs.HighlighterDarkness.MEDIUM)
-            EditorialSheetHelper.styleSegment(sheetBinding.segHlDark, mode == AppUiPrefs.HighlighterDarkness.DARK)
-            EditorialSheetHelper.styleSegment(sheetBinding.segHlExtra, mode == AppUiPrefs.HighlighterDarkness.EXTRA_DARK)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segHlLight, mode == AppUiPrefs.HighlighterDarkness.LIGHT)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segHlMedium, mode == AppUiPrefs.HighlighterDarkness.MEDIUM)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segHlDark, mode == AppUiPrefs.HighlighterDarkness.DARK)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segHlExtra, mode == AppUiPrefs.HighlighterDarkness.EXTRA_DARK)
         }
 
         fun applyHighlighterDarkness(next: AppUiPrefs.HighlighterDarkness) {
@@ -4198,11 +4260,11 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         fun syncAutoShapeSegments() {
             val enabled = penBundle.isEnableAutoShape
             val ms = penBundle.autoShapeHoldMs
-            EditorialSheetHelper.styleSegment(sheetBinding.segShapeOff, !enabled)
-            EditorialSheetHelper.styleSegment(sheetBinding.segShape350, enabled && ms <= 420)
-            EditorialSheetHelper.styleSegment(sheetBinding.segShape550, enabled && ms in 421..670)
-            EditorialSheetHelper.styleSegment(sheetBinding.segShape800, enabled && ms in 671..950)
-            EditorialSheetHelper.styleSegment(sheetBinding.segShape1100, enabled && ms > 950)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segShapeOff, !enabled)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segShape350, enabled && ms <= 420)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segShape550, enabled && ms in 421..670)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segShape800, enabled && ms in 671..950)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segShape1100, enabled && ms > 950)
         }
 
         fun applyAutoShape(enabled: Boolean, ms: Int) {
@@ -4223,13 +4285,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         // Stylus Side-Button Double-Click (Hover) Action Picker
         fun syncSideButtonSegments() {
             val a = sideButtonDoubleClickAction
-            EditorialSheetHelper.styleSegment(sheetBinding.segBtnNone, a == SideButtonAction.NONE)
-            EditorialSheetHelper.styleSegment(sheetBinding.segBtnUndo, a == SideButtonAction.UNDO)
-            EditorialSheetHelper.styleSegment(sheetBinding.segBtnRedo, a == SideButtonAction.REDO)
-            EditorialSheetHelper.styleSegment(sheetBinding.segBtnLasso, a == SideButtonAction.TOGGLE_LASSO)
-            EditorialSheetHelper.styleSegment(sheetBinding.segBtnEraser, a == SideButtonAction.TOGGLE_ERASER)
-            EditorialSheetHelper.styleSegment(sheetBinding.segBtnLastPen, a == SideButtonAction.SWITCH_PREV_PEN)
-            EditorialSheetHelper.styleSegment(sheetBinding.segBtnRefresh, a == SideButtonAction.FULL_REFRESH)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segBtnNone, a == SideButtonAction.NONE)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segBtnUndo, a == SideButtonAction.UNDO)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segBtnRedo, a == SideButtonAction.REDO)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segBtnLasso, a == SideButtonAction.TOGGLE_LASSO)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segBtnEraser, a == SideButtonAction.TOGGLE_ERASER)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segBtnLastPen, a == SideButtonAction.SWITCH_PREV_PEN)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segBtnRefresh, a == SideButtonAction.FULL_REFRESH)
         }
 
         fun applySideButtonAction(action: SideButtonAction) {
@@ -4252,8 +4314,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         // Page Flow Picker (Paged A4 vs Continuous Infinite Vertical Scroll A4)
         fun syncEditorFlowSegments() {
             val cont = notebook?.isContinuousScroll == true
-            EditorialSheetHelper.styleSegment(sheetBinding.segEditorFlowPaged, !cont)
-            EditorialSheetHelper.styleSegment(sheetBinding.segEditorFlowContinuous, cont)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segEditorFlowPaged, !cont)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segEditorFlowContinuous, cont)
         }
 
         fun applyEditorScrollMode(nextMode: NotebookScrollMode) {
@@ -4284,8 +4346,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 CustomTemplateStore.getDisplayLabel(this, selectedTemplate, selectedCustomTemplateId)
 
             fun syncTemplateScopeUi() {
-                EditorialSheetHelper.styleSegment(sheetBinding.segTemplateScopePage, !applyTemplateToAllPages)
-                EditorialSheetHelper.styleSegment(sheetBinding.segTemplateScopeAll, applyTemplateToAllPages)
+                EditorialSheetHelper.styleTrackSegment(sheetBinding.segTemplateScopePage, !applyTemplateToAllPages)
+                EditorialSheetHelper.styleTrackSegment(sheetBinding.segTemplateScopeAll, applyTemplateToAllPages)
                 val nonPdfCount = pages.count { !it.isPdfPage }.coerceAtLeast(1)
                 val lbl = currentTemplateLabel()
                 sheetBinding.btnApplyTemplateAllPages.text = if (nonPdfCount > 1) {
@@ -4425,25 +4487,29 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
         // Snap to Grid Toggle (Auto-Shapes magnetically align to template grid lines/dots)
         EditorialSheetHelper.styleTogglePill(sheetBinding.btnToggleSnapToGrid, penBundle.isEnableSnapToGrid)
-        sheetBinding.btnToggleSnapToGrid.setOnClickListener {
+        val toggleSnapToGrid = View.OnClickListener {
             penBundle.isEnableSnapToGrid = !penBundle.isEnableSnapToGrid
             saveUserPrefs()
             EditorialSheetHelper.styleTogglePill(sheetBinding.btnToggleSnapToGrid, penBundle.isEnableSnapToGrid)
             EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
         }
+        sheetBinding.btnToggleSnapToGrid.setOnClickListener(toggleSnapToGrid)
+        sheetBinding.rowSnapToGrid.setOnClickListener(toggleSnapToGrid)
 
         // Scribble-to-Erase Toggle
         EditorialSheetHelper.styleTogglePill(sheetBinding.btnToggleScribbleErase, penBundle.isEnableScribbleToErase)
-        sheetBinding.btnToggleScribbleErase.setOnClickListener {
+        val toggleScribbleErase = View.OnClickListener {
             penBundle.isEnableScribbleToErase = !penBundle.isEnableScribbleToErase
             saveUserPrefs()
             EditorialSheetHelper.styleTogglePill(sheetBinding.btnToggleScribbleErase, penBundle.isEnableScribbleToErase)
             EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
         }
+        sheetBinding.btnToggleScribbleErase.setOnClickListener(toggleScribbleErase)
+        sheetBinding.rowScribbleErase.setOnClickListener(toggleScribbleErase)
 
         // Pen Proximity Indicator Toggle
         EditorialSheetHelper.styleTogglePill(sheetBinding.btnTogglePenProximity, showPenProximityIndicator)
-        sheetBinding.btnTogglePenProximity.setOnClickListener {
+        val togglePenProximity = View.OnClickListener {
             showPenProximityIndicator = !showPenProximityIndicator
             saveUserPrefs()
             syncPenProximityUi()
@@ -4451,23 +4517,27 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             EditorialSheetHelper.styleTogglePill(sheetBinding.btnTogglePenProximity, showPenProximityIndicator)
             EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
         }
+        sheetBinding.btnTogglePenProximity.setOnClickListener(togglePenProximity)
+        sheetBinding.rowPenProximity.setOnClickListener(togglePenProximity)
 
         // 2/3-Finger Double-Tap Undo & Redo Toggle
         EditorialSheetHelper.styleTogglePill(
             sheetBinding.btnToggleFingerUndo,
             AppUiPrefs.isMultiFingerUndoEnabled(this),
         )
-        sheetBinding.btnToggleFingerUndo.setOnClickListener {
+        val toggleFingerUndo = View.OnClickListener {
             val next = !AppUiPrefs.isMultiFingerUndoEnabled(this)
             AppUiPrefs.setMultiFingerUndoEnabled(this, next)
             EditorialSheetHelper.styleTogglePill(sheetBinding.btnToggleFingerUndo, next)
             EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
         }
+        sheetBinding.btnToggleFingerUndo.setOnClickListener(toggleFingerUndo)
+        sheetBinding.rowFingerUndo.setOnClickListener(toggleFingerUndo)
 
         // Side Rail Position (Left / Right)
         fun syncSideRailSegments() {
-            EditorialSheetHelper.styleSegment(sheetBinding.segRailLeft, !sideRailOnRight)
-            EditorialSheetHelper.styleSegment(sheetBinding.segRailRight, sideRailOnRight)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segRailLeft, !sideRailOnRight)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segRailRight, sideRailOnRight)
         }
         fun applyRailSide(onRight: Boolean) {
             if (sideRailOnRight == onRight) return
@@ -4483,9 +4553,9 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
         // UI Scale Segmented Picker
         val currentUiScale = AppUiPrefs.getUiScale(this)
-        EditorialSheetHelper.styleSegment(sheetBinding.segEditorUiStandard, currentUiScale == AppUiPrefs.UiScale.COMPACT)
-        EditorialSheetHelper.styleSegment(sheetBinding.segEditorUiLarge, currentUiScale == AppUiPrefs.UiScale.LARGE)
-        EditorialSheetHelper.styleSegment(sheetBinding.segEditorUiXlarge, currentUiScale == AppUiPrefs.UiScale.XLARGE)
+        EditorialSheetHelper.styleTrackSegment(sheetBinding.segEditorUiStandard, currentUiScale == AppUiPrefs.UiScale.COMPACT)
+        EditorialSheetHelper.styleTrackSegment(sheetBinding.segEditorUiLarge, currentUiScale == AppUiPrefs.UiScale.LARGE)
+        EditorialSheetHelper.styleTrackSegment(sheetBinding.segEditorUiXlarge, currentUiScale == AppUiPrefs.UiScale.XLARGE)
         fun applyEditorUiScale(next: AppUiPrefs.UiScale) {
             if (AppUiPrefs.getUiScale(this) == next) return
             AppUiPrefs.setUiScale(this, next)
@@ -4527,14 +4597,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             showBooxOptimizationGuideDialog()
         }
 
-        EditorialSheetHelper.attachEinkScrollIndicator(
-            scrollView = sheetBinding.editorSettingsScroll,
-            scrollRail = sheetBinding.editorSettingsScrollRail,
-            indicatorContainer = sheetBinding.editorSettingsScrollHintContainer,
-            indicatorLabel = sheetBinding.txtEditorSettingsScrollHint,
-            rootToInvalidate = sheetBinding.root,
-        )
-
+        selectEditorTab(SettingsTabNavigation.resolveInitialEditorTab(), invalidateEink = false)
         showCustomDialogPausingRawDrawing(dialog)
     }
 
@@ -4550,14 +4613,62 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
     private fun showStorageSettingsDialog() {
         val sheetBinding = DialogStorageSettingsBinding.inflate(layoutInflater)
-        val dialog = EditorialSheetHelper.createSheetDialog(this, sheetBinding.root, maxWidthDp = 540)
+        sheetBinding.root.clipToOutline = true
+        val dialog = EditorialSheetHelper.createSheetDialog(
+            activity = this,
+            contentView = sheetBinding.root,
+            maxWidthDp = 640,
+            widthFraction = 0.92f,
+            fixedHeightDp = 440,
+        )
 
+        sheetBinding.txtStorageSubtitle.text = "Notebook & PDF export folders"
+        sheetBinding.tabStGeneral.visibility = View.GONE
+        sheetBinding.tabStCloud.visibility = View.GONE
         sheetBinding.btnSyncNow.text = "Sync Notebook"
         sheetBinding.btnRestoreNow.visibility = View.GONE
         sheetBinding.sectionLibraryPrefs.visibility = View.GONE
         sheetBinding.sectionAppUpdates.visibility = View.GONE
         sheetBinding.sectionLibraryBackup.visibility = View.GONE
         sheetBinding.rowGoogleDriveSync.visibility = View.GONE
+
+        val refreshStorageScroll = EditorialSheetHelper.attachEinkScrollIndicator(
+            scrollView = sheetBinding.storageSettingsScroll,
+            scrollRail = sheetBinding.storageSettingsScrollRail,
+            indicatorContainer = sheetBinding.storageSettingsScrollHintContainer,
+            indicatorLabel = sheetBinding.txtStorageSettingsScrollHint,
+            rootToInvalidate = sheetBinding.root,
+        )
+
+        fun selectStorageTab(tab: StorageSettingsTab, invalidateEink: Boolean = true) {
+            val resolved = SettingsTabNavigation.resolveInitialStorageTab(tab, editorCompactMode = true)
+            SettingsTabNavigation.lastEditorStorageTab = resolved
+            sheetBinding.panelStGeneral.visibility = View.GONE
+            sheetBinding.panelStCloud.visibility = View.GONE
+            sheetBinding.panelStFolders.visibility = if (resolved == StorageSettingsTab.FOLDERS) View.VISIBLE else View.GONE
+            sheetBinding.panelStBackup.visibility = if (resolved == StorageSettingsTab.SYSTEM) View.VISIBLE else View.GONE
+
+            EditorialSheetHelper.styleSidebarTab(
+                sheetBinding.tabStFolders,
+                sheetBinding.iconTabStFolders,
+                sheetBinding.labelTabStFolders,
+                resolved == StorageSettingsTab.FOLDERS,
+            )
+            EditorialSheetHelper.styleSidebarTab(
+                sheetBinding.tabStBackup,
+                sheetBinding.iconTabStBackup,
+                sheetBinding.labelTabStBackup,
+                resolved == StorageSettingsTab.SYSTEM,
+            )
+            sheetBinding.storageSettingsScroll.scrollTo(0, 0)
+            refreshStorageScroll()
+            if (invalidateEink) {
+                EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+            }
+        }
+
+        sheetBinding.tabStFolders.setOnClickListener { selectStorageTab(StorageSettingsTab.FOLDERS) }
+        sheetBinding.tabStBackup.setOnClickListener { selectStorageTab(StorageSettingsTab.SYSTEM) }
 
         fun syncSheetState() {
             val hasCustomNb = StorageSettings.getNotebookFolderUri(this) != null
@@ -4587,7 +4698,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             dialog.dismiss()
             pickPdfExportFolderLauncher.launch(StorageSettings.getPdfExportFolderUri(this))
         }
-        sheetBinding.btnToggleAutoPdf.setOnClickListener {
+        val toggleAutoPdf = View.OnClickListener {
             val next = !StorageSettings.isAutoExportPdfEnabled(this)
             val hasCustomPdf = StorageSettings.getPdfExportFolderUri(this) != null
             StorageSettings.setAutoExportPdfEnabled(this, next)
@@ -4599,12 +4710,16 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 syncSheetState()
             }
         }
-        sheetBinding.btnOpenStorageManager.setOnClickListener {
+        sheetBinding.btnToggleAutoPdf.setOnClickListener(toggleAutoPdf)
+        sheetBinding.rowAutoPdf.setOnClickListener(toggleAutoPdf)
+        val openStorageManager = View.OnClickListener {
             dialog.dismiss()
             saveCurrentPageAsync {
                 showStorageManagerDialog()
             }
         }
+        sheetBinding.btnOpenStorageManager.setOnClickListener(openStorageManager)
+        sheetBinding.rowStorageManager.setOnClickListener(openStorageManager)
         sheetBinding.btnSyncNow.setOnClickListener {
             val nb = notebook ?: return@setOnClickListener
             val nbLabel = StorageSettings.getNotebookFolderLabel(this)
@@ -4631,14 +4746,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         }
 
         syncSheetState()
-        EditorialSheetHelper.attachEinkScrollIndicator(
-            scrollView = sheetBinding.storageSettingsScroll,
-            scrollRail = sheetBinding.storageSettingsScrollRail,
-            indicatorContainer = sheetBinding.storageSettingsScrollHintContainer,
-            indicatorLabel = sheetBinding.txtStorageSettingsScrollHint,
-            rootToInvalidate = sheetBinding.root,
-        )
-
+        selectStorageTab(SettingsTabNavigation.lastEditorStorageTab, invalidateEink = false)
         showCustomDialogPausingRawDrawing(dialog)
     }
 

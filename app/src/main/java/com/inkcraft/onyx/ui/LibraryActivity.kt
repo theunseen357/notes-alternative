@@ -50,6 +50,8 @@ import com.inkcraft.onyx.data.NoteExporter
 import com.inkcraft.onyx.data.NoteRepository
 import com.inkcraft.onyx.data.NotebookThumbnailCache
 import com.inkcraft.onyx.data.StorageSettings
+import com.inkcraft.onyx.model.SettingsTabNavigation
+import com.inkcraft.onyx.model.StorageSettingsTab
 import com.inkcraft.onyx.net.GoogleDriveAuthManager
 import com.inkcraft.onyx.databinding.ActivityLibraryBinding
 import com.inkcraft.onyx.databinding.DialogNewNotebookBinding
@@ -1842,7 +1844,66 @@ class LibraryActivity : AppCompatActivity() {
 
     private fun showStorageSettingsDialog() {
         val sheetBinding = DialogStorageSettingsBinding.inflate(layoutInflater)
-        val dialog = EditorialSheetHelper.createSheetDialog(this, sheetBinding.root, maxWidthDp = 580)
+        sheetBinding.root.clipToOutline = true
+        val dialog = EditorialSheetHelper.createSheetDialog(
+            activity = this,
+            contentView = sheetBinding.root,
+            maxWidthDp = 660,
+            widthFraction = 0.92f,
+            fixedHeightDp = 520,
+        )
+
+        val refreshStorageScroll = EditorialSheetHelper.attachEinkScrollIndicator(
+            scrollView = sheetBinding.storageSettingsScroll,
+            scrollRail = sheetBinding.storageSettingsScrollRail,
+            indicatorContainer = sheetBinding.storageSettingsScrollHintContainer,
+            indicatorLabel = sheetBinding.txtStorageSettingsScrollHint,
+            rootToInvalidate = sheetBinding.root,
+        )
+
+        fun selectStorageTab(tab: StorageSettingsTab, invalidateEink: Boolean = true) {
+            val resolved = SettingsTabNavigation.resolveInitialStorageTab(tab, editorCompactMode = false)
+            SettingsTabNavigation.lastLibraryStorageTab = resolved
+            sheetBinding.panelStGeneral.visibility = if (resolved == StorageSettingsTab.GENERAL) View.VISIBLE else View.GONE
+            sheetBinding.panelStFolders.visibility = if (resolved == StorageSettingsTab.FOLDERS) View.VISIBLE else View.GONE
+            sheetBinding.panelStCloud.visibility = if (resolved == StorageSettingsTab.CLOUD) View.VISIBLE else View.GONE
+            sheetBinding.panelStBackup.visibility = if (resolved == StorageSettingsTab.SYSTEM) View.VISIBLE else View.GONE
+
+            EditorialSheetHelper.styleSidebarTab(
+                sheetBinding.tabStGeneral,
+                sheetBinding.iconTabStGeneral,
+                sheetBinding.labelTabStGeneral,
+                resolved == StorageSettingsTab.GENERAL,
+            )
+            EditorialSheetHelper.styleSidebarTab(
+                sheetBinding.tabStFolders,
+                sheetBinding.iconTabStFolders,
+                sheetBinding.labelTabStFolders,
+                resolved == StorageSettingsTab.FOLDERS,
+            )
+            EditorialSheetHelper.styleSidebarTab(
+                sheetBinding.tabStCloud,
+                sheetBinding.iconTabStCloud,
+                sheetBinding.labelTabStCloud,
+                resolved == StorageSettingsTab.CLOUD,
+            )
+            EditorialSheetHelper.styleSidebarTab(
+                sheetBinding.tabStBackup,
+                sheetBinding.iconTabStBackup,
+                sheetBinding.labelTabStBackup,
+                resolved == StorageSettingsTab.SYSTEM,
+            )
+            sheetBinding.storageSettingsScroll.scrollTo(0, 0)
+            refreshStorageScroll()
+            if (invalidateEink) {
+                EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
+            }
+        }
+
+        sheetBinding.tabStGeneral.setOnClickListener { selectStorageTab(StorageSettingsTab.GENERAL) }
+        sheetBinding.tabStFolders.setOnClickListener { selectStorageTab(StorageSettingsTab.FOLDERS) }
+        sheetBinding.tabStCloud.setOnClickListener { selectStorageTab(StorageSettingsTab.CLOUD) }
+        sheetBinding.tabStBackup.setOnClickListener { selectStorageTab(StorageSettingsTab.SYSTEM) }
 
         fun syncSheetState() {
             val hasCustomNb = StorageSettings.getNotebookFolderUri(this) != null
@@ -1857,9 +1918,9 @@ class LibraryActivity : AppCompatActivity() {
             sheetBinding.sectionLibraryPrefs.visibility = View.VISIBLE
             sheetBinding.sectionLibraryBackup.visibility = View.VISIBLE
             val scale = AppUiPrefs.getUiScale(this)
-            EditorialSheetHelper.styleSegment(sheetBinding.segUiStandard, scale == AppUiPrefs.UiScale.COMPACT)
-            EditorialSheetHelper.styleSegment(sheetBinding.segUiLarge, scale == AppUiPrefs.UiScale.LARGE)
-            EditorialSheetHelper.styleSegment(sheetBinding.segUiXlarge, scale == AppUiPrefs.UiScale.XLARGE)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segUiStandard, scale == AppUiPrefs.UiScale.COMPACT)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segUiLarge, scale == AppUiPrefs.UiScale.LARGE)
+            EditorialSheetHelper.styleTrackSegment(sheetBinding.segUiXlarge, scale == AppUiPrefs.UiScale.XLARGE)
             sheetBinding.sectionAppUpdates.visibility = View.VISIBLE
             sheetBinding.txtAppVersionLabel.text = "APP UPDATES  •  v${BuildConfig.VERSION_NAME}"
             sheetBinding.txtGithubRepoLabel.text = AppUpdateManager.getConfiguredRepo(this)
@@ -1949,7 +2010,7 @@ class LibraryActivity : AppCompatActivity() {
             dialog.dismiss()
             pickPdfExportFolderLauncher.launch(StorageSettings.getPdfExportFolderUri(this))
         }
-        sheetBinding.btnToggleAutoPdf.setOnClickListener {
+        val toggleAutoPdf = View.OnClickListener {
             val next = !StorageSettings.isAutoExportPdfEnabled(this)
             val hasCustomPdf = StorageSettings.getPdfExportFolderUri(this) != null
             StorageSettings.setAutoExportPdfEnabled(this, next)
@@ -1961,10 +2022,14 @@ class LibraryActivity : AppCompatActivity() {
                 syncSheetState()
             }
         }
-        sheetBinding.btnOpenStorageManager.setOnClickListener {
+        sheetBinding.btnToggleAutoPdf.setOnClickListener(toggleAutoPdf)
+        sheetBinding.rowAutoPdf.setOnClickListener(toggleAutoPdf)
+        val openStorageManager = View.OnClickListener {
             dialog.dismiss()
             showStorageManagerDialog()
         }
+        sheetBinding.btnOpenStorageManager.setOnClickListener(openStorageManager)
+        sheetBinding.rowStorageManager.setOnClickListener(openStorageManager)
         val openGoogleDrive = View.OnClickListener {
             dialog.dismiss()
             showGoogleDriveSyncDialog()
@@ -2011,15 +2076,8 @@ class LibraryActivity : AppCompatActivity() {
             restoreZipBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
         }
 
-        EditorialSheetHelper.attachEinkScrollIndicator(
-            scrollView = sheetBinding.storageSettingsScroll,
-            scrollRail = sheetBinding.storageSettingsScrollRail,
-            indicatorContainer = sheetBinding.storageSettingsScrollHintContainer,
-            indicatorLabel = sheetBinding.txtStorageSettingsScrollHint,
-            rootToInvalidate = sheetBinding.root,
-        )
-
         syncSheetState()
+        selectStorageTab(SettingsTabNavigation.lastLibraryStorageTab, invalidateEink = false)
         FullscreenHelper.showDialogImmersive(dialog)
     }
 

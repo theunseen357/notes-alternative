@@ -1,9 +1,17 @@
 package com.inkcraft.onyx.ui
 
 import android.app.Activity
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -35,6 +43,7 @@ import com.inkcraft.onyx.data.NotebookThumbnailCache
 import com.inkcraft.onyx.data.PdfPageRenderer
 import com.inkcraft.onyx.databinding.ItemTemplateOptionBinding
 import com.inkcraft.onyx.model.AppStorageSummary
+import com.inkcraft.onyx.model.EinkSwitchMetrics
 import com.inkcraft.onyx.model.PageRecord
 import com.inkcraft.onyx.model.PageTemplate
 import com.inkcraft.onyx.model.PdfExportPageSelection
@@ -91,6 +100,7 @@ object EditorialSheetHelper {
         maxWidthDp: Int = 620,
         widthFraction: Float = 0.90f,
         maxHeightFraction: Float = 0.88f,
+        fixedHeightDp: Int = 0,
     ): AlertDialog {
         // Subclass AlertDialog so window size, centered gravity, transparent background, and
         // zero window animation are applied inside onStart() — synchronously BEFORE Dialog.show()
@@ -108,14 +118,18 @@ object EditorialSheetHelper {
                     val desiredW = min((dm.widthPixels * widthFraction).toInt(), maxW)
                     val maxH = (dm.heightPixels * maxHeightFraction).toInt()
 
-                    contentView.measure(
-                        View.MeasureSpec.makeMeasureSpec(desiredW, View.MeasureSpec.EXACTLY),
-                        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
-                    )
-                    val desiredH = if (contentView.measuredHeight > maxH) {
-                        maxH
+                    val desiredH = if (fixedHeightDp > 0) {
+                        min((fixedHeightDp * dm.density).toInt(), maxH)
                     } else {
-                        WindowManager.LayoutParams.WRAP_CONTENT
+                        contentView.measure(
+                            View.MeasureSpec.makeMeasureSpec(desiredW, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                        )
+                        if (contentView.measuredHeight > maxH) {
+                            maxH
+                        } else {
+                            WindowManager.LayoutParams.WRAP_CONTENT
+                        }
                     }
                     win.setLayout(desiredW, desiredH)
                 }
@@ -2469,11 +2483,97 @@ object EditorialSheetHelper {
         view.setTextColor(ContextCompat.getColor(ctx, if (selected) R.color.white else R.color.black))
     }
 
+    /**
+     * Styles a segment inside a unified rounded segmented pill track (`bg_seg_track`):
+     * crisp solid black pill for the active choice and clean borderless charcoal text for inactive choices.
+     */
+    fun styleTrackSegment(view: TextView, selected: Boolean) {
+        view.setBackgroundResource(if (selected) R.drawable.bg_seg_track_selected else R.drawable.bg_seg_track_normal)
+        view.setTextColor(if (selected) Color.WHITE else 0xFF2B2B2B.toInt())
+        view.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+    }
+
+    /**
+     * Styles a left Split-Sidebar category tab (icon + label) with a solid black pill when active.
+     */
+    fun styleSidebarTab(row: View, icon: ImageView, label: TextView, selected: Boolean) {
+        row.setBackgroundResource(if (selected) R.drawable.bg_sidebar_item_active else R.drawable.bg_sidebar_item_normal)
+        val fg = if (selected) Color.WHITE else 0xFF2B2B2B.toInt()
+        icon.imageTintList = ColorStateList.valueOf(fg)
+        label.setTextColor(fg)
+        label.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+    }
+
+    /**
+     * Pure-Canvas monochrome E-Ink pill switch (track + circular thumb) drawn with exact vector
+     * proportions inside any container bounds without stretching or frame-by-frame animation.
+     */
+    private class EinkSwitchDrawable(
+        private val density: Float,
+        private val enabled: Boolean,
+    ) : Drawable() {
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = 0xFF111111.toInt()
+        }
+        private val trackRect = RectF()
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            if (b.width() <= 0 || b.height() <= 0) return
+            val g = EinkSwitchMetrics.compute(b.width(), b.height(), density, enabled)
+            val ox = b.left.toFloat()
+            val oy = b.top.toFloat()
+
+            if (enabled) {
+                fillPaint.color = 0xFF111111.toInt()
+                trackRect.set(ox + g.trackLeft, oy + g.trackTop, ox + g.trackRight, oy + g.trackBottom)
+                canvas.drawRoundRect(trackRect, g.cornerRadius, g.cornerRadius, fillPaint)
+
+                fillPaint.color = Color.WHITE
+                canvas.drawCircle(ox + g.thumbCenterX, oy + g.thumbCenterY, g.thumbRadius, fillPaint)
+            } else {
+                val halfStroke = g.strokeWidth * 0.5f
+                trackRect.set(
+                    ox + g.trackLeft + halfStroke,
+                    oy + g.trackTop + halfStroke,
+                    ox + g.trackRight - halfStroke,
+                    oy + g.trackBottom - halfStroke,
+                )
+                fillPaint.color = Color.WHITE
+                canvas.drawRoundRect(trackRect, g.cornerRadius, g.cornerRadius, fillPaint)
+
+                strokePaint.strokeWidth = g.strokeWidth
+                canvas.drawRoundRect(trackRect, g.cornerRadius, g.cornerRadius, strokePaint)
+
+                fillPaint.color = 0xFF111111.toInt()
+                canvas.drawCircle(ox + g.thumbCenterX, oy + g.thumbCenterY, g.thumbRadius, fillPaint)
+            }
+        }
+
+        override fun setAlpha(alpha: Int) {
+            fillPaint.alpha = alpha
+            strokePaint.alpha = alpha
+            invalidateSelf()
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            fillPaint.colorFilter = colorFilter
+            strokePaint.colorFilter = colorFilter
+            invalidateSelf()
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
     fun styleTogglePill(view: TextView, enabled: Boolean) {
-        val ctx = view.context
-        view.text = if (enabled) "ON" else "OFF"
-        view.setBackgroundResource(if (enabled) R.drawable.bg_seg_selected else R.drawable.bg_seg_normal)
-        view.setTextColor(ContextCompat.getColor(ctx, if (enabled) R.color.white else R.color.black))
+        view.text = ""
+        view.contentDescription = if (enabled) "On" else "Off"
+        view.background = EinkSwitchDrawable(view.resources.displayMetrics.density, enabled)
     }
 
     /**
@@ -4132,7 +4232,7 @@ object EditorialSheetHelper {
         indicatorContainer: View,
         indicatorLabel: TextView,
         rootToInvalidate: View? = null,
-    ) {
+    ): () -> Unit {
         scrollView.isVerticalScrollBarEnabled = false
         scrollRail?.attachTo(scrollView, rootToInvalidate)
 
@@ -4190,6 +4290,9 @@ object EditorialSheetHelper {
             updateIndicator(invalidateEink = false)
         }
         scrollView.post { updateIndicator(invalidateEink = false) }
+        return {
+            scrollView.post { updateIndicator(invalidateEink = false) }
+        }
     }
 
     fun invalidateSheetOnEink(root: View) {
