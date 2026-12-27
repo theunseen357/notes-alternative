@@ -67,6 +67,7 @@ import com.inkcraft.onyx.model.PenSlot
 import com.inkcraft.onyx.model.ScribbleToEraseDetector
 import com.inkcraft.onyx.model.SideButtonAction
 import com.inkcraft.onyx.model.SideButtonDoubleClickDetector
+import com.inkcraft.onyx.model.SplitScreenGeometry
 import com.inkcraft.onyx.model.StudyTape
 import com.inkcraft.onyx.model.StudyTapeRenderer
 import com.inkcraft.onyx.model.ToolbarConfig
@@ -194,11 +195,12 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     private var pendingSurfaceRepost: Boolean = false
     private var surfaceRepostAttempts: Int = 0
     private var snipAskDestination: Boolean = false
+    private var snipDropToTopPane: Boolean = false
     private var autoAppendInFlight: Boolean = false
     private val isContinuousNotebook: Boolean
         get() = notebook?.isContinuousScroll == true
 
-    // 50/50 Top-Bottom Split Screen (Unified Dual-Pane 0ms Hardware Canvas)
+    // Adjustable Top-Bottom Split Screen (Unified Dual-Pane 0ms Hardware Canvas)
     private var splitNotebook: NotebookRecord? = null
     private var splitPages: MutableList<PageRecord> = mutableListOf()
     private var splitPageIdx: Int = 0
@@ -206,6 +208,12 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     private var splitPageTapes: MutableList<StudyTape> = mutableListOf()
     private var splitPageDirty: Boolean = false
     private var splitRenderGeneration: Int = 0
+    private var splitPaneRatio: Float = SplitScreenGeometry.DEFAULT_RATIO
+    private var isDraggingSplitDivider: Boolean = false
+    private var splitDragStartDividerY: Int = 0
+    private var splitDragLastPreviewUptimeMs: Long = 0L
+    private var splitDragLastAppliedTranslationY: Float = 0f
+    private var splitDragLastSnappedCenter: Boolean = false
     private var gestureTargetsTopPane: Boolean = false
     private var lastEditedTopPane: Boolean = false
     private var lastHoveredTopPane: Boolean? = null
@@ -300,7 +308,11 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 } else {
                     handleSnipResult(File(path), w, h)
                 }
+            } else {
+                snipDropToTopPane = false
             }
+        } else {
+            snipDropToTopPane = false
         }
     }
 
@@ -445,6 +457,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         FullscreenHelper.applyFullscreen(this)
 
         loadUserPrefs()
+        splitPaneRatio = AppUiPrefs.getSplitScreenRatio(this)
         applySideRailLayout(reattachSurface = false)
 
         repository = NoteRepository.getInstance(this)
@@ -1284,6 +1297,15 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         binding.btnSplitSnip.setOnClickListener { snipFromSplitTopPane() }
         binding.btnSplitSwap.setOnClickListener { swapSplitTopAndBottom() }
         binding.btnSplitClose.setOnClickListener { closeSplitScreen() }
+
+        binding.txtSplitBottomTitle.setOnClickListener { openNotebooksSidebar() }
+        binding.btnSplitBottomPrev.setOnClickListener { navigateBottomSplitPage(-1, autoAddIfLast = false) }
+        binding.btnSplitBottomNext.setOnClickListener { navigateBottomSplitPage(+1, autoAddIfLast = false) }
+        binding.txtSplitBottomPage.setOnClickListener { showBottomSplitGoToPageDialog() }
+        binding.btnSplitBottomSnip.setOnClickListener { snipFromSplitBottomPane() }
+        binding.btnSplitBottomSwap.setOnClickListener { swapSplitTopAndBottom() }
+        binding.btnSplitBottomClose.setOnClickListener { closeBottomSplitNotebook() }
+        setupSplitDividerDragCallbacks()
         binding.btnUndo.setOnClickListener {
             if (lassoMode) exitLassoMode()
             performUndo()
@@ -2131,8 +2153,11 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 binding.splitTopPane.layoutParams = lp
             }
         }
+        if (splitVisible && binding.splitBottomPane.visibility == View.VISIBLE && !isDraggingSplitDivider) {
+            positionSplitBottomBarForRatio(splitPaneRatio)
+        }
         val splitStripH = if (splitVisible) {
-            binding.splitTopPane.height.takeIf { it > 0 } ?: (38 * dp).toInt()
+            getSplitTopBarHeightPx()
         } else {
             0
         }
@@ -2165,6 +2190,9 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         val list = mutableListOf<View>()
         if (binding.splitTopPane.visibility == View.VISIBLE) {
             list += binding.splitTopPane
+        }
+        if (binding.splitBottomPane.visibility == View.VISIBLE) {
+            list += binding.splitBottomPane
         }
         if (binding.studyTapeBar.visibility == View.VISIBLE) {
             list += binding.studyTapeBar
@@ -2423,13 +2451,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
     // ---- Unified Hardware-Speed Lasso Mode (Strokes + Images: Move, Resize, Crop, Recolor, Duplicate, Copy/Paste, Delete) ----
 
-    private fun enterLassoMode(preselectImageId: String?) {
+    private fun enterLassoMode(preselectImageId: String?, forceTopPane: Boolean? = null) {
         if (studyTapeMode) exitStudyTapeMode()
         lassoMode = true
         activeLassoInputMode = preferredLassoInputMode
         binding.lassoOverlay.clearStylusCooldownForFingerEntry()
         binding.lassoOverlay.setInputMode(activeLassoInputMode)
-        val targetTop = penManager.isSplitModeEnabled && lastEditedTopPane && preselectImageId == null
+        val targetTop = forceTopPane ?: (penManager.isSplitModeEnabled && lastEditedTopPane && preselectImageId == null)
         penManager.isActiveInputOnTopPane = targetTop
         // Position floating Lasso bar cleanly below topBar + splitTopPane
         syncFloatingOverlayPositions()
@@ -2535,8 +2563,14 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         }
         if (binding.splitTopPane.visibility == View.VISIBLE) {
             val splitBar = binding.splitTopPane
-            val h = splitBar.height.takeIf { it > 0 } ?: (38 * resources.displayMetrics.density).toInt()
+            val h = splitBar.height.takeIf { it > 0 } ?: getSplitTopBarHeightPx()
             list += Rect(0, dockBottom, rootW.coerceAtLeast(splitBar.right), dockBottom + h)
+        }
+        if (binding.splitBottomPane.visibility == View.VISIBLE) {
+            val botBar = binding.splitBottomPane
+            val h = botBar.height.takeIf { it > 0 } ?: getSplitBottomBarHeightPx()
+            val topY = if (botBar.height > 0) botBar.top else penManager.splitDividerY
+            list += Rect(0, (topY - halo).coerceAtLeast(0), rootW.coerceAtLeast(botBar.right), (topY + h + halo).coerceAtMost(rootH.coerceAtLeast(topY + h)))
         }
         if (binding.lassoActionBar.visibility == View.VISIBLE) {
             val bar = binding.lassoActionBar
@@ -2763,7 +2797,12 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             0
         }
         val edgeMarginPx = (10 * dp).toInt()
-        val minTopPx = splitStripH + (8 * dp).toInt()
+        var minTopPx = splitStripH + (8 * dp).toInt()
+        if (binding.splitBottomPane.visibility == View.VISIBLE && !penManager.isActiveInputOnTopPane) {
+            val botBarBottom = binding.splitBottomPane.bottom.takeIf { it > 0 }
+                ?: (penManager.splitDividerY + getSplitBottomBarHeightPx())
+            minTopPx = maxOf(minTopPx, botBarBottom + (6 * dp).toInt())
+        }
         val maxBarW = (containerW - edgeMarginPx * 2).coerceAtLeast((120 * dp).toInt())
         val barHSpec = (48 * dp).toInt()
 
@@ -3381,7 +3420,57 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         pdfSnipLauncher.launch(intent)
     }
 
+    private fun insertImageOntoSplitTopPage(file: File, bmpW: Int, bmpH: Int) {
+        val topNb = splitNotebook ?: run {
+            insertImageOntoCurrentPage(file, bmpW, bmpH)
+            return
+        }
+        val page = splitPages.getOrNull(splitPageIdx) ?: run {
+            insertImageOntoCurrentPage(file, bmpW, bmpH)
+            return
+        }
+        val paneRect = penManager.getPaneRect(true)
+        val canvasW = paneRect.width().takeIf { it > 0 } ?: penManager.canvasWidth.takeIf { it > 0 } ?: surfaceView.width.coerceAtLeast(800)
+        val canvasH = paneRect.height().takeIf { it > 0 } ?: (surfaceView.height / 2).coerceAtLeast(600)
+
+        val aspect = if (bmpW > 0 && bmpH > 0) bmpW.toFloat() / bmpH.toFloat() else 1.4f
+        val targetW = (canvasW * 0.72f).coerceAtLeast(180f)
+        val targetH = (targetW / aspect).coerceAtMost(canvasH * 0.65f)
+        val finalW = targetH * aspect
+
+        val vp = penManager.getViewportState(true)
+        val centerPageX = vp.screenToPageX(canvasW * 0.5f)
+        val topPageY = vp.screenToPageY(canvasH * 0.14f)
+
+        val image = PageImage(
+            id = UUID.randomUUID().toString(),
+            pageId = page.id,
+            filePath = file.absolutePath,
+            x = (centerPageX - finalW / 2f).coerceAtLeast(16f),
+            y = topPageY.coerceAtLeast(16f),
+            width = finalW,
+            height = targetH,
+            zOrder = splitPageImages.size,
+        )
+        splitPageImages += image
+        val snapshot = splitPageImages.toList()
+        ioExecutor.execute { repository.upsertPageImage(topNb.id, image) }
+        penManager.createObservable()
+            .map { pm ->
+                pm.updatePageImagesAndRender(true, snapshot)
+                pm
+            }
+            .subscribe({
+                mainHandler.post { enterLassoMode(image.id, forceTopPane = true) }
+            }, { it.printStackTrace() })
+    }
+
     private fun handleSnipResult(file: File, w: Int, h: Int) {
+        if (snipDropToTopPane) {
+            snipDropToTopPane = false
+            insertImageOntoSplitTopPage(file, w, h)
+            return
+        }
         if (!snipAskDestination) {
             insertImageOntoCurrentPage(file, w, h)
             return
@@ -5597,6 +5686,202 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         }
     }
 
+    private fun getSplitTopBarHeightPx(): Int {
+        return binding.splitTopPane.height.takeIf { it > 0 }
+            ?: (37 * resources.displayMetrics.density).toInt()
+    }
+
+    private fun getSplitBottomBarHeightPx(): Int {
+        return binding.splitBottomPane.height.takeIf { it > 0 }
+            ?: (49 * resources.displayMetrics.density).toInt()
+    }
+
+    private fun getSplitCanvasHeightPx(): Int {
+        return binding.surfaceViewRoot.height.takeIf { it > 0 }
+            ?: surfaceView.height.takeIf { it > 0 }
+            ?: penManager.canvasHeight.takeIf { it > 0 }
+            ?: resources.displayMetrics.heightPixels
+    }
+
+    private fun positionSplitBottomBarForRatio(ratio: Float = splitPaneRatio): Int {
+        val canvasH = getSplitCanvasHeightPx()
+        val topBarH = getSplitTopBarHeightPx()
+        val botBarH = getSplitBottomBarHeightPx()
+        val dividerY = SplitScreenGeometry.computeDividerY(
+            canvasHeightPx = canvasH,
+            topBarHeightPx = topBarH,
+            bottomBarHeightPx = botBarH,
+            ratio = ratio,
+        )
+        (binding.splitBottomPane.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            if (lp.topMargin != dividerY) {
+                lp.topMargin = dividerY
+                binding.splitBottomPane.layoutParams = lp
+            }
+        }
+        if (binding.splitBottomPane.translationY != 0f) {
+            binding.splitBottomPane.translationY = 0f
+        }
+        return dividerY
+    }
+
+    private fun syncBottomSplitHeaderUi() {
+        val nb = notebook ?: return
+        val total = pages.size.coerceAtLeast(1)
+        val cur = (currentPageIdx + 1).coerceIn(1, total)
+        binding.txtSplitBottomTitle.text = nb.title
+        binding.txtSplitBottomPage.text = if (isContinuousNotebook) "$cur / $total∞" else "$cur / $total"
+        binding.btnSplitBottomPrev.alpha = if (currentPageIdx > 0) 1f else 0.35f
+        binding.btnSplitBottomNext.alpha = if (currentPageIdx < total - 1) 1f else 0.85f
+        if (binding.splitBottomPane.visibility == View.VISIBLE) {
+            runCatching { EpdController.invalidate(binding.splitBottomPane, UpdateMode.DU) }
+        }
+    }
+
+    private fun positionSplitRatioBadgeAtDividerY(dividerY: Int, ratio: Float) {
+        val dp = resources.displayMetrics.density
+        val badge = binding.txtSplitRatioBadge
+        badge.text = SplitScreenGeometry.formatRatioLabel(ratio)
+        val badgeH = badge.height.takeIf { it > 0 } ?: (28 * dp).toInt()
+        val minTop = getSplitTopBarHeightPx() + (6 * dp).toInt()
+        val desiredTop = (dividerY - badgeH - (8 * dp).toInt()).coerceAtLeast(minTop)
+        (badge.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            if (lp.topMargin != desiredTop) {
+                lp.topMargin = desiredTop
+                badge.layoutParams = lp
+            }
+        }
+        if (badge.visibility != View.VISIBLE) {
+            badge.visibility = View.VISIBLE
+        }
+    }
+
+    private fun setupSplitDividerDragCallbacks() {
+        val bar = binding.splitBottomPane
+        bar.onStylusContactDown = {
+            penManager.suspendRawDrawingImmediate()
+        }
+        bar.onStylusTapUpWithoutDrag = {
+            mainHandler.post {
+                if (!isDraggingSplitDivider && !lassoMode && !dialogOverlayShowing && !launchingExternalActivity && activeDialogCount == 0) {
+                    resumeAfterToolSwitch()
+                }
+            }
+        }
+        bar.onDragStart = { _ ->
+            if (lassoMode) exitLassoMode()
+            isDraggingSplitDivider = true
+            penManager.suspendRawDrawingImmediate()
+            splitDragStartDividerY = (bar.layoutParams as? FrameLayout.LayoutParams)?.topMargin
+                ?: positionSplitBottomBarForRatio(splitPaneRatio)
+            splitDragLastPreviewUptimeMs = 0L
+            splitDragLastAppliedTranslationY = 0f
+            splitDragLastSnappedCenter = kotlin.math.abs(splitPaneRatio - SplitScreenGeometry.DEFAULT_RATIO) < 0.002f
+            runCatching { EpdController.applyTransientUpdate(UpdateMode.ANIMATION_QUALITY) }
+            positionSplitRatioBadgeAtDividerY(splitDragStartDividerY, splitPaneRatio)
+        }
+        bar.onDragMove = { deltaRawY ->
+            if (isDraggingSplitDivider) {
+                val canvasH = getSplitCanvasHeightPx()
+                val topBarH = getSplitTopBarHeightPx()
+                val botBarH = getSplitBottomBarHeightPx()
+                val targetRatio = SplitScreenGeometry.computeRatioFromDividerY(
+                    dividerY = (splitDragStartDividerY + deltaRawY).roundToInt(),
+                    canvasHeightPx = canvasH,
+                    topBarHeightPx = topBarH,
+                    bottomBarHeightPx = botBarH,
+                    snapCenter = true,
+                )
+                val targetY = SplitScreenGeometry.computeDividerY(canvasH, topBarH, botBarH, targetRatio)
+                val targetTransY = (targetY - splitDragStartDividerY).toFloat()
+                val snappedCenter = kotlin.math.abs(targetRatio - SplitScreenGeometry.DEFAULT_RATIO) < 0.002f
+                val now = SystemClock.uptimeMillis()
+                val crossedCenterSnap = snappedCenter && !splitDragLastSnappedCenter
+                if (crossedCenterSnap ||
+                    (now - splitDragLastPreviewUptimeMs >= 20L &&
+                        kotlin.math.abs(targetTransY - splitDragLastAppliedTranslationY) >= 2f)
+                ) {
+                    splitDragLastPreviewUptimeMs = now
+                    splitDragLastAppliedTranslationY = targetTransY
+                    splitDragLastSnappedCenter = snappedCenter
+                    bar.translationY = targetTransY
+                    positionSplitRatioBadgeAtDividerY(targetY, targetRatio)
+                }
+            }
+        }
+        bar.onDragEnd = { deltaRawY, commit ->
+            isDraggingSplitDivider = false
+            binding.txtSplitRatioBadge.visibility = View.GONE
+            if (commit) {
+                val canvasH = getSplitCanvasHeightPx()
+                val topBarH = getSplitTopBarHeightPx()
+                val botBarH = getSplitBottomBarHeightPx()
+                val finalRatio = SplitScreenGeometry.computeRatioFromDividerY(
+                    dividerY = (splitDragStartDividerY + deltaRawY).roundToInt(),
+                    canvasHeightPx = canvasH,
+                    topBarHeightPx = topBarH,
+                    bottomBarHeightPx = botBarH,
+                    snapCenter = true,
+                )
+                applyCommittedSplitRatio(finalRatio)
+            } else {
+                bar.translationY = 0f
+                runCatching { EpdController.clearTransientUpdate(true) }
+                if (!lassoMode && activeDialogCount == 0) {
+                    resumeAfterToolSwitch()
+                }
+            }
+        }
+        bar.onDoubleTapReset = {
+            if (kotlin.math.abs(splitPaneRatio - SplitScreenGeometry.DEFAULT_RATIO) > 0.005f) {
+                applyCommittedSplitRatio(SplitScreenGeometry.DEFAULT_RATIO)
+                Toast.makeText(this, "Split reset to 50% / 50%", Toast.LENGTH_SHORT).show()
+            } else if (!lassoMode && activeDialogCount == 0) {
+                resumeAfterToolSwitch()
+            }
+        }
+    }
+
+    private fun applyCommittedSplitRatio(nextRatio: Float) {
+        if (splitNotebook == null || binding.splitBottomPane.visibility != View.VISIBLE) return
+        splitPaneRatio = SplitScreenGeometry.clampRatio(nextRatio)
+        AppUiPrefs.setSplitScreenRatio(this, splitPaneRatio)
+        binding.txtSplitRatioBadge.visibility = View.GONE
+        positionSplitBottomBarForRatio(splitPaneRatio)
+
+        binding.splitBottomPane.post {
+            if (splitNotebook == null || isFinishing || isDestroyed) return@post
+            val topBarH = getTopDockBottomPx() + getSplitTopBarHeightPx()
+            val botBarH = getSplitBottomBarHeightPx()
+            val excludeViews = collectOverlayExcludeViews()
+            penManager.createObservable()
+                .map { pm ->
+                    pm.updateSplitLayoutAndRender(splitPaneRatio, topBarH, botBarH, excludeViews, true)
+                    pm
+                }
+                .subscribe({
+                    mainHandler.post {
+                        runCatching { EpdController.clearTransientUpdate(false) }
+                        runCatching { EpdController.repaintEveryThing(UpdateMode.GC) }
+                        syncZoomPill(penManager.getViewportState(lastEditedTopPane))
+                        mainHandler.postDelayed({
+                            if (!isDraggingSplitDivider && !lassoMode && activeDialogCount == 0 && !isFinishing && !isDestroyed) {
+                                resumeAfterToolSwitch()
+                            }
+                        }, 180L)
+                    }
+                }, {
+                    it.printStackTrace()
+                    mainHandler.post {
+                        runCatching { EpdController.clearTransientUpdate(true) }
+                        if (!lassoMode && activeDialogCount == 0) {
+                            resumeAfterToolSwitch()
+                        }
+                    }
+                })
+        }
+    }
+
     private fun openNotebookInSplitTop(targetNotebookId: String) {
         val sameAsBottom = targetNotebookId == notebook?.id
         val topNb = repository.getNotebook(targetNotebookId) ?: return
@@ -5631,9 +5916,15 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 syncOpenTabsBadge()
 
                 binding.splitTopPane.visibility = View.VISIBLE
+                binding.splitBottomPane.visibility = View.VISIBLE
+                syncBottomSplitHeaderUi()
+                positionSplitBottomBarForRatio(splitPaneRatio)
                 penManager.setLogicalPageHeightPx(computeLogicalPageHeightPx())
-                binding.splitTopPane.post {
-                    loadSplitTopPageIntoCanvas()
+                binding.splitBottomPane.post {
+                    positionSplitBottomBarForRatio(splitPaneRatio)
+                    binding.splitBottomPane.post {
+                        loadSplitTopPageIntoCanvas()
+                    }
                 }
             }
         }
@@ -5656,12 +5947,12 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         binding.btnSplitNext.alpha = if (splitPageIdx < total - 1) 1f else 0.35f
         OpenNotebooksManager.openOrUpdate(topNb, splitPageIdx, total)
         runCatching { EpdController.invalidate(binding.splitTopPane, UpdateMode.DU) }
+        syncBottomSplitHeaderUi()
 
         syncFloatingOverlayPositions()
         val gen = ++splitRenderGeneration
-        val splitStripH = binding.splitTopPane.height.takeIf { it > 0 }
-            ?: (37 * resources.displayMetrics.density).toInt()
-        val topBarH = getTopDockBottomPx() + splitStripH
+        val topBarH = getTopDockBottomPx() + getSplitTopBarHeightPx()
+        val botBarH = getSplitBottomBarHeightPx()
         val excludeViews = collectOverlayExcludeViews()
         val pdfPath = topNb.pdfPath
 
@@ -5682,6 +5973,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                                 page.pdfPageIndex,
                                 images,
                                 topBarH,
+                                botBarH,
+                                splitPaneRatio,
                                 excludeViews,
                             )
                             pm.restoreHistorySnapshot(true, restoredHistory)
@@ -5773,11 +6066,150 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         )
     }
 
+    private fun navigateBottomSplitPage(delta: Int, autoAddIfLast: Boolean) {
+        if (pages.isEmpty()) return
+        val target = currentPageIdx + delta
+        if (target < 0) return
+        if (target >= pages.size) {
+            if (autoAddIfLast) {
+                addNewPageAndSwitch(showToast = true)
+            }
+            return
+        }
+        switchToPage(target)
+    }
+
+    private fun showBottomSplitGoToPageDialog() {
+        val total = pages.size
+        if (total <= 1) return
+        showCustomDialogPausingRawDrawing(
+            EditorialSheetHelper.buildInputSheetDialog(
+                activity = this,
+                title = "Bottom Pane — Go to Page",
+                subtitle = "Enter page number (1 – $total)",
+                initialText = "${currentPageIdx + 1}",
+                hint = "Page number (1 - $total)",
+                inputType = InputType.TYPE_CLASS_NUMBER,
+                confirmText = "Go",
+            ) { raw ->
+                val target = raw.trim().toIntOrNull()
+                if (target != null && target in 1..total && target - 1 != currentPageIdx) {
+                    switchToPage(target - 1)
+                }
+            },
+        )
+    }
+
+    private fun snipFromSplitBottomPane() {
+        val botNb = notebook ?: return
+        val botPage = pages.getOrNull(currentPageIdx) ?: return
+        if (splitNotebook == null) return
+        if (lassoMode) exitLassoMode()
+        snipAskDestination = false
+        snipDropToTopPane = true
+        saveCurrentPageAsync {
+            if (!botNb.pdfPath.isNullOrBlank() && botPage.pdfPageIndex >= 0) {
+                launchingExternalActivity = true
+                pauseRawDrawing()
+                val intent = Intent(this, PdfSnipActivity::class.java)
+                    .putExtra(PdfSnipActivity.EXTRA_PDF_PATH, botNb.pdfPath)
+                    .putExtra(PdfSnipActivity.EXTRA_PDF_PAGE_INDEX, botPage.pdfPageIndex)
+                    .putExtra(PdfSnipActivity.EXTRA_HINT_TEXT, "Snip from ${botNb.title} → top note")
+                pdfSnipLauncher.launch(intent)
+            } else {
+                launchingExternalActivity = true
+                pauseRawDrawing()
+                ioExecutor.execute {
+                    try {
+                        val shapes = repository.loadPageShapes(botPage.id)
+                        val images = repository.listPageImages(botPage.id)
+                        val file = NoteExporter.exportPagePng(
+                            context = this,
+                            notebookTitle = "${botNb.title}_split_bot_snip",
+                            pageIndex = currentPageIdx,
+                            template = botPage.template,
+                            pdfPath = botNb.pdfPath,
+                            pdfPageIndex = botPage.pdfPageIndex,
+                            images = images,
+                            shapes = shapes,
+                            widthPx = if (botPage.widthPx > 0) botPage.widthPx else (penManager.canvasWidth.takeIf { it > 0 } ?: PagePreviewGeometry.DEFAULT_A4_WIDTH_PX),
+                            heightPx = if (botPage.heightPx > 0) botPage.heightPx else (penManager.getLogicalPageHeight(penManager.canvasHeight).takeIf { it > 0 } ?: PagePreviewGeometry.DEFAULT_A4_HEIGHT_PX),
+                        )
+                        mainHandler.post {
+                            val intent = Intent(this, PdfSnipActivity::class.java)
+                                .putExtra(PdfSnipActivity.EXTRA_IMAGE_PATH, file.absolutePath)
+                                .putExtra(PdfSnipActivity.EXTRA_HINT_TEXT, "Snip ${botNb.title} p.${currentPageIdx + 1} → top note")
+                            pdfSnipLauncher.launch(intent)
+                        }
+                    } catch (t: Throwable) {
+                        t.printStackTrace()
+                        mainHandler.post {
+                            snipDropToTopPane = false
+                            launchingExternalActivity = false
+                            resumeRawDrawing(true, true, PenEvent.POPUP_RESUME_PEN_TIME_MS)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun closeBottomSplitNotebook() {
+        val topNb = splitNotebook
+        if (topNb == null) {
+            closeSplitScreen()
+            return
+        }
+        if (lassoMode) exitLassoMode()
+        val targetPageIdx = splitPageIdx
+        saveCurrentPageAsync {
+            saveSplitPageAsync {
+                triggerAutoExportPdfIfNeeded()
+                val refreshedTop = repository.getNotebook(topNb.id) ?: topNb
+                val refreshedTopPages = repository.listPages(refreshedTop.id).ifEmpty { splitPages }.toMutableList()
+                splitRenderGeneration++
+                splitNotebook = null
+                splitPages = mutableListOf()
+                splitPageIdx = 0
+                splitPageImages = mutableListOf()
+                splitPageTapes = mutableListOf()
+                splitPageDirty = false
+                lastEditedTopPane = false
+                lastHoveredTopPane = null
+                binding.splitTopPane.visibility = View.GONE
+                binding.splitBottomPane.visibility = View.GONE
+                binding.txtSplitRatioBadge.visibility = View.GONE
+                penManager.setLogicalPageHeightPx(0)
+
+                notebook = refreshedTop
+                pages = refreshedTopPages
+                currentPageIdx = targetPageIdx.coerceIn(0, pages.lastIndex)
+                currentPageDirty = false
+                notebookModifiedThisSession = false
+
+                syncPageHeaderUi()
+                syncOpenTabsBadge()
+                val excludeViews = collectOverlayExcludeViews()
+                penManager.createObservable()
+                    .map { pm ->
+                        pm.closeSplitPane(excludeViews)
+                        pm
+                    }
+                    .subscribe({
+                        mainHandler.post {
+                            loadPageIntoCanvas(pages[currentPageIdx], null)
+                        }
+                    }, { it.printStackTrace() })
+            }
+        }
+    }
+
     private fun snipFromSplitTopPane() {
         val topNb = splitNotebook ?: return
         val topPage = splitPages.getOrNull(splitPageIdx) ?: return
         if (lassoMode) exitLassoMode()
         snipAskDestination = false // Always drop snipped diagram straight into bottom active notebook!
+        snipDropToTopPane = false
         saveSplitPageAsync {
             if (!topNb.pdfPath.isNullOrBlank() && topPage.pdfPageIndex >= 0) {
                 launchingExternalActivity = true
@@ -5877,6 +6309,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             lastEditedTopPane = false
             lastHoveredTopPane = null
             binding.splitTopPane.visibility = View.GONE
+            binding.splitBottomPane.visibility = View.GONE
+            binding.txtSplitRatioBadge.visibility = View.GONE
             penManager.setLogicalPageHeightPx(0)
             val excludeViews = collectOverlayExcludeViews()
             penManager.createObservable()
@@ -6210,6 +6644,9 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         notebook?.let { nb ->
             binding.txtVerticalNotebookTitle.title = nb.title
             OpenNotebooksManager.openOrUpdate(nb, currentPageIdx, total)
+        }
+        if (binding.splitBottomPane.visibility == View.VISIBLE) {
+            syncBottomSplitHeaderUi()
         }
         refreshSideRailOnEink(binding.btnPageIndicatorContainer)
     }

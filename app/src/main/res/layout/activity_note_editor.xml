@@ -553,6 +553,153 @@
                     android:background="@color/black" />
             </LinearLayout>
 
+            <!-- Draggable Split Screen Divider & Bottom Notebook Control Strip (drag with stylus OR finger!) -->
+            <com.inkcraft.onyx.ui.SplitDividerBarLayout
+                android:id="@+id/split_bottom_pane"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top"
+                android:background="@color/eink_subtle"
+                android:clickable="true"
+                android:focusable="true"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="2dp"
+                    android:background="@color/black" />
+
+                <!-- Centered Grab Grip (drag up/down to resize split; double-tap to reset 50/50) -->
+                <FrameLayout
+                    android:id="@+id/split_drag_grip"
+                    android:layout_width="match_parent"
+                    android:layout_height="10dp">
+
+                    <View
+                        android:layout_width="44dp"
+                        android:layout_height="3dp"
+                        android:layout_gravity="center"
+                        android:background="@drawable/bg_island_active" />
+                </FrameLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="36dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="10dp">
+
+                    <TextView
+                        android:id="@+id/txt_split_bottom_title"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="Bottom Notebook"
+                        android:textColor="@color/black"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <!-- Bottom Notebook Page Controls -->
+                    <ImageButton
+                        android:id="@+id/btn_split_bottom_prev"
+                        android:layout_width="28dp"
+                        android:layout_height="28dp"
+                        android:background="@android:color/transparent"
+                        android:contentDescription="Previous Bottom Page"
+                        android:padding="4dp"
+                        android:src="@drawable/ic_chevron_left"
+                        app:tint="@color/black" />
+
+                    <TextView
+                        android:id="@+id/txt_split_bottom_page"
+                        android:layout_width="wrap_content"
+                        android:layout_height="26dp"
+                        android:background="@drawable/bg_editorial_pill_btn"
+                        android:gravity="center"
+                        android:paddingHorizontal="8dp"
+                        android:text="1 / 1"
+                        android:textColor="@color/black"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <ImageButton
+                        android:id="@+id/btn_split_bottom_next"
+                        android:layout_width="28dp"
+                        android:layout_height="28dp"
+                        android:layout_marginEnd="8dp"
+                        android:background="@android:color/transparent"
+                        android:contentDescription="Next Bottom Page"
+                        android:padding="4dp"
+                        android:src="@drawable/ic_chevron_right"
+                        app:tint="@color/black" />
+
+                    <!-- Snip from Bottom Notebook straight into Top Notebook -->
+                    <TextView
+                        android:id="@+id/btn_split_bottom_snip"
+                        android:layout_width="wrap_content"
+                        android:layout_height="26dp"
+                        android:layout_marginEnd="6dp"
+                        android:background="@drawable/bg_editorial_pill_btn"
+                        android:gravity="center"
+                        android:paddingHorizontal="9dp"
+                        android:text="Snip ↑"
+                        android:textColor="@color/black"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <!-- Swap Top <-> Bottom Notebooks -->
+                    <TextView
+                        android:id="@+id/btn_split_bottom_swap"
+                        android:layout_width="wrap_content"
+                        android:layout_height="26dp"
+                        android:layout_marginEnd="6dp"
+                        android:background="@drawable/bg_island_active"
+                        android:gravity="center"
+                        android:paddingHorizontal="9dp"
+                        android:text="⇅ Swap"
+                        android:textColor="@color/white"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <!-- Close Bottom Notebook (promote Top to fullscreen) -->
+                    <ImageButton
+                        android:id="@+id/btn_split_bottom_close"
+                        android:layout_width="28dp"
+                        android:layout_height="28dp"
+                        android:background="@drawable/bg_editorial_pill_btn"
+                        android:contentDescription="Close Bottom Pane"
+                        android:padding="5dp"
+                        android:src="@drawable/ic_close"
+                        app:tint="@color/black" />
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:background="@color/black" />
+            </com.inkcraft.onyx.ui.SplitDividerBarLayout>
+
+            <!-- Live Monochrome Ratio Indicator Pill while Dragging Split Divider -->
+            <TextView
+                android:id="@+id/txt_split_ratio_badge"
+                android:layout_width="wrap_content"
+                android:layout_height="28dp"
+                android:layout_gravity="top|center_horizontal"
+                android:background="@drawable/bg_island_active"
+                android:clickable="false"
+                android:focusable="false"
+                android:gravity="center"
+                android:paddingHorizontal="14dp"
+                android:text="50% / 50%"
+                android:textColor="@color/white"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+
             <!-- Compact Corner Status Badges (Pen Proximity, Auto-Shape Badge, Zoom Reset Pill) -->
             <LinearLayout
                 android:id="@+id/top_status_cluster"

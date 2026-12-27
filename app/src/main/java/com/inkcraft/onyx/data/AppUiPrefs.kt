@@ -30,6 +30,7 @@ object AppUiPrefs {
     private const val KEY_MEASURED_CANVAS_H = "measured_canvas_height_px"
     private const val KEY_BOOX_GUIDE_SEEN = "boox_optimization_guide_seen"
     private const val KEY_MULTI_FINGER_UNDO = "multi_finger_tap_undo_enabled"
+    private const val KEY_SPLIT_SCREEN_RATIO = "split_screen_divider_ratio"
 
     enum class HighlighterDarkness(val id: String, val label: String, val level: Int) {
         LIGHT("light", "Light", StrokeColor.DARKNESS_LIGHT),
@@ -189,6 +190,20 @@ object AppUiPrefs {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_MULTI_FINGER_UNDO, enabled)
+            .apply()
+    }
+
+    fun getSplitScreenRatio(context: Context): Float {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getFloat(KEY_SPLIT_SCREEN_RATIO, com.inkcraft.onyx.model.SplitScreenGeometry.DEFAULT_RATIO)
+        return com.inkcraft.onyx.model.SplitScreenGeometry.clampRatio(raw)
+    }
+
+    fun setSplitScreenRatio(context: Context, ratio: Float) {
+        val clamped = com.inkcraft.onyx.model.SplitScreenGeometry.clampRatio(ratio)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putFloat(KEY_SPLIT_SCREEN_RATIO, clamped)
             .apply()
     }
 

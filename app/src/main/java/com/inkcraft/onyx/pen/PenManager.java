@@ -23,6 +23,7 @@ import com.inkcraft.onyx.model.PageHistory;
 import com.inkcraft.onyx.model.PageImage;
 import com.inkcraft.onyx.model.PageTemplate;
 import com.inkcraft.onyx.model.ShapeLayerOrder;
+import com.inkcraft.onyx.model.SplitScreenGeometry;
 import com.inkcraft.onyx.model.StudyTape;
 import com.inkcraft.onyx.model.StudyTapeRenderer;
 import com.inkcraft.onyx.model.TemplateRenderer;
@@ -140,10 +141,12 @@ public class PenManager {
     private final Paint pageBreakPillBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pageBreakTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-    // Unified Single-SurfaceView Dual-Pane 50/50 Split Screen state (0ms hardware ink in BOTH halves!)
+    // Unified Single-SurfaceView Dual-Pane Adjustable Split Screen state (0ms hardware ink in BOTH halves!)
     private static final int SPLIT_DIVIDER_HALF_PX = 2;
     private volatile boolean splitModeEnabled = false;
     private volatile int splitTopBarHeightPx = 0;
+    private volatile int splitBottomBarHeightPx = 0;
+    private volatile float splitRatio = SplitScreenGeometry.DEFAULT_RATIO;
     private volatile boolean activeInputOnTopPane = false;
     private List<Shape> splitDrawShape = new ArrayList<>();
     private final PageHistory<Shape> splitPageHistory = new PageHistory<>();
@@ -212,13 +215,21 @@ public class PenManager {
         return splitModeEnabled;
     }
 
+    public float getSplitRatio() {
+        return splitRatio;
+    }
+
     public int getSplitDividerY() {
         int h = getCanvasHeight();
         if (!splitModeEnabled || h <= 0) {
             return 0;
         }
-        int topStart = Math.max(0, splitTopBarHeightPx);
-        return topStart + (h - topStart) / 2;
+        return SplitScreenGeometry.computeDividerY(
+                h,
+                Math.max(0, splitTopBarHeightPx),
+                Math.max(0, splitBottomBarHeightPx),
+                splitRatio,
+                SplitScreenGeometry.DEFAULT_MIN_PANE_HEIGHT_PX);
     }
 
     public boolean isScreenYInTopPane(float screenY) {
@@ -235,11 +246,14 @@ public class PenManager {
             return new Rect(0, 0, w, h);
         }
         int topStart = Math.max(0, splitTopBarHeightPx);
-        int midY = getSplitDividerY();
+        int botBarH = Math.max(0, splitBottomBarHeightPx);
+        int dividerY = getSplitDividerY();
         if (topPane) {
-            return new Rect(0, topStart, w, Math.max(topStart, midY - SPLIT_DIVIDER_HALF_PX));
+            int topBottom = botBarH > 0 ? dividerY : (dividerY - SPLIT_DIVIDER_HALF_PX);
+            return new Rect(0, topStart, w, Math.max(topStart, topBottom));
         }
-        return new Rect(0, Math.min(h, midY + SPLIT_DIVIDER_HALF_PX), w, h);
+        int bottomTop = botBarH > 0 ? (dividerY + botBarH) : (dividerY + SPLIT_DIVIDER_HALF_PX);
+        return new Rect(0, Math.min(h, bottomTop), w, h);
     }
 
     public int getPaneTopY(boolean topPane) {
@@ -1131,10 +1145,16 @@ public class PenManager {
 
     @WorkerThread
     public void updatePageImagesAndRender(@Nullable List<PageImage> images) {
-        synchronized (pageImages) {
-            pageImages.clear();
+        updatePageImagesAndRender(false, images);
+    }
+
+    @WorkerThread
+    public void updatePageImagesAndRender(boolean topPane, @Nullable List<PageImage> images) {
+        List<PageImage> target = (splitModeEnabled && topPane) ? splitPageImages : pageImages;
+        synchronized (target) {
+            target.clear();
             if (images != null) {
-                pageImages.addAll(images);
+                target.addAll(images);
             }
         }
         setRawDrawingRenderEnabled(false);
@@ -1562,8 +1582,35 @@ public class PenManager {
             @Nullable List<PageImage> images,
             int topBarHeightPx,
             @Nullable List<View> excludeViews) {
+        openSplitPaneContent(
+                shapes,
+                template,
+                customTemplateId,
+                pdfPath,
+                pdfPageIndex,
+                images,
+                topBarHeightPx,
+                splitBottomBarHeightPx,
+                splitRatio,
+                excludeViews);
+    }
+
+    @WorkerThread
+    public void openSplitPaneContent(
+            @Nullable List<Shape> shapes,
+            @Nullable PageTemplate template,
+            @Nullable String customTemplateId,
+            @Nullable String pdfPath,
+            int pdfPageIndex,
+            @Nullable List<PageImage> images,
+            int topBarHeightPx,
+            int bottomBarHeightPx,
+            float nextSplitRatio,
+            @Nullable List<View> excludeViews) {
         this.splitModeEnabled = true;
         this.splitTopBarHeightPx = Math.max(0, topBarHeightPx);
+        this.splitBottomBarHeightPx = Math.max(0, bottomBarHeightPx);
+        this.splitRatio = SplitScreenGeometry.clampRatio(nextSplitRatio);
         this.splitPageTemplate = template != null ? template : PageTemplate.BLANK;
         this.splitPageCustomTemplateId = customTemplateId;
         this.splitPdfPath = pdfPath;
@@ -1588,12 +1635,19 @@ public class PenManager {
                 }
             }
         }
+        Rect topRect = getPaneRect(true);
+        if (topRect.width() > 0 && topRect.height() > 0) {
+            this.splitViewportState = splitViewportState.clamped(
+                    topRect.width(),
+                    topRect.height(),
+                    getTotalContentHeight(true));
+        }
         Rect bottomRect = getPaneRect(false);
         if (bottomRect.width() > 0 && bottomRect.height() > 0) {
             this.viewportState = viewportState.clamped(
                     bottomRect.width(),
                     bottomRect.height(),
-                    getLogicalPageHeight(getCanvasHeight()));
+                    getTotalContentHeight(false));
         }
         getRenderContext().eraseArgs = null;
         if (getRenderContext().bitmap != null) {
@@ -1606,12 +1660,58 @@ public class PenManager {
     }
 
     /**
-     * Exits 50/50 Split Screen cleanly back to 100% fullscreen without resizing SurfaceView!
+     * Dynamically updates the Top/Bottom Split Screen divider ratio and control bar heights,
+     * re-clamps both panes' viewports cleanly, re-renders SurfaceView, and refreshes Onyx raw-input
+     * exclude rectangles for the new bar position.
+     */
+    @WorkerThread
+    public void updateSplitLayoutAndRender(
+            float nextSplitRatio,
+            int topBarHeightPx,
+            int bottomBarHeightPx,
+            @Nullable List<View> excludeViews,
+            boolean suppressIntermediatePost) {
+        if (!splitModeEnabled) {
+            return;
+        }
+        this.splitRatio = SplitScreenGeometry.clampRatio(nextSplitRatio);
+        this.splitTopBarHeightPx = Math.max(0, topBarHeightPx);
+        this.splitBottomBarHeightPx = Math.max(0, bottomBarHeightPx);
+        Rect topRect = getPaneRect(true);
+        if (topRect.width() > 0 && topRect.height() > 0) {
+            this.splitViewportState = splitViewportState.clamped(
+                    topRect.width(),
+                    topRect.height(),
+                    getTotalContentHeight(true));
+        }
+        Rect bottomRect = getPaneRect(false);
+        if (bottomRect.width() > 0 && bottomRect.height() > 0) {
+            this.viewportState = viewportState.clamped(
+                    bottomRect.width(),
+                    bottomRect.height(),
+                    getTotalContentHeight(false));
+        }
+        getRenderContext().eraseArgs = null;
+        if (getRenderContext().bitmap != null) {
+            setRawDrawingRenderEnabled(false);
+            redrawAllShapesToBitmap();
+            if (suppressIntermediatePost) {
+                renderToScreenSuppressingIntermediatePost();
+            } else {
+                renderToScreen();
+            }
+        }
+        setExcludeRectViews(excludeViews);
+    }
+
+    /**
+     * Exits Split Screen cleanly back to 100% fullscreen without resizing SurfaceView!
      */
     @WorkerThread
     public void closeSplitPane(@Nullable List<View> excludeViews) {
         this.splitModeEnabled = false;
         this.splitTopBarHeightPx = 0;
+        this.splitBottomBarHeightPx = 0;
         this.activeInputOnTopPane = false;
         this.splitDrawShape.clear();
         this.splitPageHistory.clear();
@@ -2232,8 +2332,17 @@ public class PenManager {
         if (!splitModeEnabled) {
             return;
         }
-        int midY = getSplitDividerY();
-        canvas.drawRect(0f, midY - SPLIT_DIVIDER_HALF_PX, width, midY + SPLIT_DIVIDER_HALF_PX, splitDividerPaint);
+        int dividerY = getSplitDividerY();
+        int botBarH = Math.max(0, splitBottomBarHeightPx);
+        if (botBarH > 0) {
+            Paint clearPaint = new Paint();
+            clearPaint.setColor(Color.WHITE);
+            clearPaint.setStyle(Paint.Style.FILL);
+            canvas.drawRect(0f, dividerY, width, dividerY + botBarH, clearPaint);
+            canvas.drawRect(0f, dividerY, width, dividerY + 2f, splitDividerPaint);
+        } else {
+            canvas.drawRect(0f, dividerY - SPLIT_DIVIDER_HALF_PX, width, dividerY + SPLIT_DIVIDER_HALF_PX, splitDividerPaint);
+        }
     }
 
     @WorkerThread
@@ -2497,6 +2606,7 @@ public class PenManager {
         }
         splitModeEnabled = false;
         splitTopBarHeightPx = 0;
+        splitBottomBarHeightPx = 0;
         activeInputOnTopPane = false;
         splitDrawShape.clear();
         splitPageHistory.clear();
@@ -2827,6 +2937,22 @@ public class PenManager {
             return;
         }
         getTouchHelper().setPenUpRefreshTimeMs(time);
+    }
+
+    /**
+     * Immediately pauses Onyx hardware raw drawing on the calling thread (e.g., on ACTION_DOWN of a
+     * stylus gesture dragging the Split Screen divider bar) so zero stray raw ink leaks when the
+     * stylus moves outside the bar's exclude rectangle.
+     */
+    public void suspendRawDrawingImmediate() {
+        TouchHelper helper = getTouchHelper();
+        if (helper != null) {
+            try {
+                helper.setRawDrawingRenderEnabled(false);
+                helper.setRawDrawingEnabled(false);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     @WorkerThread
