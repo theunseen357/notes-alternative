@@ -546,9 +546,95 @@ class V054FeaturesTest {
             ),
         )
 
-        // Versioned cache keys cleanly bypass stale v0.62 empty rows
-        assertEquals("he:v2", engine.cacheKeyForLanguage(engine.LANG_HE))
-        assertEquals("en-US:v2", engine.cacheKeyForLanguage(engine.LANG_EN))
+        // Versioned cache keys cleanly bypass stale rows across OCR engine upgrades
+        assertEquals("he:v3", engine.cacheKeyForLanguage(engine.LANG_HE))
+        assertEquals("en-US:v3", engine.cacheKeyForLanguage(engine.LANG_EN))
+    }
+
+    // ---- v0.64: Side-by-Side Mixed-Language Word Splitting, Strict Line Separation & Cross-Chunk Multi-Word Search ----
+
+    @Test
+    fun handwritingOcr_splitsSideBySideWordsKeepsStackedLinesSeparateAndMatchesCrossLanguageMultiWord() {
+        val engine = com.inkcraft.onyx.data.HandwritingOcrEngine
+        val pageW = 1754f
+        val pageH = 2480f
+
+        fun rawStroke(l: Float, t: Float, r: Float, b: Float, t0: Long) =
+            com.inkcraft.onyx.data.HandwritingOcrEngine.RawInkStroke(
+                points = listOf(
+                    com.inkcraft.onyx.data.HandwritingOcrEngine.RawInkPoint(l, t, t0),
+                    com.inkcraft.onyx.data.HandwritingOcrEngine.RawInkPoint(r, b, t0 + 25L),
+                ),
+                shapeType = com.inkcraft.onyx.pen.data.ShapeFactory.SHAPE_PENCIL_SCRIBBLE,
+                left = l,
+                top = t,
+                right = r,
+                bottom = b,
+                startTimeMs = t0,
+            )
+
+        // Line 1: two side-by-side words ("hebrewWord" on left + "test" on right, 90px apart)
+        // Line 2: directly underneath with 28px whitespace gap -> MUST NOT merge into Line 1!
+        val strokes = listOf(
+            // Word 1 on Line 1 (x=300..470, y=400..470, letter gaps ~12px)
+            rawStroke(300f, 400f, 345f, 470f, 100L),
+            rawStroke(358f, 402f, 405f, 468f, 200L),
+            rawStroke(418f, 400f, 470f, 470f, 300L),
+            // Word 2 on Line 1 (x=560..710, y=402..472 -> 90px word gap > wordGapPx)
+            rawStroke(560f, 402f, 600f, 472f, 600L),
+            rawStroke(612f, 412f, 652f, 470f, 700L),
+            rawStroke(665f, 400f, 710f, 472f, 800L),
+            // Line 2 directly underneath (y=500..570 -> 28px vertical gap, ZERO overlap with Line 1!)
+            rawStroke(310f, 500f, 360f, 570f, 1200L),
+            rawStroke(374f, 502f, 424f, 568f, 1300L),
+        )
+
+        val chunks = engine.groupStrokesIntoLineChunks(strokes, pageW, pageH)
+        val wordChunks = chunks.filter { !it.isPhraseBackup }
+        val phraseChunks = chunks.filter { it.isPhraseBackup }
+
+        assertEquals("Should split Line 1 into 2 words + Line 2 into 1 word = 3 word chunks", 3, wordChunks.size)
+        assertEquals("Line 1's 2-word segment should also emit 1 phrase backup chunk", 1, phraseChunks.size)
+        assertEquals(3, wordChunks[0].strokes.size)
+        assertEquals(3, wordChunks[1].strokes.size)
+        assertEquals(2, wordChunks[2].strokes.size)
+        assertTrue("Line 2 must stay vertically separated from Line 1", wordChunks[2].normTop > wordChunks[0].normBottom)
+
+        // Serialization round-trip preserves isPhraseBackup flag
+        val heWord = "\u05D1\u05D3\u05D9\u05E7\u05D4" // "bdika"
+        val indexed = listOf(
+            com.inkcraft.onyx.data.HandwritingOcrEngine.IndexedOcrLine(0.17f, 0.16f, 0.27f, 0.19f, listOf(heWord), isPhraseBackup = false),
+            com.inkcraft.onyx.data.HandwritingOcrEngine.IndexedOcrLine(0.32f, 0.16f, 0.41f, 0.19f, listOf("test"), isPhraseBackup = false),
+            com.inkcraft.onyx.data.HandwritingOcrEngine.IndexedOcrLine(0.17f, 0.16f, 0.41f, 0.19f, listOf("$heWord test"), isPhraseBackup = true),
+        )
+        val roundTripped = engine.parseLinesJson(engine.serializeLinesJson(indexed))
+        assertEquals(3, roundTripped.size)
+        assertFalse(roundTripped[0].isPhraseBackup)
+        assertTrue(roundTripped[2].isPhraseBackup)
+
+        // Searching "test" must match the TIGHT word box (0.32..0.41), NOT duplicate with the wider phrase box
+        val singleHit = engine.matchIndexedLines(roundTripped, "test")
+        assertNotNull(singleHit)
+        assertEquals(1, singleHit!!.matchBoxes.size)
+        assertTrue("Highlight box must tightly wrap 'test'", singleHit.matchBoxes[0].left >= 0.30f && singleHit.matchBoxes[0].right <= 0.43f)
+
+        // Cross-language multi-word query ("hebrewWord test") when each language recognized ONLY its own word
+        val separateLangLines = listOf(
+            com.inkcraft.onyx.data.HandwritingOcrEngine.IndexedOcrLine(0.17f, 0.16f, 0.27f, 0.19f, listOf(heWord)),
+            com.inkcraft.onyx.data.HandwritingOcrEngine.IndexedOcrLine(0.32f, 0.16f, 0.41f, 0.19f, listOf("test")),
+        )
+        val multiHit = engine.matchIndexedLines(separateLangLines, "$heWord test")
+        assertNotNull("Cross-language multi-word query must match across separate word chunks", multiHit)
+        assertEquals("Should highlight both matched words", 2, multiHit!!.matchBoxes.size)
+
+        // Script-boundary tokenization splits glued Hebrew+English with 1-char typo + 2-edit long-word fuzzy match
+        val heGluedTypo = "\u05D1\u05D3\u05D9\u05E7\u05EAtest" // 1-char typo in Hebrew glued to "test"
+        val gluedLines = listOf(
+            com.inkcraft.onyx.data.HandwritingOcrEngine.IndexedOcrLine(0.15f, 0.30f, 0.50f, 0.34f, listOf(heGluedTypo)),
+            com.inkcraft.onyx.data.HandwritingOcrEngine.IndexedOcrLine(0.15f, 0.40f, 0.55f, 0.44f, listOf("diferentlal")), // 2 edits from "differential"
+        )
+        assertNotNull("Script-aware tokenizer must fuzzy-match Hebrew word glued to English", engine.matchIndexedLines(gluedLines, heWord))
+        assertNotNull("7+ char technical word must tolerate up to 2 OCR character confusions", engine.matchIndexedLines(gluedLines, "differential"))
     }
 
     // ---- #22: Page Selection Picker Logic & Embedded PDF Bookmarks (/Outlines) ----

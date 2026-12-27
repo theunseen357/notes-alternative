@@ -26,13 +26,13 @@ import kotlin.math.min
  * SQLite cache (`page_ocr_index`) invalidated automatically whenever `page.updatedAt` changes.
  *
  * Key recognition accuracy & reliability safeguards:
- *  - Uses ML Kit's canonical `WritingArea(0, 0)` auto-normalization (`recognizer.recognize(ink)`)
- *    instead of tight ink bounding boxes so letter scale and aspect ratio are never distorted.
- *  - Re-normalizes per-chunk stroke timestamps to clean monotonic milliseconds starting at 0 ms,
- *    preventing Unix-epoch / multi-minute-pause float spikes from confusing ML Kit's RNN.
- *  - Dynamically scales line-band height for both dense lecture notes and large headings/test words.
- *  - Never poisons SQLite cache rows when recognition throws an error, and surfaces concise
- *    diagnostics + per-page recognized-text inspection directly to the Search UI.
+ *  - Strict vertical line-band separation (never merges stacked lines across whitespace) plus
+ *    adaptive horizontal WORD-level segmentation so mixed Hebrew + English words on the same line
+ *    (and words adjacent to diagrams/math) are recognized cleanly without cross-language corruption.
+ *  - Hybrid phrase backup for multi-word same-line segments so wide-spaced words and multi-word
+ *    FST language context are also preserved, while tight word highlight boxes always take priority.
+ *  - Canonical ML Kit `WritingArea(0, 0)` auto-scaling (`recognizer.recognize(ink)`), full top-10
+ *    beam recall, sanitized monotonic relative timestamps, and cross-language multi-word matching.
  */
 object HandwritingOcrEngine {
 
@@ -40,15 +40,15 @@ object HandwritingOcrEngine {
     const val LANG_EN = "en-US"
     val SUPPORTED_LANGUAGES = listOf(LANG_HE, LANG_EN)
 
-    private const val CACHE_FORMAT_VERSION = "v2"
-    private const val MAX_CANDIDATES_PER_LINE = 6
-    private const val MAX_CHUNKS_PER_PAGE = 96
+    private const val CACHE_FORMAT_VERSION = "v3"
+    private const val MAX_CANDIDATES_PER_LINE = 10
+    private const val MAX_CHUNKS_PER_PAGE = 140
     private const val MAX_BOXES_PER_PAGE = 14
-    private const val MIN_POINT_STEP_SQ = 4.0f // 2.0 px decimation keeps Hebrew & cursive loops crisp
+    private const val MIN_POINT_STEP_SQ = 2.25f // 1.5 px decimation keeps tiny Hebrew & cursive loops crisp
     private const val FIRST_CALL_TIMEOUT_SECONDS = 35L
     private const val CHUNK_TIMEOUT_SECONDS = 15L
-    private const val DEFAULT_POINT_STEP_MS = 12L
-    private const val DEFAULT_STROKE_GAP_MS = 160L
+    private const val DEFAULT_POINT_STEP_MS = 10L
+    private const val DEFAULT_STROKE_GAP_MS = 180L
 
     data class RawInkPoint(
         val x: Float,
@@ -76,6 +76,7 @@ object HandwritingOcrEngine {
         val rawTop: Float,
         val rawRight: Float,
         val rawBottom: Float,
+        val isPhraseBackup: Boolean = false,
     )
 
     data class IndexedOcrLine(
@@ -84,6 +85,7 @@ object HandwritingOcrEngine {
         val right: Float,
         val bottom: Float,
         val candidates: List<String>,
+        val isPhraseBackup: Boolean = false,
     )
 
     data class LineMatchResult(
@@ -371,7 +373,6 @@ object HandwritingOcrEngine {
                         }
 
                         if (outcome.fatalInitError) {
-                            // Avoid repeating the same model-initialization failure on every remaining page
                             break
                         }
                     }
@@ -381,42 +382,39 @@ object HandwritingOcrEngine {
             }
         }
 
-        // Match normalized query across cached lines for every page
+        // Match normalized query across combined page chunks (supporting cross-language multi-word queries!)
         val hits = ArrayList<PdfTextSearchEngine.SearchHit>()
         var totalLinesIndexed = 0
         for (page in sortedPages) {
             if (isCancelled?.invoke() == true) {
                 return HandwritingSearchReport(emptyList(), pagesScanned = sortedPages.size, totalLinesIndexed = totalLinesIndexed)
             }
-            val combinedBoxes = ArrayList<PdfTextSearchEngine.MatchBox>()
-            var totalCount = 0
-            var bestSnippet = ""
-
+            val pageAllLines = ArrayList<IndexedOcrLine>()
             for (lang in targetLangs) {
                 val lines = cachesByLang[lang]?.get(page.id).orEmpty()
                 totalLinesIndexed += lines.size
-                if (lines.isEmpty()) continue
-                val matched = matchIndexedLines(lines, normQuery) ?: continue
-                if (bestSnippet.isEmpty()) bestSnippet = matched.snippet
-                totalCount = max(totalCount, matched.matchCount)
-                for (b in matched.matchBoxes) {
-                    if (combinedBoxes.size < MAX_BOXES_PER_PAGE && !hasOverlappingBox(combinedBoxes, b)) {
-                        combinedBoxes += b
-                    }
+                pageAllLines += lines
+            }
+            if (pageAllLines.isEmpty()) continue
+
+            val matched = matchIndexedLines(pageAllLines, normQuery) ?: continue
+            val dedupBoxes = ArrayList<PdfTextSearchEngine.MatchBox>(matched.matchBoxes.size)
+            for (b in matched.matchBoxes) {
+                if (dedupBoxes.size < MAX_BOXES_PER_PAGE && !hasOverlappingBox(dedupBoxes, b)) {
+                    dedupBoxes += b
                 }
             }
-
-            if (combinedBoxes.isNotEmpty()) {
+            if (dedupBoxes.isNotEmpty()) {
                 val pageH = page.heightPx.takeIf { it > 0 }?.toFloat() ?: 2480f
-                val firstAnchorY = (combinedBoxes.first().top * pageH).coerceAtLeast(0f)
+                val firstAnchorY = (dedupBoxes.first().top * pageH).coerceAtLeast(0f)
                 hits += PdfTextSearchEngine.SearchHit(
                     pageIndex = page.pageIndex,
                     pageId = page.id,
-                    matchCount = totalCount.coerceAtLeast(combinedBoxes.size),
-                    snippet = bestSnippet,
+                    matchCount = matched.matchCount.coerceAtLeast(dedupBoxes.size),
+                    snippet = matched.snippet,
                     source = PdfTextSearchEngine.MatchSource.HANDWRITING,
                     anchorY = firstAnchorY,
-                    matchBoxes = combinedBoxes,
+                    matchBoxes = dedupBoxes,
                 )
             }
         }
@@ -430,8 +428,7 @@ object HandwritingOcrEngine {
 
     /**
      * Runs a fresh (uncached) offline OCR pass on a single [page] for all requested [languageTags]
-     * so the user can inspect or copy the exact text recognized on their current page and see any
-     * recognizer error immediately without guesswork.
+     * so the user can inspect or copy the exact words & lines recognized on their current page.
      */
     fun inspectPageHandwritingOcr(
         repository: NoteRepository,
@@ -488,12 +485,13 @@ object HandwritingOcrEngine {
             }
         }
 
+        val wordChunkCount = chunks.count { !it.isPhraseBackup }
         return PageOcrInspection(
             pageIndex = page.pageIndex,
             pageWidthPx = pageW,
             pageHeightPx = pageH,
             rawStrokeCount = rawStrokes.size,
-            textChunkCount = chunks.size,
+            textChunkCount = wordChunkCount,
             linesByLanguage = linesByLang,
             errorsByLanguage = errorsByLang,
         )
@@ -613,6 +611,7 @@ object HandwritingOcrEngine {
                     right = chunk.normRight,
                     bottom = chunk.normBottom,
                     candidates = candidates,
+                    isPhraseBackup = chunk.isPhraseBackup,
                 )
             }
         }
@@ -671,7 +670,8 @@ object HandwritingOcrEngine {
      *    timestamps are missing (e.g. imported geometric/legacy strokes).
      *  - Translates chunk coordinates cleanly to `(0, 0)`.
      *  - Re-indexes timestamps to smooth, strictly-increasing relative milliseconds starting at `0L`
-     *    so Unix-epoch values, missing timestamps, or multi-minute pauses never corrupt temporal RNN features.
+     *    preserving genuine pen velocity slowdowns (`1..200 ms`) and stroke pauses (`20..1200 ms`)
+     *    while preventing Unix-epoch values or multi-minute pauses from corrupting RNN timing.
      */
     internal fun normalizeChunkStrokePoints(
         chunk: StrokeLineChunk,
@@ -702,7 +702,7 @@ object HandwritingOcrEngine {
                 } else {
                     -1L
                 }
-                val gapMs = if (rawGap in 20L..600L) rawGap else DEFAULT_STROKE_GAP_MS
+                val gapMs = if (rawGap in 20L..1200L) rawGap else DEFAULT_STROKE_GAP_MS
                 curNormT += gapMs
             }
 
@@ -714,7 +714,11 @@ object HandwritingOcrEngine {
                 if (!lx.isFinite() || !ly.isFinite()) continue
                 if (normPts.isNotEmpty()) {
                     val rawStep = if (pt.t > 0L && prevRawT > 0L) pt.t - prevRawT else -1L
-                    val stepMs = if (rawStep in 1L..60L) rawStep else DEFAULT_POINT_STEP_MS
+                    val stepMs = when {
+                        rawStep in 1L..200L -> rawStep
+                        rawStep == 0L -> 4L
+                        else -> DEFAULT_POINT_STEP_MS
+                    }
                     curNormT += stepMs
                 }
                 normPts += RawInkPoint(lx, ly, curNormT)
@@ -732,7 +736,7 @@ object HandwritingOcrEngine {
 
     /**
      * Chooses which installed language caches (`he`, `en-US`) should be queried for [rawQuery]
-     * to maximize speed while catching both Hebrew and English handwritten words.
+     * to maximize speed while catching Hebrew, English, and mixed-script handwriting.
      */
     fun chooseLanguagesForQuery(rawQuery: String, installedTags: List<String>): List<String> {
         if (installedTags.isEmpty()) return emptyList()
@@ -757,9 +761,15 @@ object HandwritingOcrEngine {
     }
 
     /**
-     * Segments full-page strokes into clean horizontal text-line chunks suitable for ML Kit Digital Ink,
-     * ignoring highlighters and giant structural dividers/frames, scaling smoothly from dense lecture
-     * writing up to large handwritten headings/test words without shattering tall ascenders/descenders.
+     * Segments full-page strokes into clean WORD-level chunks (plus a phrase-level backup for
+     * multi-word same-line segments) suitable for ML Kit Digital Ink:
+     *  1. Filters highlighters, horizontal rules, page borders, and giant outlier diagram boxes.
+     *  2. Clusters vertical lines strictly by genuine vertical overlap (so stacked lines never
+     *     merge across whitespace), then attaches small dots/diacritics/crossbars to nearby bands.
+     *  3. Splits each line horizontally into individual words on adaptive word gaps (isolating
+     *     mixed Hebrew + English words such as `hebrewWord test` or text next to diagrams).
+     *  4. Appends an optional `isPhraseBackup = true` chunk per multi-word line segment (2..6 words)
+     *     so wide-spaced single words and multi-word FST context are never lost.
      */
     fun groupStrokesIntoLineChunks(
         strokes: List<RawInkStroke>,
@@ -769,39 +779,64 @@ object HandwritingOcrEngine {
         if (strokes.isEmpty() || pageWidthPx <= 1f || pageHeightPx <= 1f) return emptyList()
 
         // 1. Filter out highlighters & giant structural dividers/frames
-        val textStrokes = strokes.filter { s ->
+        val initialFiltered = strokes.filter { s ->
             if (s.shapeType == ShapeFactory.SHAPE_MARKER_SCRIBBLE) return@filter false
             val nw = (s.right - s.left) / pageWidthPx
             val nh = (s.bottom - s.top) / pageHeightPx
             val isWideRule = nw > 0.65f && nh < 0.018f
             val isTallMargin = nh > 0.55f && nw < 0.025f
-            val isGiantFrame = nw > 0.55f && nh > 0.35f
+            val isGiantFrame = nw > 0.50f && nh > 0.30f
             !isWideRule && !isTallMargin && !isGiantFrame
         }
-        if (textStrokes.isEmpty()) return emptyList()
+        if (initialFiltered.isEmpty()) return emptyList()
 
-        // 2. Estimate typical character height from normalized stroke heights (handles dense notes & large headings)
+        // 2. Estimate typical character height and filter isolated giant diagram/box outliers
+        //    (only when normal text strokes exist so a big single test word is never discarded)
+        val rawNormHeights = initialFiltered
+            .map { ((it.bottom - it.top) / pageHeightPx).coerceAtLeast(0.004f) }
+            .sorted()
+        val prelimMedianH = rawNormHeights[rawNormHeights.size / 2].coerceIn(0.012f, 0.20f)
+        val nonOutliers = initialFiltered.filter { s ->
+            val nw = (s.right - s.left) / pageWidthPx
+            val nh = (s.bottom - s.top) / pageHeightPx
+            val isGiantDiagram = nh > max(prelimMedianH * 4.5f, 0.25f) ||
+                (nw > 0.45f && nh > max(prelimMedianH * 2.5f, 0.14f))
+            !isGiantDiagram
+        }
+        val textStrokes = if (nonOutliers.size >= 2) nonOutliers else initialFiltered
+
         val normHeights = textStrokes
             .map { ((it.bottom - it.top) / pageHeightPx).coerceAtLeast(0.004f) }
             .sorted()
-        val medianH = normHeights[normHeights.size / 2].coerceIn(0.014f, 0.22f)
-        val lineCenterTol = max(medianH * 0.90f, 0.018f)
-        val maxLineSpan = max(medianH * 3.2f, 0.11f).coerceAtMost(0.38f)
-        val colGapThreshold = max(medianH * 3.8f, 0.14f).coerceAtMost(0.42f)
+        val medianH = normHeights[normHeights.size / 2].coerceIn(0.012f, 0.20f)
 
-        // 3. Cluster into vertical lines
+        // 3. Strict vertical line clustering: process main body strokes first, then small marks
         data class LineBand(
             val strokes: MutableList<RawInkStroke>,
             var top: Float,
             var bottom: Float,
+            var left: Float,
+            var right: Float,
         )
 
-        val sortedByY = textStrokes.sortedBy { (it.top + it.bottom) * 0.5f }
-        val bands = ArrayList<LineBand>()
+        val bodyStrokes = ArrayList<RawInkStroke>(textStrokes.size)
+        val smallMarks = ArrayList<RawInkStroke>()
+        for (s in textStrokes) {
+            val sH = (s.bottom - s.top) / pageHeightPx
+            val sW = (s.right - s.left) / pageWidthPx
+            if (sH < medianH * 0.40f && sW < max(medianH * 1.6f, 0.055f)) {
+                smallMarks += s
+            } else {
+                bodyStrokes += s
+            }
+        }
 
-        for (s in sortedByY) {
+        val bands = ArrayList<LineBand>()
+        for (s in bodyStrokes.sortedBy { (it.top + it.bottom) * 0.5f }) {
             val sTop = s.top / pageHeightPx
             val sBot = s.bottom / pageHeightPx
+            val sLeft = s.left / pageWidthPx
+            val sRight = s.right / pageWidthPx
             val sCy = (sTop + sBot) * 0.5f
             val sH = (sBot - sTop).coerceAtLeast(0.004f)
 
@@ -812,12 +847,16 @@ object HandwritingOcrEngine {
                 val bCy = (b.top + b.bottom) * 0.5f
                 val overlap = min(b.bottom, sBot) - max(b.top, sTop)
                 val minH = min(sH, bH)
+                val maxH = max(sH, bH)
                 val mergedTop = min(b.top, sTop)
                 val mergedBot = max(b.bottom, sBot)
-                val allowedSpan = max(maxLineSpan, max(sH, bH) * 1.75f).coerceAtMost(0.42f)
-                val spanOk = (mergedBot - mergedTop) <= allowedSpan
+                val allowedSpan = max(medianH * 2.6f, maxH * 1.65f).coerceAtMost(0.32f)
                 val dist = abs(sCy - bCy)
-                val sameBand = spanOk && (overlap >= minH * 0.28f || dist <= lineCenterTol)
+                val maxCenterDist = max(medianH * 0.78f, maxH * 0.62f)
+                // Require genuine vertical overlap so two stacked lines never merge across whitespace
+                val sameBand = (mergedBot - mergedTop) <= allowedSpan &&
+                    overlap >= minH * 0.20f &&
+                    dist <= maxCenterDist
                 if (sameBand && dist < bestDist) {
                     bestDist = dist
                     bestBand = b
@@ -827,88 +866,245 @@ object HandwritingOcrEngine {
                 bestBand.strokes += s
                 bestBand.top = min(bestBand.top, sTop)
                 bestBand.bottom = max(bestBand.bottom, sBot)
+                bestBand.left = min(bestBand.left, sLeft)
+                bestBand.right = max(bestBand.right, sRight)
             } else {
-                bands += LineBand(mutableListOf(s), sTop, sBot)
+                bands += LineBand(mutableListOf(s), sTop, sBot, sLeft, sRight)
             }
         }
 
-        // 4. Split each vertical band horizontally on wide column/margin gaps
-        val chunks = ArrayList<StrokeLineChunk>(bands.size)
-        for (band in bands.sortedBy { it.top }) {
-            val byX = band.strokes.sortedBy { it.left }
-            val subGroups = ArrayList<MutableList<RawInkStroke>>()
-            var curGroup = mutableListOf(byX[0])
-            var curMaxRight = byX[0].right / pageWidthPx
-            for (i in 1 until byX.size) {
-                val s = byX[i]
-                val sLeft = s.left / pageWidthPx
-                val sRight = s.right / pageWidthPx
-                if (sLeft - curMaxRight > colGapThreshold) {
-                    subGroups += curGroup
-                    curGroup = mutableListOf(s)
-                    curMaxRight = sRight
-                } else {
-                    curGroup += s
-                    if (sRight > curMaxRight) curMaxRight = sRight
+        // Attach dots, apostrophes, hyphens, and short crossbars to the nearest compatible band
+        val markVertMargin = max(medianH * 0.65f, 0.016f)
+        val markHorizMargin = max(medianH * 1.8f, 0.045f)
+        for (m in smallMarks) {
+            val mTop = m.top / pageHeightPx
+            val mBot = m.bottom / pageHeightPx
+            val mLeft = m.left / pageWidthPx
+            val mRight = m.right / pageWidthPx
+            val mCy = (mTop + mBot) * 0.5f
+
+            var bestBand: LineBand? = null
+            var bestScore = Float.MAX_VALUE
+            for (b in bands) {
+                val vGap = when {
+                    mBot < b.top -> b.top - mBot
+                    mTop > b.bottom -> mTop - b.bottom
+                    else -> 0f
+                }
+                if (vGap > markVertMargin) continue
+                // Find horizontal proximity to any stroke already in the band
+                var minXGap = Float.MAX_VALUE
+                for (bs in b.strokes) {
+                    val bsL = bs.left / pageWidthPx
+                    val bsR = bs.right / pageWidthPx
+                    val xGap = when {
+                        mRight < bsL -> bsL - mRight
+                        mLeft > bsR -> mLeft - bsR
+                        else -> 0f
+                    }
+                    if (xGap < minXGap) minXGap = xGap
+                }
+                if (minXGap > markHorizMargin) continue
+                val score = vGap * 2f + minXGap + abs(mCy - (b.top + b.bottom) * 0.5f) * 0.25f
+                if (score < bestScore) {
+                    bestScore = score
+                    bestBand = b
                 }
             }
-            subGroups += curGroup
+            if (bestBand != null) {
+                bestBand.strokes += m
+                bestBand.left = min(bestBand.left, mLeft)
+                bestBand.right = max(bestBand.right, mRight)
+            } else {
+                bands += LineBand(mutableListOf(m), mTop, mBot, mLeft, mRight)
+            }
+        }
 
-            for (grp in subGroups) {
-                if (chunks.size >= MAX_CHUNKS_PER_PAGE) break
-                val hasMeaningfulTimes = grp.any { it.startTimeMs > 0L } &&
-                    grp.map { it.startTimeMs }.distinct().size > 1
-                val ordered = if (hasMeaningfulTimes) {
-                    grp.sortedBy { it.startTimeMs }
+        // 4. Split each vertical band into columns -> individual WORD chunks + phrase-backup chunks
+        val chunks = ArrayList<StrokeLineChunk>(bands.size * 3)
+        for (band in bands.sortedBy { it.top }) {
+            val byX = band.strokes.sortedBy { it.left }
+            val lineHeightsPx = byX.map { (it.bottom - it.top).coerceAtLeast(4f) }.sorted()
+            val lineCharHPx = lineHeightsPx[lineHeightsPx.size / 2]
+                .coerceIn(pageHeightPx * 0.012f, pageHeightPx * 0.18f)
+
+            // Word gap threshold scales with character height on this exact line:
+            // keeps letters inside Hebrew/English words unified while cleanly splitting side-by-side words.
+            val wordGapPx = max(lineCharHPx * 0.68f, pageWidthPx * 0.022f)
+                .coerceAtMost(pageWidthPx * 0.16f)
+            val colGapPx = max(lineCharHPx * 3.8f, pageWidthPx * 0.14f)
+                .coerceAtMost(pageWidthPx * 0.42f)
+
+            // First split into wide horizontal column segments
+            val columnSegments = ArrayList<MutableList<RawInkStroke>>()
+            var curCol = mutableListOf(byX[0])
+            var curColRight = byX[0].right
+            for (i in 1 until byX.size) {
+                val s = byX[i]
+                if (s.left - curColRight > colGapPx) {
+                    columnSegments += curCol
+                    curCol = mutableListOf(s)
+                    curColRight = s.right
                 } else {
-                    grp
+                    curCol += s
+                    if (s.right > curColRight) curColRight = s.right
                 }
-                var rL = Float.MAX_VALUE
-                var rT = Float.MAX_VALUE
-                var rR = -Float.MAX_VALUE
-                var rB = -Float.MAX_VALUE
-                for (s in ordered) {
-                    if (s.left < rL) rL = s.left
-                    if (s.top < rT) rT = s.top
-                    if (s.right > rR) rR = s.right
-                    if (s.bottom > rB) rB = s.bottom
+            }
+            columnSegments += curCol
+
+            for (colStrokes in columnSegments) {
+                if (chunks.size >= MAX_CHUNKS_PER_PAGE) break
+
+                // Split this column segment into individual word clusters
+                val wordGroups = ArrayList<MutableList<RawInkStroke>>()
+                var curWord = mutableListOf(colStrokes[0])
+                var curWordRight = colStrokes[0].right
+                for (i in 1 until colStrokes.size) {
+                    val s = colStrokes[i]
+                    val gapPx = s.left - curWordRight
+                    if (gapPx > wordGapPx) {
+                        wordGroups += curWord
+                        curWord = mutableListOf(s)
+                        curWordRight = s.right
+                    } else {
+                        curWord += s
+                        if (s.right > curWordRight) curWordRight = s.right
+                    }
                 }
-                chunks += StrokeLineChunk(
-                    strokes = ordered,
-                    normLeft = (rL / pageWidthPx).coerceIn(0f, 1f),
-                    normTop = (rT / pageHeightPx).coerceIn(0f, 1f),
-                    normRight = (rR / pageWidthPx).coerceIn(0f, 1f),
-                    normBottom = (rB / pageHeightPx).coerceIn(0f, 1f),
-                    rawLeft = rL,
-                    rawTop = rT,
-                    rawRight = rR,
-                    rawBottom = rB,
-                )
+                wordGroups += curWord
+
+                // Emit every individual word chunk (exact word recognition + pixel-tight highlight boxes)
+                for (wg in wordGroups) {
+                    if (chunks.size >= MAX_CHUNKS_PER_PAGE) break
+                    chunks += buildChunkFromStrokes(wg, pageWidthPx, pageHeightPx, isPhraseBackup = false)
+                }
+
+                // When a segment has 2..6 words, also emit a phrase-backup chunk so wide-spaced words
+                // or multi-word same-language FST context still get recognized cleanly.
+                if (wordGroups.size in 2..6 &&
+                    colStrokes.size <= 90 &&
+                    chunks.size < MAX_CHUNKS_PER_PAGE
+                ) {
+                    chunks += buildChunkFromStrokes(colStrokes, pageWidthPx, pageHeightPx, isPhraseBackup = true)
+                }
             }
         }
         return chunks
     }
 
+    private fun buildChunkFromStrokes(
+        grp: List<RawInkStroke>,
+        pageWidthPx: Float,
+        pageHeightPx: Float,
+        isPhraseBackup: Boolean,
+    ): StrokeLineChunk {
+        val hasMeaningfulTimes = grp.any { it.startTimeMs > 0L } &&
+            grp.map { it.startTimeMs }.distinct().size > 1
+        val ordered = if (hasMeaningfulTimes) {
+            grp.sortedBy { it.startTimeMs }
+        } else {
+            grp
+        }
+        var rL = Float.MAX_VALUE
+        var rT = Float.MAX_VALUE
+        var rR = -Float.MAX_VALUE
+        var rB = -Float.MAX_VALUE
+        for (s in ordered) {
+            if (s.left < rL) rL = s.left
+            if (s.top < rT) rT = s.top
+            if (s.right > rR) rR = s.right
+            if (s.bottom > rB) rB = s.bottom
+        }
+        return StrokeLineChunk(
+            strokes = ordered,
+            normLeft = (rL / pageWidthPx).coerceIn(0f, 1f),
+            normTop = (rT / pageHeightPx).coerceIn(0f, 1f),
+            normRight = (rR / pageWidthPx).coerceIn(0f, 1f),
+            normBottom = (rB / pageHeightPx).coerceIn(0f, 1f),
+            rawLeft = rL,
+            rawTop = rT,
+            rawRight = rR,
+            rawBottom = rB,
+            isPhraseBackup = isPhraseBackup,
+        )
+    }
+
     /**
-     * Matches [rawQuery] against a page's [IndexedOcrLine] list using:
-     *  1. Exact normalized substring across all top-K candidates
-     *  2. Hebrew final/non-final letter folding (kaf, mem, nun, pe, tsadi)
-     *  3. Space-collapsed matching for single-word queries (>= 3 chars) split by OCR spacing
-     *  4. 1-character Levenshtein fuzzy token tolerance (for queries >= 4 chars)
+     * Matches [rawQuery] against a page's [IndexedOcrLine] list:
+     *  - Prioritizes tight word-level chunks over wider phrase backups so highlight boxes tightly
+     *    wrap the matched word.
+     *  - Supports exact substring, Hebrew final/non-final folding, space-collapsed matching,
+     *    script-boundary tokenization (splitting glued Hebrew+English tokens), 1-edit fuzzy matching
+     *    for words >= 4 chars, 2-edit fuzzy matching for long words >= 7 chars, AND cross-chunk /
+     *    cross-language multi-word queries (e.g. searching `"hebrewWord test"`).
      */
     fun matchIndexedLines(lines: List<IndexedOcrLine>, rawQuery: String): LineMatchResult? {
         val normQuery = PdfTextSearchEngine.normalizeForSearch(rawQuery)
         if (normQuery.isEmpty() || lines.isEmpty()) return null
+
+        // Sort tighter word chunks ahead of wider phrase backups so tight word boxes always win
+        val orderedLines = lines.sortedWith(
+            compareBy<IndexedOcrLine> { it.isPhraseBackup }
+                .thenBy { it.right - it.left },
+        )
+
+        val direct = matchSingleNeedleAcrossLines(orderedLines, normQuery)
+        if (direct != null) return direct
+
+        // Multi-word query fallback: match each word independently across the page's chunks/languages
+        // so queries like "hebrewWord test" or multi-word phrases split across chunks still hit!
+        val terms = normQuery.split(' ').filter { it.isNotEmpty() }
+        if (terms.size >= 2) {
+            val combinedBoxes = ArrayList<PdfTextSearchEngine.MatchBox>()
+            val snippets = ArrayList<String>(terms.size)
+            for (term in terms) {
+                val termHit = matchSingleNeedleAcrossLines(orderedLines, term) ?: return null
+                if (termHit.snippet.isNotEmpty()) snippets += termHit.snippet
+                for (b in termHit.matchBoxes) {
+                    if (combinedBoxes.size < MAX_BOXES_PER_PAGE && !hasOverlappingBox(combinedBoxes, b)) {
+                        combinedBoxes += b
+                    }
+                }
+            }
+            if (combinedBoxes.isNotEmpty()) {
+                return LineMatchResult(
+                    matchCount = terms.size,
+                    snippet = snippets.distinct().joinToString("  •  "),
+                    matchBoxes = combinedBoxes,
+                )
+            }
+        }
+        return null
+    }
+
+    private fun matchSingleNeedleAcrossLines(
+        orderedLines: List<IndexedOcrLine>,
+        normQuery: String,
+    ): LineMatchResult? {
         val queryIsRtl = containsRtl(normQuery)
         val foldedQuery = if (queryIsRtl) foldHebrewFinals(normQuery) else normQuery
         val singleWord = !normQuery.contains(' ')
+        val maxFuzzyEdits = when {
+            !singleWord -> 0
+            normQuery.length >= 7 -> 2
+            normQuery.length >= 4 -> 1
+            else -> 0
+        }
 
         val boxes = ArrayList<PdfTextSearchEngine.MatchBox>()
         var totalMatches = 0
         var firstSnippet = ""
 
-        for (line in lines) {
+        for (line in orderedLines) {
             if (boxes.size >= MAX_BOXES_PER_PAGE) break
+            // Skip phrase backup if a tight word-level match already sits inside this phrase's bounds
+            if (line.isPhraseBackup && hasOverlappingBox(
+                    boxes,
+                    PdfTextSearchEngine.MatchBox(line.left, line.top, line.right, line.bottom),
+                )
+            ) {
+                continue
+            }
             var matchedSpan: Pair<Int, Int>? = null
             var matchedNormCand = ""
 
@@ -923,7 +1119,7 @@ object HandwritingOcrEngine {
                 }
             }
 
-            // Pass 1.5: Hebrew final-letter tolerant exact match (e.g. final mem vs mem)
+            // Pass 1.5: Hebrew final-letter tolerant exact match (kaf, mem, nun, pe, tsadi)
             if (matchedSpan == null && queryIsRtl) {
                 for (cand in line.candidates) {
                     val normCand = PdfTextSearchEngine.normalizeForSearch(cand)
@@ -950,40 +1146,37 @@ object HandwritingOcrEngine {
                 }
             }
 
-            // Pass 2: 1-character fuzzy word match for messy handwriting (queries >= 4 chars)
-            if (matchedSpan == null && normQuery.length >= 4 && singleWord) {
+            // Pass 2: Script-aware fuzzy token match (1 edit for >=4 chars, 2 edits for >=7 chars)
+            if (matchedSpan == null && maxFuzzyEdits > 0) {
                 outer@ for (cand in line.candidates) {
                     val normCand = PdfTextSearchEngine.normalizeForSearch(cand)
-                    var pos = 0
-                    while (pos < normCand.length) {
-                        while (pos < normCand.length && !normCand[pos].isLetterOrDigit()) pos++
-                        val start = pos
-                        while (pos < normCand.length && normCand[pos].isLetterOrDigit()) pos++
-                        if (pos > start) {
-                            val token = normCand.substring(start, pos)
-                            val cmpToken = if (queryIsRtl) foldHebrewFinals(token) else token
-                            if (abs(cmpToken.length - foldedQuery.length) <= 1 &&
-                                isWithinEditDistanceOne(cmpToken, foldedQuery)
-                            ) {
-                                matchedSpan = start to pos
-                                matchedNormCand = normCand
-                                break@outer
-                            }
+                    for ((start, end) in extractScriptAwareTokenSpans(normCand)) {
+                        val token = normCand.substring(start, end)
+                        val cmpToken = if (queryIsRtl) foldHebrewFinals(token) else token
+                        if (abs(cmpToken.length - foldedQuery.length) <= maxFuzzyEdits &&
+                            isWithinEditDistance(cmpToken, foldedQuery, maxFuzzyEdits)
+                        ) {
+                            matchedSpan = start to end
+                            matchedNormCand = normCand
+                            break@outer
                         }
                     }
                 }
             }
 
             if (matchedSpan != null && matchedNormCand.isNotEmpty()) {
-                totalMatches++
-                if (firstSnippet.isEmpty()) firstSnippet = matchedNormCand
                 val box = projectWordSpanToLineBox(
                     line = line,
                     normLine = matchedNormCand,
                     matchStart = matchedSpan.first,
                     matchEnd = matchedSpan.second,
                 )
-                boxes += box
+                // Suppress redundant wider phrase boxes when a tight word box already covers this word
+                if (!hasOverlappingBox(boxes, box)) {
+                    totalMatches++
+                    if (firstSnippet.isEmpty()) firstSnippet = matchedNormCand
+                    boxes += box
+                }
             }
         }
 
@@ -993,6 +1186,43 @@ object HandwritingOcrEngine {
             snippet = firstSnippet,
             matchBoxes = boxes,
         )
+    }
+
+    /**
+     * Tokenizes [s] into contiguous spans of letters/digits while ALSO splitting across
+     * script boundaries (RTL Hebrew vs Latin vs Digits) so glued OCR output like `"hebrewtest"`
+     * yields separate tokens cleanly for fuzzy matching.
+     */
+    internal fun extractScriptAwareTokenSpans(s: String): List<Pair<Int, Int>> {
+        if (s.isEmpty()) return emptyList()
+        val spans = ArrayList<Pair<Int, Int>>()
+        var i = 0
+        val n = s.length
+        while (i < n) {
+            val cat = charScriptCategory(s[i])
+            if (cat == 0) {
+                i++
+                continue
+            }
+            val start = i
+            i++
+            while (i < n && charScriptCategory(s[i]) == cat) {
+                i++
+            }
+            spans += (start to i)
+        }
+        return spans
+    }
+
+    private fun charScriptCategory(ch: Char): Int {
+        val c = ch.code
+        return when {
+            c in 0x0590..0x05FF || c in 0x0600..0x06FF -> 1 // RTL
+            ch in 'a'..'z' || ch in 'A'..'Z' -> 2           // Latin
+            ch.isDigit() -> 3                               // Digit
+            ch.isLetter() -> 4                              // Other letter
+            else -> 0                                       // Separator / punctuation
+        }
     }
 
     internal fun foldHebrewFinals(s: String): String {
@@ -1105,17 +1335,45 @@ object HandwritingOcrEngine {
         return edits <= 1
     }
 
+    internal fun isWithinEditDistance(a: String, b: String, maxEdits: Int): Boolean {
+        if (maxEdits <= 0) return a == b
+        if (maxEdits == 1) return isWithinEditDistanceOne(a, b)
+        val la = a.length
+        val lb = b.length
+        if (abs(la - lb) > maxEdits) return false
+        var prev = IntArray(lb + 1) { it }
+        var cur = IntArray(lb + 1)
+        for (i in 1..la) {
+            cur[0] = i
+            var rowMin = cur[0]
+            val ca = a[i - 1]
+            for (j in 1..lb) {
+                val cost = if (ca == b[j - 1]) 0 else 1
+                val v = min(min(cur[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost)
+                cur[j] = v
+                if (v < rowMin) rowMin = v
+            }
+            if (rowMin > maxEdits) return false
+            val tmp = prev
+            prev = cur
+            cur = tmp
+        }
+        return prev[lb] <= maxEdits
+    }
+
     private fun hasOverlappingBox(
         existing: List<PdfTextSearchEngine.MatchBox>,
         candidate: PdfTextSearchEngine.MatchBox,
     ): Boolean {
+        val candArea = max(0.00001f, (candidate.right - candidate.left) * (candidate.bottom - candidate.top))
         for (b in existing) {
             val ix = min(b.right, candidate.right) - max(b.left, candidate.left)
             val iy = min(b.bottom, candidate.bottom) - max(b.top, candidate.top)
             if (ix > 0f && iy > 0f) {
                 val inter = ix * iy
-                val area = max(0.00001f, (candidate.right - candidate.left) * (candidate.bottom - candidate.top))
-                if (inter / area >= 0.6f) return true
+                val existingArea = max(0.00001f, (b.right - b.left) * (b.bottom - b.top))
+                val minArea = min(candArea, existingArea)
+                if (inter / minArea >= 0.55f) return true
             }
         }
         return false
@@ -1138,7 +1396,11 @@ object HandwritingOcrEngine {
             sb.append(formatCoord(line.left)).append(',')
                 .append(formatCoord(line.top)).append(',')
                 .append(formatCoord(line.right)).append(',')
-                .append(formatCoord(line.bottom)).append('\t')
+                .append(formatCoord(line.bottom))
+            if (line.isPhraseBackup) {
+                sb.append(",1")
+            }
+            sb.append('\t')
             for ((idx, c) in line.candidates.withIndex()) {
                 if (idx > 0) sb.append('\u001F')
                 sb.append(c.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ').replace('\u001F', ' '))
@@ -1156,17 +1418,18 @@ object HandwritingOcrEngine {
             val tab = row.indexOf('\t')
             if (tab <= 0) continue
             val coords = row.substring(0, tab).split(',')
-            if (coords.size != 4) continue
+            if (coords.size < 4) continue
             val l = coords[0].toFloatOrNull() ?: continue
             val t = coords[1].toFloatOrNull() ?: continue
             val r = coords[2].toFloatOrNull() ?: continue
             val b = coords[3].toFloatOrNull() ?: continue
+            val isPhrase = coords.size >= 5 && coords[4] == "1"
             val cands = row.substring(tab + 1)
                 .split('\u001F')
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
             if (cands.isNotEmpty()) {
-                out += IndexedOcrLine(l, t, r, b, cands)
+                out += IndexedOcrLine(l, t, r, b, cands, isPhraseBackup = isPhrase)
             }
         }
         return out

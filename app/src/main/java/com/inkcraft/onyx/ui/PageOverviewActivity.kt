@@ -782,7 +782,7 @@ class PageOverviewActivity : AppCompatActivity() {
         val copyLines = ArrayList<String>()
         sb.append("Canvas: ${inspection.pageWidthPx.toInt()}x${inspection.pageHeightPx.toInt()} px")
             .append("  •  Strokes: ${inspection.rawStrokeCount}")
-            .append("  •  Detected text lines: ${inspection.textChunkCount}\n")
+            .append("  •  Detected words: ${inspection.textChunkCount}\n")
 
         if (inspection.rawStrokeCount == 0) {
             sb.append("\nNo handwritten strokes are saved on this page.")
@@ -805,15 +805,32 @@ class PageOverviewActivity : AppCompatActivity() {
                         sb.append("(No text recognized)\n")
                     }
                 } else {
-                    lines.forEachIndexed { idx, line ->
+                    val wordEntries = lines.filter { !it.isPhraseBackup }
+                    val phraseEntries = lines.filter { it.isPhraseBackup }
+                    val seenTop = HashSet<String>()
+                    wordEntries.forEachIndexed { idx, line ->
                         val top = line.candidates.firstOrNull().orEmpty()
-                        val alts = line.candidates.drop(1).take(2)
+                        val alts = line.candidates.drop(1).take(3)
                         sb.append("${idx + 1}. $top")
                         if (alts.isNotEmpty()) {
                             sb.append("  [alt: ${alts.joinToString(" | ")}]")
                         }
                         sb.append("\n")
-                        if (top.isNotEmpty()) copyLines += top
+                        if (top.isNotEmpty()) {
+                            seenTop += top
+                            copyLines += top
+                        }
+                    }
+                    for (line in phraseEntries) {
+                        val top = line.candidates.firstOrNull().orEmpty()
+                        if (top.isNotEmpty() && top !in seenTop) {
+                            val alts = line.candidates.drop(1).take(2)
+                            sb.append("  [line] $top")
+                            if (alts.isNotEmpty()) {
+                                sb.append("  [alt: ${alts.joinToString(" | ")}]")
+                            }
+                            sb.append("\n")
+                        }
                     }
                 }
             }
