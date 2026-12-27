@@ -48,8 +48,8 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="com.inkcraft.onyx" android:pathPrefix="/oauth2redirect" />
-                <data android:scheme="com.inkcraft.onyx" android:host="oauth2redirect" />
+                <data android:scheme="${applicationId}" android:pathPrefix="/oauth2redirect" />
+                <data android:scheme="${applicationId}" android:host="oauth2redirect" />
             </intent-filter>
         </activity>
 

@@ -68,4 +68,13 @@ class BackupSettingsCodecTest {
         assertTrue(BackupSettingsCodec.deserialize("{}").isEmpty())
         assertTrue(BackupSettingsCodec.deserialize("not json at all").isEmpty())
     }
+
+    @Test
+    fun applicationIdAndOauthRedirectUseTrademarkFreePackageId() {
+        assertEquals("com.notesalternative.app", com.inkcraft.onyx.net.GoogleDriveAuthManager.APP_PACKAGE)
+        assertEquals(
+            "com.notesalternative.app:/oauth2redirect",
+            com.inkcraft.onyx.net.GoogleDriveAuthManager.ANDROID_REDIRECT_URI,
+        )
+    }
 }

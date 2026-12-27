@@ -17,15 +17,15 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.inkcraft.onyx"
+        applicationId = "com.notesalternative.app"
         minSdk = 26
         // Modern targetSdk (34 / Android 14) with early HiddenApiBypass in attachBaseContext()
         // so Onyx SDK works at full zero-latency speed without older-SDK install security warnings.
         targetSdk = 34
         // 0.X versioning scheme: 0.1 -> versionCode 101, 0.4 -> 104, 0.11 -> 111, 0.103 -> 203
         // (always > 10 so in-place upgrades over earlier builds work seamlessly without uninstalling)
-        versionCode = 183
-        versionName = "0.83"
+        versionCode = 184
+        versionName = "0.84"
 
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a")

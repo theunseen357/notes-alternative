@@ -2,6 +2,7 @@ package com.inkcraft.onyx.net
 
 import android.content.Context
 import android.net.Uri
+import com.inkcraft.onyx.BuildConfig
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -21,7 +22,7 @@ import java.util.Base64
  * Zero-dependency OAuth 2.0 + PKCE (`S256`) authentication manager for Google Drive (`drive.file` scope).
  *
  * Works seamlessly on Boox E-Ink tablets (even without Google Play Services) via two modes:
- *  - **Android Custom URI Scheme** (`com.inkcraft.onyx:/oauth2redirect`): requires ONLY an Android
+ *  - **Android Custom URI Scheme** (`com.notesalternative.app:/oauth2redirect`): requires ONLY an Android
  *    OAuth Client ID (with Custom URI Scheme enabled in Google Cloud Console) and ZERO client secret.
  *  - **Desktop Loopback** (`http://127.0.0.1:<ephemeralPort>/oauth2callback`): engaged automatically
  *    when the user supplies a Desktop OAuth Client Secret, catching the redirect in-app via an
@@ -32,9 +33,9 @@ import java.util.Base64
  */
 object GoogleDriveAuthManager {
 
-    const val APP_PACKAGE = "com.inkcraft.onyx"
+    val APP_PACKAGE: String = BuildConfig.APPLICATION_ID
     const val APP_SIGNING_SHA1 = "3C:D0:FE:22:B2:44:38:A7:44:0F:C1:1C:23:75:7D:FD:95:D2:9F:66"
-    const val ANDROID_REDIRECT_URI = "com.inkcraft.onyx:/oauth2redirect"
+    val ANDROID_REDIRECT_URI: String = "${BuildConfig.APPLICATION_ID}:/oauth2redirect"
     const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
 
     private const val AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
