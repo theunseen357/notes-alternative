@@ -1540,6 +1540,65 @@ object AutoShapeRecognizer {
         return out
     }
 
+    /**
+     * Moves either the start endpoint ([moveStart] = true) or end endpoint ([moveStart] = false)
+     * of a quadratic Bezier curve ([p0], [pc], [p1]) to [targetPt], updating [pc] via a chord
+     * similarity transform so bow ratio and symmetry scale/rotate smoothly instead of whipping or
+     * collapsing. Enforces a safe minimum chord length ([minChordPx]) from the pinned endpoint.
+     */
+    fun moveCurveEndpoint(
+        p0: Pt,
+        pc: Pt,
+        p1: Pt,
+        moveStart: Boolean,
+        targetPt: Pt,
+        minChordPx: Float = 24f,
+    ): Triple<Pt, Pt, Pt> {
+        val oldDx = p1.x - p0.x
+        val oldDy = p1.y - p0.y
+        val oldChord = hypot(oldDx, oldDy).coerceAtLeast(1e-3f)
+        val oldUx = oldDx / oldChord
+        val oldUy = oldDy / oldChord
+        val oldNx = -oldUy
+        val oldNy = oldUx
+
+        val relX = pc.x - p0.x
+        val relY = pc.y - p0.y
+        val uFrac = (relX * oldUx + relY * oldUy) / oldChord
+        val bowRatio = (relX * oldNx + relY * oldNy) / oldChord
+
+        val pinned = if (moveStart) p1 else p0
+        val moveDx = targetPt.x - pinned.x
+        val moveDy = targetPt.y - pinned.y
+        val moveLen = hypot(moveDx, moveDy)
+        val clampedTarget = if (moveLen < minChordPx) {
+            if (moveLen >= 1e-3f) {
+                Pt(pinned.x + moveDx / moveLen * minChordPx, pinned.y + moveDy / moveLen * minChordPx)
+            } else {
+                val sign = if (moveStart) -1f else 1f
+                Pt(pinned.x + sign * oldUx * minChordPx, pinned.y + sign * oldUy * minChordPx)
+            }
+        } else {
+            targetPt
+        }
+
+        val newP0 = if (moveStart) clampedTarget else p0
+        val newP1 = if (moveStart) p1 else clampedTarget
+        val newDx = newP1.x - newP0.x
+        val newDy = newP1.y - newP0.y
+        val newChord = hypot(newDx, newDy).coerceAtLeast(minChordPx)
+        val newUx = newDx / newChord
+        val newUy = newDy / newChord
+        val newNx = -newUy
+        val newNy = newUx
+
+        val newPc = Pt(
+            newP0.x + newUx * (uFrac * newChord) + newNx * (bowRatio * newChord),
+            newP0.y + newUy * (uFrac * newChord) + newNy * (bowRatio * newChord),
+        )
+        return Triple(newP0, newPc, newP1)
+    }
+
     data class EditableStraightArrow(
         val tail: Pt,
         val tip: Pt,

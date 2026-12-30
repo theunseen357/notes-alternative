@@ -1281,6 +1281,54 @@ class AutoShapeRecognizerTest {
         assertNull(AutoShapeRecognizer.detectEditableArrowOrAxes(sinWave))
     }
 
+    @Test
+    fun movesCurvedLineEndpointsPreservingSymmetryRotationAndFixedArrowHead() {
+        val p0 = Pt(100f, 400f)
+        val pc = Pt(300f, 200f)
+        val p1 = Pt(500f, 400f)
+
+        // 1. Extending end endpoint p1 from (500, 400) to (700, 400) keeps p0 pinned and scales arch symmetrically
+        val (e0, ec, e1) = AutoShapeRecognizer.moveCurveEndpoint(p0, pc, p1, moveStart = false, targetPt = Pt(700f, 400f))
+        assertEquals(100f, e0.x, 0.01f)
+        assertEquals(400f, e0.y, 0.01f)
+        assertEquals(700f, e1.x, 0.01f)
+        assertEquals(400f, e1.y, 0.01f)
+        assertEquals(400f, ec.x, 0.05f)
+        assertEquals(100f, ec.y, 0.05f)
+
+        // 2. Swinging p1 90 degrees downward around p0 rigidly rotates the curve by 90 degrees
+        val (r0, rc, r1) = AutoShapeRecognizer.moveCurveEndpoint(p0, pc, p1, moveStart = false, targetPt = Pt(100f, 800f))
+        assertEquals(100f, r0.x, 0.01f)
+        assertEquals(400f, r0.y, 0.01f)
+        assertEquals(100f, r1.x, 0.01f)
+        assertEquals(800f, r1.y, 0.01f)
+        assertEquals(300f, rc.x, 0.05f)
+        assertEquals(600f, rc.y, 0.05f)
+
+        // 3. Moving start endpoint p0 pins p1 and updates curve + curved arrowhead cleanly
+        val (s0, sc, s1) = AutoShapeRecognizer.moveCurveEndpoint(p0, pc, p1, moveStart = true, targetPt = Pt(180f, 320f))
+        assertEquals(180f, s0.x, 0.01f)
+        assertEquals(320f, s0.y, 0.01f)
+        assertEquals(500f, s1.x, 0.01f)
+        assertEquals(400f, s1.y, 0.01f)
+        val rebuiltArrow = AutoShapeRecognizer.sampleCurvedArrow(s0, sc, s1)
+        assertEquals(s0.x, rebuiltArrow.first().x, 0.5f)
+        assertEquals(s0.y, rebuiltArrow.first().y, 0.5f)
+        assertEquals(s1.x, rebuiltArrow.last().x, 0.5f)
+        assertEquals(s1.y, rebuiltArrow.last().y, 0.5f)
+        val head = AutoShapeRecognizer.computeCurvedArrowHead(s0, sc, s1)
+        assertEquals(
+            AutoShapeRecognizer.FIXED_ARROW_HEAD_LEN_PX,
+            hypot(head.tip.x - head.baseCenter.x, head.tip.y - head.baseCenter.y),
+            0.05f,
+        )
+
+        // 4. Dragging an endpoint directly onto the opposite pinned endpoint clamps safely to minChordPx
+        val (c0, cc, c1) = AutoShapeRecognizer.moveCurveEndpoint(p0, pc, p1, moveStart = false, targetPt = p0, minChordPx = 24f)
+        assertEquals(24f, hypot(c1.x - c0.x, c1.y - c0.y), 0.1f)
+        assertFalse(cc.x.isNaN() || cc.y.isNaN())
+    }
+
     private fun sampleTriangleStroke(v0: Pt, v1: Pt, v2: Pt): List<Pt> {
         val out = mutableListOf<Pt>()
         fun edge(a: Pt, b: Pt) {
