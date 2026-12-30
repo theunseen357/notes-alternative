@@ -118,6 +118,7 @@ class LassoOverlayView @JvmOverloads constructor(
     // Live interactive transform delta applied to selection while dragging/resizing
     private var selectionPageBounds = RectF()
     private var selectedIsOval: Boolean = false
+    private var selectedWaveGuide: AutoShapeRecognizer.WaveAxisGuide? = null
     private var dragMode = DragMode.NONE
     private var dragStartPageX = 0f
     private var dragStartPageY = 0f
@@ -1325,6 +1326,17 @@ class LassoOverlayView @JvmOverloads constructor(
         if (selectedIsOval && selScreen.width() >= 24f && selScreen.height() >= 24f) {
             drawOvalCenterGuides(c, selScreen)
         }
+        selectedWaveGuide?.let { wg ->
+            drawWaveAxisGuide(
+                c,
+                toScreenX(wg.start.x),
+                toScreenY(wg.start.y),
+                toScreenX(wg.end.x),
+                toScreenY(wg.end.y),
+                toScreenX(wg.center.x),
+                toScreenY(wg.center.y),
+            )
+        }
         val isEdgeStretch = dragMode == DragMode.RESIZE_TOP ||
             dragMode == DragMode.RESIZE_BOTTOM ||
             dragMode == DragMode.RESIZE_LEFT ||
@@ -1504,6 +1516,15 @@ class LassoOverlayView @JvmOverloads constructor(
         if (selectedIsOval && innerOvalRect.width() >= 24f && innerOvalRect.height() >= 24f) {
             drawOvalCenterGuides(canvas, innerOvalRect)
         }
+        selectedWaveGuide?.let { wg ->
+            val sx1 = toScreenX(if (hasActiveLiveTransform()) transformX(wg.start.x) else wg.start.x)
+            val sy1 = toScreenY(if (hasActiveLiveTransform()) transformY(wg.start.y) else wg.start.y)
+            val sx2 = toScreenX(if (hasActiveLiveTransform()) transformX(wg.end.x) else wg.end.x)
+            val sy2 = toScreenY(if (hasActiveLiveTransform()) transformY(wg.end.y) else wg.end.y)
+            val scx = toScreenX(if (hasActiveLiveTransform()) transformX(wg.center.x) else wg.center.x)
+            val scy = toScreenY(if (hasActiveLiveTransform()) transformY(wg.center.y) else wg.center.y)
+            drawWaveAxisGuide(canvas, sx1, sy1, sx2, sy2, scx, scy)
+        }
         val lockedOnly = getSelectionSummary().isLockedSelection
         if (lockedOnly) {
             canvas.drawRect(screenBox, previewBoxPaint)
@@ -1568,6 +1589,22 @@ class LassoOverlayView @JvmOverloads constructor(
         canvas.drawLine(ovalBounds.left, cy, ovalBounds.right, cy, ovalGuideDashPaint)
         canvas.drawLine(cx, ovalBounds.top, cx, ovalBounds.bottom, ovalGuideDashPaint)
         canvas.drawCircle(cx, cy, 5.0f, rotateDotPaint)
+    }
+
+    private fun drawWaveAxisGuide(
+        canvas: Canvas,
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        cx: Float,
+        cy: Float,
+    ) {
+        if (hypot(x2 - x1, y2 - y1) < 24f) return
+        canvas.drawLine(x1, y1, x2, y2, ovalGuideDashPaint)
+        canvas.drawCircle(cx, cy, 5.0f, rotateDotPaint)
+        canvas.drawCircle(x1, y1, 3.5f, rotateDotPaint)
+        canvas.drawCircle(x2, y2, 3.5f, rotateDotPaint)
     }
 
     private fun computeRotateHandleCenter(screenBox: RectF): Pair<Float, Float> {
@@ -2658,14 +2695,20 @@ class LassoOverlayView @JvmOverloads constructor(
                 selectionPageBounds.bottom = cy + minSpan * 0.5f
             }
         }
-        selectedIsOval = if (selectedImageIds.isEmpty() && selectedShapeIndices.size == 1) {
+        if (selectedImageIds.isEmpty() && selectedShapeIndices.size == 1) {
             val shape = allShapes.getOrNull(selectedShapeIndices.first())
             val pts = shape?.touchPointList?.points?.mapNotNull { p ->
                 if (p != null) AutoShapeRecognizer.Pt(p.x, p.y) else null
             }
-            pts != null && AutoShapeRecognizer.isClosedOvalPoints(pts)
+            selectedIsOval = pts != null && AutoShapeRecognizer.isClosedOvalPoints(pts)
+            selectedWaveGuide = if (!selectedIsOval && pts != null) {
+                AutoShapeRecognizer.detectWaveAxisGuide(pts)
+            } else {
+                null
+            }
         } else {
-            false
+            selectedIsOval = false
+            selectedWaveGuide = null
         }
     }
 

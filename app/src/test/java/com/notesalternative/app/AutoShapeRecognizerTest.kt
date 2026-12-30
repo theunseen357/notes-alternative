@@ -820,6 +820,72 @@ class AutoShapeRecognizerTest {
         assertTrue(built.size() >= 100)
     }
 
+    @Test
+    fun detectsSineAndCosineWaveMidlineGuideForLassoIncludingMultiCycleAndRotated() {
+        // 1. 1-cycle sin(x)
+        val sin1 = (0..80).map { i ->
+            val t = i / 80f
+            Pt(120f + t * 360f, 520f - 85f * sin(2.0 * PI * t).toFloat())
+        }
+        val gSin = AutoShapeRecognizer.detectWaveAxisGuide(sin1)
+        assertNotNull(gSin)
+        assertEquals(120f, gSin!!.start.x, 1.0f)
+        assertEquals(480f, gSin.end.x, 1.0f)
+        assertEquals(520f, gSin.start.y, 1.5f)
+        assertEquals(520f, gSin.end.y, 1.5f)
+        assertEquals(300f, gSin.center.x, 1.0f)
+        assertEquals(520f, gSin.center.y, 1.5f)
+
+        // 2. 1-cycle cos(x)
+        val cos1 = (0..80).map { i ->
+            val t = i / 80f
+            Pt(150f + t * 340f, 440f - 75f * cos(2.0 * PI * t).toFloat())
+        }
+        val gCos = AutoShapeRecognizer.detectWaveAxisGuide(cos1)
+        assertNotNull(gCos)
+        assertEquals(440f, gCos!!.center.y, 2.0f)
+
+        // 3. Long 6-cycle live-extended wave (beyond 4.5 freehand cap)
+        val sin6 = (0..240).map { i ->
+            val t = i / 240f
+            Pt(80f + t * 960f, 600f - 60f * sin(2.0 * PI * 6.0 * t).toFloat())
+        }
+        val gSin6 = AutoShapeRecognizer.detectWaveAxisGuide(sin6)
+        assertNotNull(gSin6)
+        assertEquals(600f, gSin6!!.center.y, 2.0f)
+
+        // 4. 30-degree rotated sine wave (e.g. rotated via Lasso)
+        val rad = Math.toRadians(30.0)
+        val cosR = cos(rad).toFloat()
+        val sinR = sin(rad).toFloat()
+        val rotWave = (0..100).map { i ->
+            val t = i / 100f
+            val u = (t - 0.5f) * 440f
+            val v = -70f * sin(2.0 * PI * 2.0 * t).toFloat()
+            Pt(500f + u * cosR - v * sinR, 500f + u * sinR + v * cosR)
+        }
+        val gRot = AutoShapeRecognizer.detectWaveAxisGuide(rotWave)
+        assertNotNull(gRot)
+        assertEquals(500f, gRot!!.center.x, 4.0f)
+        assertEquals(500f, gRot.center.y, 4.0f)
+
+        // 5. Non-waves (parabola, half-arch, straight line, box, circle) must return null
+        val parabola = (0..50).map { i ->
+            val t = i / 50f
+            val u = 2f * t - 1f
+            Pt(120f + t * 320f, 300f + 130f * (1f - u * u))
+        }
+        assertNull(AutoShapeRecognizer.detectWaveAxisGuide(parabola))
+        val line = (0..40).map { i -> Pt(100f + i * 10f, 300f) }
+        assertNull(AutoShapeRecognizer.detectWaveAxisGuide(line))
+        assertNull(AutoShapeRecognizer.detectWaveAxisGuide(sampleBox(100f, 100f, 400f, 300f)))
+        val circle = (0..72).map { i ->
+            val a = 2.0 * PI * i / 72.0
+            Pt(400f + 120f * cos(a).toFloat(), 500f + 120f * sin(a).toFloat())
+        }
+        assertNull(AutoShapeRecognizer.detectWaveAxisGuide(circle))
+    }
+
     private fun sampleTriangleStroke(v0: Pt, v1: Pt, v2: Pt): List<Pt> {
         val out = mutableListOf<Pt>()
         fun edge(a: Pt, b: Pt) {

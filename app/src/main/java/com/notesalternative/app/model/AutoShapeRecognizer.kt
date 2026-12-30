@@ -1066,6 +1066,211 @@ object AutoShapeRecognizer {
         return rotRms <= 0.10f
     }
 
+    data class WaveAxisGuide(
+        val start: Pt,
+        val end: Pt,
+        val center: Pt,
+    )
+
+    /**
+     * Fast pure-geometry detector identifying whether a stroke's points form a clean sine/cosine
+     * wave (from 0.5 up to 12 cycles, including waves stretched, flipped, or rotated in Lasso)
+     * and returning its exact mathematical midline axis in page space so Lasso can display the
+     * horizontal/rotated dashed centerline + center dot while positioning it.
+     */
+    fun detectWaveAxisGuide(points: List<Pt>): WaveAxisGuide? {
+        if (points.size < 24) return null
+
+        // 1. Fast path: horizontal wave (covers unrotated & edge-stretched sine/cosine waves)
+        detectHorizontalWaveAxis(points)?.let { (minX, maxX, baselineY) ->
+            return WaveAxisGuide(
+                start = Pt(minX, baselineY),
+                end = Pt(maxX, baselineY),
+                center = Pt((minX + maxX) * 0.5f, baselineY),
+            )
+        }
+
+        // 2. Rotated wave fallback (handles waves rotated in Lasso by arbitrary angles including 90 deg)
+        var meanX = 0.0
+        var meanY = 0.0
+        for (p in points) {
+            meanX += p.x.toDouble()
+            meanY += p.y.toDouble()
+        }
+        meanX /= points.size.toDouble()
+        meanY /= points.size.toDouble()
+        var cxx = 0.0
+        var cyy = 0.0
+        var cxy = 0.0
+        for (p in points) {
+            val dx = p.x.toDouble() - meanX
+            val dy = p.y.toDouble() - meanY
+            cxx += dx * dx
+            cyy += dy * dy
+            cxy += dx * dy
+        }
+        val candAngles = doubleArrayOf(
+            atan2((points.last().y - points.first().y).toDouble(), (points.last().x - points.first().x).toDouble()),
+            0.5 * atan2(2.0 * cxy, cxx - cyy),
+        )
+        val cx = meanX.toFloat()
+        val cy = meanY.toFloat()
+        for (theta in candAngles) {
+            val absDeg = abs(Math.toDegrees(theta))
+            if (absDeg <= 4.0 || abs(absDeg - 180.0) <= 4.0) continue
+            val cosT = cos(theta).toFloat()
+            val sinT = sin(theta).toFloat()
+            val rotated = ArrayList<Pt>(points.size)
+            for (p in points) {
+                val dx = p.x - cx
+                val dy = p.y - cy
+                rotated.add(Pt(dx * cosT + dy * sinT, -dx * sinT + dy * cosT))
+            }
+            val local = detectHorizontalWaveAxis(rotated)
+            if (local != null) {
+                val (minU, maxU, baseV) = local
+                val midU = (minU + maxU) * 0.5f
+                fun unrotate(u: Float, v: Float): Pt = Pt(
+                    cx + u * cosT - v * sinT,
+                    cy + u * sinT + v * cosT,
+                )
+                return WaveAxisGuide(
+                    start = unrotate(minU, baseV),
+                    end = unrotate(maxU, baseV),
+                    center = unrotate(midU, baseV),
+                )
+            }
+        }
+        return null
+    }
+
+    private fun detectHorizontalWaveAxis(points: List<Pt>): Triple<Float, Float, Float>? {
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        for (p in points) {
+            if (p.x < minX) minX = p.x
+            if (p.y < minY) minY = p.y
+            if (p.x > maxX) maxX = p.x
+            if (p.y > maxY) maxY = p.y
+        }
+        val w = maxX - minX
+        val h = maxY - minY
+        if (w < 48f || h < 16f) return null
+
+        val start = points.first()
+        val end = points.last()
+        val rawDx = end.x - start.x
+        val spanX = abs(rawDx)
+        if (spanX < w * 0.94f) return null
+
+        val dir = if (rawDx >= 0f) 1f else -1f
+        var forwardX = 0f
+        var backwardX = 0f
+        for (i in 1 until points.size) {
+            val stepX = (points[i].x - points[i - 1].x) * dir
+            if (stepX >= 0f) forwardX += stepX else backwardX += -stepX
+        }
+        if (forwardX <= 0f || backwardX > forwardX * 0.04f) return null
+
+        val sampled = resampleUniformArcLength(points, 128)
+        val n = sampled.size
+        val us = FloatArray(n) { i -> ((sampled[i].x - start.x) * dir).coerceIn(0f, spanX) }
+        val ys = FloatArray(n) { i -> sampled[i].y }
+        val smoothY = smoothWaveY(ys)
+
+        val prominence = max(8f, h * 0.30f)
+        val interiorExtrema = countInteriorAlternatingExtrema(
+            us,
+            smoothY,
+            spanX,
+            prominence,
+            edgeMarginFraction = 0.015f,
+        )
+        if (interiorExtrema < 1 || interiorExtrema > 26) return null
+
+        var meanY = 0.0
+        for (y in ys) meanY += y.toDouble()
+        meanY /= n.toDouble()
+        var sst = 0.0
+        for (y in ys) {
+            val d = y.toDouble() - meanY
+            sst += d * d
+        }
+        if (sst <= 1e-3) return null
+
+        var bestCycles = 0.0
+        var bestC = 0.0
+        var bestA = 0.0
+        var bestB = 0.0
+        var bestSse = Double.MAX_VALUE
+
+        fun evalCycles(cycles: Double) {
+            val omega = (2.0 * PI * cycles) / spanX.toDouble()
+            val fit = fitSinusoidLinearLeastSquares(us, ys, omega) ?: return
+            if (fit.sse < bestSse) {
+                bestSse = fit.sse
+                bestCycles = cycles
+                bestC = fit.c
+                bestA = fit.a
+                bestB = fit.b
+            }
+        }
+
+        val hint = interiorExtrema * 0.5
+        val searchLo = (hint - 0.85).coerceAtLeast(0.45)
+        val searchHi = (hint + 1.25).coerceAtMost(12.5)
+        var cStep = searchLo
+        while (cStep <= searchHi + 1e-6) {
+            evalCycles(cStep)
+            cStep += 0.05
+        }
+        if (bestSse == Double.MAX_VALUE) return null
+
+        val fineStart = (bestCycles - 0.06).coerceAtLeast(0.45)
+        val fineEnd = (bestCycles + 0.06).coerceAtMost(12.6)
+        var fStep = fineStart
+        while (fStep <= fineEnd + 1e-6) {
+            evalCycles(fStep)
+            fStep += 0.005
+        }
+
+        val baselineY = bestC.toFloat()
+        val amplitude = hypot(bestA, bestB).toFloat()
+        if (!amplitude.isFinite() || amplitude < 8f) return null
+        val rms = sqrt(bestSse / n.toDouble()).toFloat()
+        val normRms = rms / amplitude
+        val rSquared = 1.0 - (bestSse / sst)
+        if (normRms > 0.085f || rSquared < 0.96) return null
+
+        val above = baselineY - minY
+        val below = maxY - baselineY
+        if (above < amplitude * 0.65f || below < amplitude * 0.65f) return null
+        if (above > amplitude * 1.25f || below > amplitude * 1.25f) return null
+
+        if (interiorExtrema == 1) {
+            val symmetry = min(above, below) / max(above, below).coerceAtLeast(1f)
+            if (symmetry < 0.80f) return null
+            val y00 = sampleYAtFraction(us, smoothY, spanX, 0.00f)
+            val y12 = sampleYAtFraction(us, smoothY, spanX, 0.12f)
+            val y15 = sampleYAtFraction(us, smoothY, spanX, 0.15f)
+            val y35 = sampleYAtFraction(us, smoothY, spanX, 0.35f)
+            val y65 = sampleYAtFraction(us, smoothY, spanX, 0.65f)
+            val y85 = sampleYAtFraction(us, smoothY, spanX, 0.85f)
+            val y88 = sampleYAtFraction(us, smoothY, spanX, 0.88f)
+            val y100 = sampleYAtFraction(us, smoothY, spanX, 1.00f)
+            val startEdgeSlope = abs(y12 - y00) / 0.12f
+            val startMidSlope = abs(y35 - y15) / 0.20f
+            val endEdgeSlope = abs(y100 - y88) / 0.12f
+            val endMidSlope = abs(y85 - y65) / 0.20f
+            if (startMidSlope <= 1e-3f || endMidSlope <= 1e-3f) return null
+            if (startEdgeSlope > startMidSlope * 0.68f || endEdgeSlope > endMidSlope * 0.68f) return null
+        }
+
+        return Triple(minX, maxX, baselineY)
+    }
+
     fun recognizeTouchPoints(
         source: TouchPointList,
         gridSnap: GridSnapSpec? = null,
@@ -1608,11 +1813,12 @@ object AutoShapeRecognizer {
         ys: FloatArray,
         spanX: Float,
         prominence: Float,
+        edgeMarginFraction: Float = 0.06f,
     ): Int {
         val n = ys.size
         if (n < 6) return 0
-        val marginLow = spanX * 0.06f
-        val marginHigh = spanX * 0.94f
+        val marginLow = spanX * edgeMarginFraction
+        val marginHigh = spanX * (1f - edgeMarginFraction)
         var dir = 0 // 0 = undetermined, +1 = climbing (looking for max), -1 = descending (looking for min)
         var minVal = ys[0]
         var maxVal = ys[0]
