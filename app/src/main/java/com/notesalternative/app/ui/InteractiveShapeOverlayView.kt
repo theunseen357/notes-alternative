@@ -120,6 +120,8 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
         }
     }
 
+    fun peekActiveState(): AutoShapeRecognizer.InteractiveShapeState? = activeState
+
     fun finishAndHide(): AutoShapeRecognizer.InteractiveShapeState? {
         val finalState = activeState
         activeState = null

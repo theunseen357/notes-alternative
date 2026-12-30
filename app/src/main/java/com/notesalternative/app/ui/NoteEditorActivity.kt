@@ -155,6 +155,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     private var lassoAutoEnteredFromShape = false
     private var awaitingAutoShapeLasso = false
     private var pendingAutoShapeLassoGen = 0
+    private var suppressLassoActionBarEinkRefresh = false
     private var preferredLassoInputMode: LassoOverlayView.LassoInputMode = LassoOverlayView.LassoInputMode.FREEHAND
     private var activeLassoInputMode: LassoOverlayView.LassoInputMode = LassoOverlayView.LassoInputMode.FREEHAND
     private var studyTapeMode = false
@@ -781,6 +782,10 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             // cancel the delayed Auto-Shape Lasso preselection so it never hijacks them into Lasso!
             pendingAutoShapeLassoGen++
             awaitingAutoShapeLasso = false
+            if (binding.interactiveShapeOverlay.isActive) {
+                binding.interactiveShapeOverlay.cancelAndHide()
+                runCatching { EpdController.clearTransientUpdate(false) }
+            }
             resumeAfterToolSwitch()
         }
         if (isStylusEvent(ev)) {
@@ -2515,56 +2520,80 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             }, { it.printStackTrace() })
     }
 
-    private fun enterLassoModeWithPreselectedShape(
+    /**
+     * Enters Lasso mode with [targetShape] preselected synchronously using an already-committed
+     * [shapesSnapshot] so zero extra worker hops or intermediate screen refreshes occur between
+     * lifting a Hold-to-Snap shape and displaying its Lasso selection box + action bar.
+     */
+    private fun enterLassoModeWithPreselectedShapeAtomic(
         targetShape: com.notesalternative.app.pen.shape.Shape,
+        shapesSnapshot: List<com.notesalternative.app.pen.shape.Shape>,
         targetTopPane: Boolean,
         expectedGen: Int,
+        hideLiveShapeOverlay: Boolean,
     ) {
         awaitingAutoShapeLasso = false
         if (expectedGen != pendingAutoShapeLassoGen || studyTapeMode || isFinishing || isDestroyed) {
+            if (hideLiveShapeOverlay) {
+                binding.interactiveShapeOverlay.cancelAndHide()
+                runCatching { EpdController.clearTransientUpdate(false) }
+            }
+            runOnPenThread { pm -> pm.renderToScreenWithMode(UpdateMode.REGAL) }
             if (!lassoMode) resumeAfterToolSwitch()
             return
+        }
+        val targetIdx = shapesSnapshot.indexOfLast { it === targetShape }
+            .takeIf { it >= 0 }
+            ?: shapesSnapshot.lastIndex
+        if (targetIdx !in shapesSnapshot.indices) {
+            if (hideLiveShapeOverlay) {
+                binding.interactiveShapeOverlay.cancelAndHide()
+                runCatching { EpdController.clearTransientUpdate(false) }
+            }
+            runOnPenThread { pm -> pm.renderToScreenWithMode(UpdateMode.REGAL) }
+            exitLassoMode()
+            return
+        }
+
+        // Exit transient A2 silently (refresh = false -> ZERO flash!) before staging the final
+        // Lasso selection box, action bar, and crisp Regal SurfaceView frame all on the same VSync.
+        if (hideLiveShapeOverlay) {
+            runCatching { EpdController.clearTransientUpdate(false) }
         }
         lassoMode = true
         lassoAutoEnteredFromShape = true
         activeLassoInputMode = LassoOverlayView.LassoInputMode.FREEHAND
+        drawEraseHandler?.setLassoDashMode(false)
         binding.lassoOverlay.setInputMode(LassoOverlayView.LassoInputMode.FREEHAND)
         penManager.isActiveInputOnTopPane = targetTopPane
-        disarmHardwareLassoDashAndPauseRaw()
         syncFloatingOverlayPositions()
-        syncToolButtons()
-        penManager.createObservable()
-            .map { pm ->
-                pm.isActiveInputOnTopPane = targetTopPane
-                pm.snapshotActiveShapesForLasso()
-            }
-            .subscribe({ shapes ->
-                mainHandler.post {
-                    if (!lassoMode || expectedGen != pendingAutoShapeLassoGen) return@post
-                    val activeImages = if (targetTopPane) splitPageImages else currentPageImages
-                    val targetIdx = shapes.indexOfLast { it === targetShape }
-                        .takeIf { it >= 0 }
-                        ?: shapes.lastIndex
-                    if (targetIdx !in shapes.indices) {
-                        exitLassoMode()
-                        return@post
-                    }
-                    binding.lassoOverlay.loadPageData(
-                        shapes = shapes,
-                        images = activeImages,
-                        currentViewport = penManager.getViewportState(targetTopPane),
-                        preselectImageId = null,
-                        paneTopY = penManager.getPaneTopY(targetTopPane).toFloat(),
-                        preselectShapeIndex = targetIdx,
-                    )
-                    disarmHardwareLassoDashAndPauseRaw()
-                    binding.lassoOverlay.invalidate()
-                    refreshLassoActionBarOnEink()
-                }
-            }, {
-                it.printStackTrace()
-                mainHandler.post { exitLassoMode() }
-            })
+        syncToolButtons(invalidateEink = false)
+
+        val activeImages = if (targetTopPane) splitPageImages else currentPageImages
+        suppressLassoActionBarEinkRefresh = true
+        try {
+            binding.lassoOverlay.loadPageData(
+                shapes = shapesSnapshot,
+                images = activeImages,
+                currentViewport = penManager.getViewportState(targetTopPane),
+                preselectImageId = null,
+                paneTopY = penManager.getPaneTopY(targetTopPane).toFloat(),
+                preselectShapeIndex = targetIdx,
+            )
+        } finally {
+            suppressLassoActionBarEinkRefresh = false
+        }
+        if (hideLiveShapeOverlay) {
+            binding.interactiveShapeOverlay.cancelAndHide()
+        }
+
+        // Blit the already-rendered crisp 300 PPI offscreen bitmap to SurfaceView using flashless
+        // Carta 1200 REGAL in lockstep with the newly visible Lasso overlay + action bar.
+        runOnPenThread { pm ->
+            pm.renderToScreenWithMode(UpdateMode.REGAL)
+        }
+        runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.REGAL) }
+        refreshSideRailOnEink(binding.sideRail)
     }
 
     private fun armHardwareLassoDash() {
@@ -2879,13 +2908,16 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 lp.topMargin = topPx
                 lp.width = desiredW
                 bar.layoutParams = lp
-                binding.surfaceViewRoot.invalidate()
-                runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.DU) }
+                if (!suppressLassoActionBarEinkRefresh) {
+                    binding.surfaceViewRoot.invalidate()
+                    runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.DU) }
+                }
             }
         }
     }
 
     private fun refreshLassoActionBarOnEink() {
+        if (suppressLassoActionBarEinkRefresh) return
         if (binding.lassoActionBar.visibility == View.VISIBLE) {
             binding.lassoActionBar.invalidate()
             runCatching { EpdController.invalidate(binding.lassoActionBar, UpdateMode.DU) }
@@ -6917,46 +6949,70 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
     private fun finishLiveAutoShapeAdjustment() {
         mainHandler.post {
-            val finalSpec = binding.interactiveShapeOverlay.finishAndHide()
+            val finalSpec = binding.interactiveShapeOverlay.peekActiveState()
             if (finalSpec == null) {
-                runCatching { EpdController.clearTransientUpdate(true) }
+                binding.interactiveShapeOverlay.cancelAndHide()
+                runCatching { EpdController.clearTransientUpdate(false) }
                 runOnPenThread { pm ->
-                    pm.renderToScreen()
+                    pm.renderToScreenWithMode(UpdateMode.REGAL)
                     pm.setRawDrawingRenderEnabled(true)
                 }
                 return@post
             }
             val finalPoints = AutoShapeRecognizer.buildTouchPoints(finalSpec)
             val finalShape = ShapeUtils.createShape(penBundle, penBundle.currentShapeType, finalPoints)
-            val combinedBounds = RectF(ShapeUtils.getBoundingRect(finalPoints) ?: RectF())
-            liveShapeRoughBounds?.let { combinedBounds.union(it) }
             liveShapeRoughBounds = null
             val targetTopPane = liveShapeAdjustTopPane
             val shapeGen = ++pendingAutoShapeLassoGen
-            awaitingAutoShapeLasso = !studyTapeMode
+
+            if (studyTapeMode) {
+                awaitingAutoShapeLasso = false
+                penManager.createObservable()
+                    .map { pm ->
+                        pm.isActiveInputOnTopPane = targetTopPane
+                        pm.commitSnappedShapeForLasso(finalShape)
+                    }
+                    .subscribe({
+                        mainHandler.post {
+                            runCatching { EpdController.clearTransientUpdate(false) }
+                            binding.interactiveShapeOverlay.cancelAndHide()
+                            runOnPenThread { pm -> pm.renderToScreenWithMode(UpdateMode.REGAL) }
+                            runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.REGAL) }
+                            armStudyTapeDash()
+                        }
+                    }, {
+                        it.printStackTrace()
+                        mainHandler.post {
+                            binding.interactiveShapeOverlay.cancelAndHide()
+                            runCatching { EpdController.clearTransientUpdate(false) }
+                            resumeAfterToolSwitch()
+                        }
+                    })
+                return@post
+            }
+
+            awaitingAutoShapeLasso = true
             penManager.createObservable()
                 .map { pm ->
                     pm.isActiveInputOnTopPane = targetTopPane
-                    pm.commitSnappedShapeAndRefresh(finalShape, combinedBounds, false)
-                    pm
+                    pm.commitSnappedShapeForLasso(finalShape)
                 }
-                .subscribe({
+                .subscribe({ shapesSnapshot ->
                     mainHandler.post {
-                        // Exit transient A2 cleanly without flashing a redundant full-screen GC pass
-                        // right before Lasso preselection renders its selection overlay!
-                        runCatching { EpdController.clearTransientUpdate(true) }
-                        if (studyTapeMode) {
-                            awaitingAutoShapeLasso = false
-                            armStudyTapeDash()
-                        } else {
-                            enterLassoModeWithPreselectedShape(finalShape, targetTopPane, shapeGen)
-                        }
+                        enterLassoModeWithPreselectedShapeAtomic(
+                            targetShape = finalShape,
+                            shapesSnapshot = shapesSnapshot,
+                            targetTopPane = targetTopPane,
+                            expectedGen = shapeGen,
+                            hideLiveShapeOverlay = true,
+                        )
                     }
                 }, {
                     it.printStackTrace()
                     mainHandler.post {
                         awaitingAutoShapeLasso = false
-                        runCatching { EpdController.clearTransientUpdate(true) }
+                        binding.interactiveShapeOverlay.cancelAndHide()
+                        runCatching { EpdController.clearTransientUpdate(false) }
                         resumeAfterToolSwitch()
                     }
                 })
@@ -6971,18 +7027,23 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             val gridSpec = buildActiveGridSnapSpec(targetTopPane)
             val recognized = AutoShapeRecognizer.recognizeTouchPoints(pagePoints, gridSpec)
             if (recognized != null) {
-                val roughBounds = ShapeUtils.getBoundingRect(pagePoints)
                 val snappedShape = ShapeUtils.createShape(penBundle, currentShapeType, recognized.second)
                 val shapeGen = ++pendingAutoShapeLassoGen
                 awaitingAutoShapeLasso = !studyTapeMode
                 penManager.createObservable()
                     .map { pm ->
-                        pm.commitSnappedShapeAndRefresh(snappedShape, roughBounds, false)
-                        pm
+                        pm.isActiveInputOnTopPane = targetTopPane
+                        pm.commitSnappedShapeForLasso(snappedShape)
                     }
-                    .subscribe({
+                    .subscribe({ shapesSnapshot ->
                         mainHandler.post {
-                            enterLassoModeWithPreselectedShape(snappedShape, targetTopPane, shapeGen)
+                            enterLassoModeWithPreselectedShapeAtomic(
+                                targetShape = snappedShape,
+                                shapesSnapshot = shapesSnapshot,
+                                targetTopPane = targetTopPane,
+                                expectedGen = shapeGen,
+                                hideLiveShapeOverlay = false,
+                            )
                         }
                     }, {
                         it.printStackTrace()

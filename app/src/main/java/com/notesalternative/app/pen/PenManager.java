@@ -538,6 +538,25 @@ public class PenManager {
     }
 
     /**
+     * Atomically commits a Hold-to-Snap shape, pauses raw pen rendering & input for immediate
+     * Lasso preselection, renders the crisp 300 PPI page bitmap offscreen (without posting an
+     * intermediate E-Ink frame before the Lasso overlay is ready), records Undo history, and
+     * returns the live shapes snapshot in ONE single worker pass.
+     */
+    @WorkerThread
+    public List<Shape> commitSnappedShapeForLasso(@NonNull Shape snappedShape) {
+        List<Shape> targetList = getDrawShape();
+        List<Shape> before = new ArrayList<>(targetList);
+        targetList.add(snappedShape);
+        setRawDrawingRenderEnabled(false);
+        setRawInputReaderEnable(false);
+        getRenderContext().eraseArgs = null;
+        redrawAllShapesToBitmap();
+        recordHistoryBeforeMutation(before);
+        return snapshotActiveShapesForLasso();
+    }
+
+    /**
      * Atomically evaluates a detected Scribble-to-Erase gesture against existing strokes on the page.
      *  - If the scribble intersects >= 1 existing strokes: erases them, clears the raw scribble ink
      *    via partial E-Ink refresh, records Undo history, and returns true.
