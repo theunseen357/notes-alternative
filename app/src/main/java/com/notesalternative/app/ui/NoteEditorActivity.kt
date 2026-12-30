@@ -703,7 +703,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                             hovering = true,
                         )
                     }
-                    mainHandler.postDelayed(penAwayFallbackRunnable, 650L)
+                    mainHandler.postDelayed(penAwayFallbackRunnable, 260L)
 
                     if (penManager.isSplitModeEnabled && !lassoMode && !penBundle.isErasing) {
                         surfaceView.getLocationOnScreen(surfaceScreenLocation)
@@ -741,7 +741,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                         )
                     }
                     mainHandler.removeCallbacks(penAwayFallbackRunnable)
-                    mainHandler.postDelayed(penAwayFallbackRunnable, 220L)
+                    mainHandler.postDelayed(penAwayFallbackRunnable, 100L)
                 }
             }
         }
@@ -822,7 +822,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                             hovering = true,
                         )
                     }
-                    mainHandler.postDelayed(penAwayFallbackRunnable, 280L)
+                    mainHandler.postDelayed(penAwayFallbackRunnable, 160L)
                 }
             }
         }
@@ -6853,7 +6853,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                             updatePenProximity(PenProximityState.DOWN)
                         } else {
                             updatePenProximity(PenProximityState.NEAR)
-                            mainHandler.postDelayed(penAwayFallbackRunnable, 280L)
+                            mainHandler.postDelayed(penAwayFallbackRunnable, 160L)
                         }
                     }
                 }

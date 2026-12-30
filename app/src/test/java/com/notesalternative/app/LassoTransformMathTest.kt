@@ -316,10 +316,10 @@ class LassoTransformMathTest {
                 lastStylusHoverMs = 5_100L,
             ),
         )
-        // Blocked within 260ms after stylus lift, allowed right after
+        // Blocked within 140ms after stylus lift, allowed right after
         assertTrue(
             PalmRejectionGuard.isFingerLassoBlockedByStylus(
-                nowMs = 5_200L,
+                nowMs = 5_100L,
                 stylusTouching = false,
                 stylusHovering = false,
                 lastStylusTouchMs = 5_000L,
@@ -328,7 +328,7 @@ class LassoTransformMathTest {
         )
         assertFalse(
             PalmRejectionGuard.isFingerLassoBlockedByStylus(
-                nowMs = 5_300L,
+                nowMs = 5_180L,
                 stylusTouching = false,
                 stylusHovering = false,
                 lastStylusTouchMs = 5_000L,

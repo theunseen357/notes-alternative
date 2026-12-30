@@ -9,8 +9,9 @@ import kotlin.math.hypot
 /**
  * Finger-only touch gesture detector for the unified Onyx SurfaceView canvas (supports both
  * Fullscreen and Dual-Pane 50/50 Split Screen) with 5-layer automatic Palm Rejection:
- *  1. Stylus hover/touch proximity lockout (`650 ms`) blocks accidental palm pinch-zoom/pan/swipe.
- *  2. Separate touch-only cooldown (`180 ms`) for crisp 2/3-finger double-tap Undo/Redo so you can
+ *  1. Stylus hover/touch proximity lockout (`180 ms`) blocks accidental palm pinch-zoom/pan/swipe
+ *     while letting deliberate finger zoom work almost immediately after lifting the pen.
+ *  2. Separate touch-only cooldown (`110 ms`) for crisp 2/3-finger double-tap Undo/Redo so you can
  *     keep your pen hovering in one hand and reliably double-tap Undo with your other hand.
  *  3. Hardware `TOOL_TYPE_PALM`, `FLAG_CANCELED`, and oversized palm-blob contact rejection.
  *  4. Strict 2-finger-only pinch/pan (rejects 3+ sliding palm contacts & stale resting-palm heels).

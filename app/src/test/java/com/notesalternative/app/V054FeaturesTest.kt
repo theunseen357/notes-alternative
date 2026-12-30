@@ -677,10 +677,10 @@ class V054FeaturesTest {
     fun palmRejectionGuard_blocksStylusProximityPalmBlobsStaleRestAndAllowsDeliberatePinch() {
         val guard = com.notesalternative.app.model.PalmRejectionGuard
 
-        // Layer 1: Active stylus contact or recent hover blocks capacitive touch
+        // Layer 1: Active stylus contact or recent hover blocks capacitive touch (180ms crisp cooldown)
         assertTrue(guard.isBlockedByStylusActivity(nowMs = 10_000L, stylusTouching = true, lastStylusEventMs = 9_000L))
-        assertTrue(guard.isBlockedByStylusActivity(nowMs = 10_400L, stylusTouching = false, lastStylusEventMs = 10_000L))
-        assertFalse(guard.isBlockedByStylusActivity(nowMs = 11_000L, stylusTouching = false, lastStylusEventMs = 10_000L))
+        assertTrue(guard.isBlockedByStylusActivity(nowMs = 10_120L, stylusTouching = false, lastStylusEventMs = 10_000L))
+        assertFalse(guard.isBlockedByStylusActivity(nowMs = 10_220L, stylusTouching = false, lastStylusEventMs = 10_000L))
 
         // Layer 2: Hardware TOOL_TYPE_PALM, FLAG_CANCELED, and oversized palm blobs rejected; normal fingertip passes
         assertTrue(guard.isPalmPointer(toolType = guard.TOOL_TYPE_PALM, eventFlags = 0, touchMajorPx = 60f, normalizedSize = 0.1f))
@@ -699,11 +699,11 @@ class V054FeaturesTest {
         assertTrue(guard.shouldAbortActiveGestureOnStylusArrival(nowMs = 5_300L, gestureStartedAtMs = 5_000L))
         assertFalse(guard.shouldAbortActiveGestureOnStylusArrival(nowMs = 6_000L, gestureStartedAtMs = 5_000L))
 
-        // v0.66/v0.67: Calibrated 2/3-finger double-tap validation (responsive with hovering pen, still palm-safe!)
-        // Pen hovering (not touching) allows immediate other-hand 2-finger Undo after 180ms touch cooldown
+        // v0.66/v0.67/v0.94: Calibrated 2/3-finger double-tap validation (responsive with hovering pen, still palm-safe!)
+        // Pen hovering (not touching) allows immediate other-hand 2-finger Undo after 110ms touch cooldown
         assertTrue(guard.isTapBlockedByStylusTouch(nowMs = 10_000L, stylusTouching = true, lastStylusTouchMs = 10_000L))
-        assertTrue(guard.isTapBlockedByStylusTouch(nowMs = 10_100L, stylusTouching = false, lastStylusTouchMs = 10_000L))
-        assertFalse(guard.isTapBlockedByStylusTouch(nowMs = 10_250L, stylusTouching = false, lastStylusTouchMs = 10_000L))
+        assertTrue(guard.isTapBlockedByStylusTouch(nowMs = 10_080L, stylusTouching = false, lastStylusTouchMs = 10_000L))
+        assertFalse(guard.isTapBlockedByStylusTouch(nowMs = 10_150L, stylusTouching = false, lastStylusTouchMs = 10_000L))
 
         assertTrue(
             "Natural crisp 2-finger fingertip tap (even with ~55px roll on 300 PPI) should pass",

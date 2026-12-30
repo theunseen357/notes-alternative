@@ -14,24 +14,24 @@ object PalmRejectionGuard {
     /** Android `MotionEvent.FLAG_CANCELED` bit. */
     const val MOTION_FLAG_CANCELED = 0x20
 
-    /** Suppress pinch-zoom/pan/swipe for 650 ms after any EMR stylus hover or touch event. */
-    const val STYLUS_COOLDOWN_MS = 650L
+    /** Suppress pinch-zoom/pan/swipe for 180 ms after any EMR stylus hover or touch event. */
+    const val STYLUS_COOLDOWN_MS = 180L
 
     /**
-     * Suppress 2/3-finger double-tap Undo/Redo ONLY while pen is touching glass or within 180 ms
+     * Suppress 2/3-finger double-tap Undo/Redo ONLY while pen is touching glass or within 110 ms
      * of pen-up (NOT during hover), so you can lift your pen slightly and immediately double-tap
      * Undo with your other hand without pulling the stylus far away from the screen.
      */
-    const val STYLUS_TAP_TOUCH_COOLDOWN_MS = 180L
+    const val STYLUS_TAP_TOUCH_COOLDOWN_MS = 110L
 
     /** If a palm-started zoom is < 500 ms old when the EMR stylus enters hover/touch, abort & rewind it. */
     const val RETROACTIVE_ABORT_WINDOW_MS = 500L
 
     /** Short cooldown after stylus lift before allowing deliberate finger Lasso touches. */
-    const val LASSO_FINGER_STYLUS_COOLDOWN_MS = 260L
+    const val LASSO_FINGER_STYLUS_COOLDOWN_MS = 140L
 
     /** Maximum age of the last hover event before a missed ACTION_HOVER_EXIT auto-expires. */
-    const val STYLUS_HOVER_STALE_MS = 650L
+    const val STYLUS_HOVER_STALE_MS = 260L
 
     /** Contact major axis >= 200 px (~17 mm on 300 PPI) indicates a resting palm rather than a fingertip. */
     const val MAX_FINGERTIP_TOUCH_MAJOR_PX = 200f
