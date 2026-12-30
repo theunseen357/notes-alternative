@@ -886,6 +886,89 @@ class AutoShapeRecognizerTest {
         assertNull(AutoShapeRecognizer.detectWaveAxisGuide(circle))
     }
 
+    @Test
+    fun detectsEditableArcAndCurvedArrowAndRebendsCurvatureThroughExactApex() {
+        // 1. Committed smooth ARC -> detectEditableCurve recovers exact P0, Pc, P1, apex
+        val p0 = Pt(120f, 480f)
+        val pc = Pt(300f, 240f)
+        val p1 = Pt(480f, 480f)
+        val arcPts = AutoShapeRecognizer.sampleQuadBezier(p0, pc, p1)
+        val detectedArc = AutoShapeRecognizer.detectEditableCurve(arcPts)
+        assertNotNull(detectedArc)
+        assertFalse(detectedArc!!.hasArrowHead)
+        assertEquals(p0.x, detectedArc.p0.x, 0.5f)
+        assertEquals(p0.y, detectedArc.p0.y, 0.5f)
+        assertEquals(p1.x, detectedArc.p1.x, 0.5f)
+        assertEquals(p1.y, detectedArc.p1.y, 0.5f)
+        assertEquals(300f, detectedArc.apex.x, 1.5f)
+        assertEquals(360f, detectedArc.apex.y, 1.5f)
+
+        // Rebend apex downward (flipping convex arch into concave U) -> B(0.5) passes through exact apex
+        val flippedApex = Pt(340f, 620f)
+        val flippedPc = AutoShapeRecognizer.computeControlPointForApex(detectedArc.p0, detectedArc.p1, flippedApex)
+        val rebentArc = AutoShapeRecognizer.EditableCurve(detectedArc.p0, flippedPc, detectedArc.p1, hasArrowHead = false)
+        assertEquals(flippedApex.x, rebentArc.apex.x, 0.01f)
+        assertEquals(flippedApex.y, rebentArc.apex.y, 0.01f)
+        val rebentArcTpl = AutoShapeRecognizer.buildCurvedTouchPoints(
+            rebentArc.p0,
+            rebentArc.pc,
+            rebentArc.p1,
+            hasArrowHead = false,
+            medianPressure = 0.5f,
+            baseSize = 1.0f,
+            baseTimestamp = 1000L,
+        )
+        assertTrue(rebentArcTpl.size() >= 40)
+
+        // 2. Committed CURVED_ARROW (with solid filled head) -> recovers Pc & hasArrowHead == true
+        val caPts = AutoShapeRecognizer.sampleCurvedArrow(p0, pc, p1)
+        val detectedArrow = AutoShapeRecognizer.detectEditableCurve(caPts)
+        assertNotNull(detectedArrow)
+        assertTrue(detectedArrow!!.hasArrowHead)
+        assertEquals(p0.x, detectedArrow.p0.x, 0.5f)
+        assertEquals(p1.x, detectedArrow.p1.x, 0.5f)
+        assertEquals(300f, detectedArrow.apex.x, 4.0f)
+        assertEquals(360f, detectedArrow.apex.y, 4.0f)
+
+        // Flatten curved arrow completely straight (apex right on chord midpoint) -> still builds valid filled arrow
+        val flatApex = Pt(300f, 480f)
+        val flatPc = AutoShapeRecognizer.computeControlPointForApex(p0, p1, flatApex)
+        val flatArrowTpl = AutoShapeRecognizer.buildCurvedTouchPoints(
+            p0,
+            flatPc,
+            p1,
+            hasArrowHead = true,
+            medianPressure = 0.5f,
+            baseSize = 1.0f,
+            baseTimestamp = 2000L,
+        )
+        assertTrue(flatArrowTpl.size() >= 80)
+        assertEquals(p1.x, flatArrowTpl.points.last().x, 0.5f)
+        assertEquals(p1.y, flatArrowTpl.points.last().y, 0.5f)
+
+        // 3. Non-curves must NOT show Bend Handle (straight line, straight arrow, L-axes, sine wave, box, circle)
+        assertNull(AutoShapeRecognizer.detectEditableCurve((0..40).map { i -> Pt(100f + i * 10f, 300f) }))
+        val straightArrow = AutoShapeRecognizer.recognize(
+            (0..24).map { i -> Pt(100f + i * 12f, 300f) } + (1..8).map { i -> Pt(388f - i * 6f, 300f - i * 4f) },
+        )!!.points
+        assertNull(AutoShapeRecognizer.detectEditableCurve(straightArrow))
+        val lAxes = AutoShapeRecognizer.recognize(
+            (0..20).map { i -> Pt(200f, 180f + i * 14f) } + (1..24).map { i -> Pt(200f + i * 14f, 460f) },
+        )!!.points
+        assertNull(AutoShapeRecognizer.detectEditableCurve(lAxes))
+        val sinWave = (0..80).map { i ->
+            val t = i / 80f
+            Pt(100f + t * 360f, 400f - 80f * sin(2.0 * PI * t).toFloat())
+        }
+        assertNull(AutoShapeRecognizer.detectEditableCurve(sinWave))
+        assertNull(AutoShapeRecognizer.detectEditableCurve(sampleBox(100f, 100f, 400f, 300f)))
+        val closedCircle = (0..72).map { i ->
+            val a = 2.0 * PI * i / 72.0
+            Pt(400f + 120f * cos(a).toFloat(), 500f + 120f * sin(a).toFloat())
+        }
+        assertNull(AutoShapeRecognizer.detectEditableCurve(closedCircle))
+    }
+
     private fun sampleTriangleStroke(v0: Pt, v1: Pt, v2: Pt): List<Pt> {
         val out = mutableListOf<Pt>()
         fun edge(a: Pt, b: Pt) {

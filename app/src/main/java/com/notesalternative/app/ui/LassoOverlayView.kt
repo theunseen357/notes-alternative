@@ -101,6 +101,7 @@ class LassoOverlayView @JvmOverloads constructor(
         DRAW_BOX,
         PUSH_SPACE,
         DRAW_FREEHAND,
+        BEND_CURVE,
     }
 
     private var inputMode: LassoInputMode = LassoInputMode.FREEHAND
@@ -119,6 +120,18 @@ class LassoOverlayView @JvmOverloads constructor(
     private var selectionPageBounds = RectF()
     private var selectedIsOval: Boolean = false
     private var selectedWaveGuide: AutoShapeRecognizer.WaveAxisGuide? = null
+    private var selectedEditableCurve: AutoShapeRecognizer.EditableCurve? = null
+    private var liveCurvePcX: Float = 0f
+    private var liveCurvePcY: Float = 0f
+    private var curveBendMoved: Boolean = false
+    private var curveBendLiftedSurface: Boolean = false
+    private val curvePreviewPath = Path()
+    private val curveArrowHeadPath = Path()
+    private val bendDiamondPath = Path()
+    private val curveArrowHeadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        style = Paint.Style.FILL
+    }
     private var dragMode = DragMode.NONE
     private var dragStartPageX = 0f
     private var dragStartPageY = 0f
@@ -412,6 +425,9 @@ class LassoOverlayView @JvmOverloads constructor(
         selectedShapeIndices.clear()
         selectedImageIds.clear()
         outsideTapExitGate.reset()
+        selectedEditableCurve = null
+        curveBendMoved = false
+        curveBendLiftedSurface = false
         resetLiveTransform()
 
         for (img in allImages) {
@@ -819,6 +835,9 @@ class LassoOverlayView @JvmOverloads constructor(
         fingerDragStartTimeMs = 0L
         ignoringCurrentGesture = false
         outsideTapExitGate.reset()
+        selectedEditableCurve = null
+        curveBendMoved = false
+        curveBendLiftedSurface = false
         freehandPointerId = MotionEvent.INVALID_POINTER_ID
         freehandStartTimeMs = 0L
         freehandIgnoringGesture = false
@@ -1422,6 +1441,11 @@ class LassoOverlayView @JvmOverloads constructor(
             return
         }
 
+        if (dragMode == DragMode.BEND_CURVE) {
+            drawLiveCurveBend(canvas)
+            return
+        }
+
         if (dragMode == DragMode.PUSH_SPACE) {
             if (floatingDragging && !surfaceLiftedForDrag && hasActiveLiveTransform()) {
                 val oldScreen = toScreenRect(selectionPageBounds)
@@ -1551,8 +1575,12 @@ class LassoOverlayView @JvmOverloads constructor(
             val showEdgeHandles = supportsEdgeStretchHandles()
             val showTopBottom = showEdgeHandles && screenBox.width() >= LassoTransformMath.MIN_EDGE_HANDLE_SPAN_PX
             val showLeftRight = showEdgeHandles && screenBox.height() >= LassoTransformMath.MIN_EDGE_HANDLE_SPAN_PX
+            val curveNearTopEdge = selectedEditableCurve?.let { c ->
+                val apexY = toScreenY(if (hasActiveLiveTransform()) transformY(c.apex.y) else c.apex.y)
+                abs(apexY - screenBox.top) <= 28f
+            } ?: false
 
-            drawRotateHandle(canvas, screenBox, hasTopBottomEdgeHandles = showTopBottom)
+            drawRotateHandle(canvas, screenBox, hasTopBottomEdgeHandles = showTopBottom || curveNearTopEdge)
 
             if (showTopBottom) {
                 drawEdgeHandle(canvas, screenBox.centerX(), screenBox.top, horizontal = true)
@@ -1568,6 +1596,18 @@ class LassoOverlayView @JvmOverloads constructor(
             drawHandle(canvas, screenBox.right, screenBox.top, r)
             drawHandle(canvas, screenBox.left, screenBox.bottom, r)
             drawHandle(canvas, screenBox.right, screenBox.bottom, r)
+
+            selectedEditableCurve?.let { curve ->
+                val p0x = toScreenX(if (hasActiveLiveTransform()) transformX(curve.p0.x) else curve.p0.x)
+                val p0y = toScreenY(if (hasActiveLiveTransform()) transformY(curve.p0.y) else curve.p0.y)
+                val p1x = toScreenX(if (hasActiveLiveTransform()) transformX(curve.p1.x) else curve.p1.x)
+                val p1y = toScreenY(if (hasActiveLiveTransform()) transformY(curve.p1.y) else curve.p1.y)
+                val ax = toScreenX(if (hasActiveLiveTransform()) transformX(curve.apex.x) else curve.apex.x)
+                val ay = toScreenY(if (hasActiveLiveTransform()) transformY(curve.apex.y) else curve.apex.y)
+                canvas.drawCircle(p0x, p0y, 4.0f, rotateDotPaint)
+                canvas.drawCircle(p1x, p1y, 4.0f, rotateDotPaint)
+                drawCurveBendHandle(canvas, ax, ay)
+            }
         }
         canvas.restoreToCount(boxSave)
     }
@@ -1608,6 +1648,100 @@ class LassoOverlayView @JvmOverloads constructor(
         canvas.drawCircle(cx, cy, 5.0f, rotateDotPaint)
         canvas.drawCircle(x1, y1, 3.5f, rotateDotPaint)
         canvas.drawCircle(x2, y2, 3.5f, rotateDotPaint)
+    }
+
+    private fun drawCurveBendHandle(canvas: Canvas, cx: Float, cy: Float) {
+        val radius = 13f
+        canvas.drawCircle(cx, cy, radius, rotateHandleFill)
+        canvas.drawCircle(cx, cy, radius, rotateHandleStroke)
+        val d = 5.5f
+        bendDiamondPath.rewind()
+        bendDiamondPath.moveTo(cx, cy - d)
+        bendDiamondPath.lineTo(cx + d, cy)
+        bendDiamondPath.lineTo(cx, cy + d)
+        bendDiamondPath.lineTo(cx - d, cy)
+        bendDiamondPath.close()
+        canvas.drawPath(bendDiamondPath, rotateDotPaint)
+    }
+
+    private fun drawLiveCurveBend(canvas: Canvas) {
+        val curve = selectedEditableCurve ?: return
+        val shape = selectedShapeIndices.firstOrNull()?.let { allShapes.getOrNull(it) } ?: return
+        if (!curveBendLiftedSurface) {
+            val oldScreen = toScreenRect(selectionPageBounds)
+            oldScreen.inset(-8f, -8f)
+            canvas.drawRect(oldScreen, maskWhitePaint)
+        }
+        val p0 = curve.p0
+        val p1 = curve.p1
+        val pc = AutoShapeRecognizer.Pt(liveCurvePcX, liveCurvePcY)
+        val apex = AutoShapeRecognizer.Pt(
+            0.25f * p0.x + 0.50f * pc.x + 0.25f * p1.x,
+            0.25f * p0.y + 0.50f * pc.y + 0.25f * p1.y,
+        )
+
+        val displayColor = StrokeColor.toEinkDisplayColor(
+            shape.strokeColor,
+            shape.shapeType == ShapeFactory.SHAPE_MARKER_SCRIBBLE,
+        )
+        val sw = max(2.5f, shape.renderStrokeWidth * viewport.scale)
+        previewStrokePaint.color = displayColor
+        previewStrokePaint.strokeWidth = sw
+        curveArrowHeadPaint.color = displayColor
+        if (ShapeTexture.isDashed(shape.texture)) {
+            previewStrokePaint.strokeCap = Paint.Cap.BUTT
+            previewStrokePaint.pathEffect = DashPathEffect(
+                floatArrayOf(max(12f, sw * 4.0f), max(8f, sw * 2.8f)),
+                0f,
+            )
+        } else {
+            previewStrokePaint.strokeCap = Paint.Cap.ROUND
+            previewStrokePaint.pathEffect = null
+        }
+
+        val p0x = toScreenX(p0.x)
+        val p0y = toScreenY(p0.y)
+        val p1x = toScreenX(p1.x)
+        val p1y = toScreenY(p1.y)
+
+        // Subtle dashed chord guide showing pinned endpoints while bending curvature
+        canvas.drawLine(p0x, p0y, p1x, p1y, ovalGuideDashPaint)
+
+        if (curve.hasArrowHead) {
+            val head = AutoShapeRecognizer.computeCurvedArrowHead(p0, pc, p1)
+            val headLen = hypot(head.tip.x - head.baseCenter.x, head.tip.y - head.baseCenter.y)
+            val fullPts = AutoShapeRecognizer.sampleQuadBezier(p0, pc, p1)
+            var stopIdx = fullPts.lastIndex
+            while (stopIdx > 1 && hypot(fullPts[stopIdx].x - p1.x, fullPts[stopIdx].y - p1.y) < headLen * 0.96f) {
+                stopIdx--
+            }
+            if (stopIdx >= 1) {
+                curvePreviewPath.rewind()
+                curvePreviewPath.moveTo(toScreenX(fullPts[0].x), toScreenY(fullPts[0].y))
+                for (i in 1..stopIdx) {
+                    curvePreviewPath.lineTo(toScreenX(fullPts[i].x), toScreenY(fullPts[i].y))
+                }
+                curvePreviewPath.lineTo(toScreenX(head.baseCenter.x), toScreenY(head.baseCenter.y))
+                canvas.drawPath(curvePreviewPath, previewStrokePaint)
+            }
+            curveArrowHeadPath.rewind()
+            curveArrowHeadPath.moveTo(toScreenX(head.tip.x), toScreenY(head.tip.y))
+            curveArrowHeadPath.lineTo(toScreenX(head.leftWing.x), toScreenY(head.leftWing.y))
+            curveArrowHeadPath.lineTo(toScreenX(head.rightWing.x), toScreenY(head.rightWing.y))
+            curveArrowHeadPath.close()
+            canvas.drawPath(curveArrowHeadPath, curveArrowHeadPaint)
+        } else {
+            curvePreviewPath.rewind()
+            curvePreviewPath.moveTo(p0x, p0y)
+            curvePreviewPath.quadTo(toScreenX(pc.x), toScreenY(pc.y), p1x, p1y)
+            canvas.drawPath(curvePreviewPath, previewStrokePaint)
+        }
+        previewStrokePaint.pathEffect = null
+        previewStrokePaint.strokeCap = Paint.Cap.ROUND
+
+        canvas.drawCircle(p0x, p0y, 4.5f, rotateDotPaint)
+        canvas.drawCircle(p1x, p1y, 4.5f, rotateDotPaint)
+        drawCurveBendHandle(canvas, toScreenX(apex.x), toScreenY(apex.y))
     }
 
     private fun computeRotateHandleCenter(screenBox: RectF): Pair<Float, Float> {
@@ -2004,6 +2138,40 @@ class LassoOverlayView @JvmOverloads constructor(
                     }
                 }
 
+                // Priority hit-test for the Curve Bend Handle on selected ARC / CURVED_ARROW (stylus only)
+                val editableCurve = selectedEditableCurve
+                if (!isFinger && editableCurve != null && !getSelectionSummary().isLockedSelection) {
+                    val apexScreenX = toScreenX(editableCurve.apex.x)
+                    val apexScreenY = toScreenY(editableCurve.apex.y)
+                    if (hypot(sx - apexScreenX, sy - apexScreenY) <= HANDLE_HIT_RADIUS) {
+                        dragMode = DragMode.BEND_CURVE
+                        liveCurvePcX = editableCurve.pc.x
+                        liveCurvePcY = editableCurve.pc.y
+                        curveBendMoved = false
+                        curveBendLiftedSurface = false
+                        lastGhostUpdateUptimeMs = 0L
+                        onDragActiveChanged?.invoke(true)
+                        val liftCb = onLiftSelectionFromSurface
+                        if (liftCb != null) {
+                            val gen = ++dragSessionGen
+                            runCatching { EpdController.applyTransientUpdate(UpdateMode.ANIMATION_QUALITY) }
+                            val unselectedShapes = allShapes.filterIndexed { idx, _ -> idx !in selectedShapeIndices }
+                            val unselectedImgs = allImages.filter { it.id !in selectedImageIds }
+                            invalidate()
+                            liftCb.invoke(unselectedShapes, unselectedImgs) {
+                                if (gen == dragSessionGen && dragMode == DragMode.BEND_CURVE) {
+                                    curveBendLiftedSurface = true
+                                    invalidate()
+                                }
+                            }
+                        } else {
+                            runCatching { EpdController.applyTransientUpdate(UpdateMode.ANIMATION_QUALITY) }
+                            invalidate()
+                        }
+                        return true
+                    }
+                }
+
                 val hitZone = hitTestSelection(sx, sy, allowResizeAndRotate = !isFinger)
                 if (hitZone == LassoTransformMath.SelectionHitZone.BLOCKED_HANDLE) {
                     // Finger touched rotation or outer resize handle: stay selected without resizing/rotating
@@ -2075,6 +2243,7 @@ class LassoOverlayView @JvmOverloads constructor(
                     selectionPageBounds.setEmpty()
                     selectedIsOval = false
                     selectedWaveGuide = null
+                    selectedEditableCurve = null
                     notifySelection()
                     invalidate()
                     return true
@@ -2247,6 +2416,27 @@ class LassoOverlayView @JvmOverloads constructor(
                         }
                     }
 
+                    DragMode.BEND_CURVE -> {
+                        val curve = selectedEditableCurve
+                        if (curve != null) {
+                            val newPc = AutoShapeRecognizer.computeControlPointForApex(
+                                curve.p0,
+                                curve.p1,
+                                AutoShapeRecognizer.Pt(px, py),
+                            )
+                            if (hypot(newPc.x - curve.pc.x, newPc.y - curve.pc.y) >= 3f) {
+                                curveBendMoved = true
+                            }
+                            liveCurvePcX = newPc.x
+                            liveCurvePcY = newPc.y
+                            val now = SystemClock.uptimeMillis()
+                            if (now - lastGhostUpdateUptimeMs >= GHOST_MOVE_INTERVAL_MS) {
+                                lastGhostUpdateUptimeMs = now
+                                invalidate()
+                            }
+                        }
+                    }
+
                     DragMode.DRAW_FREEHAND, DragMode.NONE -> Unit
                 }
             }
@@ -2324,6 +2514,38 @@ class LassoOverlayView @JvmOverloads constructor(
                 }
             } else {
                 invalidate()
+            }
+            return
+        }
+
+        if (prevDragMode == DragMode.BEND_CURVE) {
+            dragMode = DragMode.NONE
+            val curve = selectedEditableCurve
+            val didMove = commit && curveBendMoved && curve != null
+            val wasLifted = curveBendLiftedSurface
+            curveBendMoved = false
+            curveBendLiftedSurface = false
+            if (didMove) {
+                commitCurveBend(curve!!, AutoShapeRecognizer.Pt(liveCurvePcX, liveCurvePcY))
+                onDragActiveChanged?.invoke(false)
+            } else {
+                if (wasLifted) {
+                    val restoreCb = onRestoreSurfaceAfterNoOpDrag
+                    if (restoreCb != null) {
+                        restoreCb.invoke {
+                            invalidate()
+                            onDragActiveChanged?.invoke(false)
+                        }
+                    } else {
+                        runCatching { EpdController.clearTransientUpdate(true) }
+                        invalidate()
+                        onDragActiveChanged?.invoke(false)
+                    }
+                } else {
+                    runCatching { EpdController.clearTransientUpdate(true) }
+                    invalidate()
+                    onDragActiveChanged?.invoke(false)
+                }
             }
             return
         }
@@ -2483,7 +2705,42 @@ class LassoOverlayView @JvmOverloads constructor(
     }
 
     private fun supportsEdgeStretchHandles(): Boolean {
-        return selectedShapeIndices.isNotEmpty() && selectedImageIds.isEmpty()
+        return selectedShapeIndices.isNotEmpty() && selectedImageIds.isEmpty() && selectedEditableCurve == null
+    }
+
+    private fun commitCurveBend(
+        curve: AutoShapeRecognizer.EditableCurve,
+        newPc: AutoShapeRecognizer.Pt,
+    ) {
+        val idx = selectedShapeIndices.firstOrNull() ?: return
+        val orig = allShapes.getOrNull(idx) ?: return
+        val rawPts = orig.touchPointList?.points.orEmpty()
+        val pressures = rawPts.mapNotNull { it?.pressure }.filter { it > 0f }.sorted()
+        val medianPressure = if (pressures.isNotEmpty()) pressures[pressures.size / 2] else 0.5f
+        val baseSize = rawPts.firstOrNull()?.size?.takeIf { it > 0f } ?: 1.0f
+        val baseTs = rawPts.firstOrNull()?.timestamp ?: System.currentTimeMillis()
+
+        val updatedPts = AutoShapeRecognizer.buildCurvedTouchPoints(
+            p0 = curve.p0,
+            pc = newPc,
+            p1 = curve.p1,
+            hasArrowHead = curve.hasArrowHead,
+            medianPressure = medianPressure,
+            baseSize = baseSize,
+            baseTimestamp = baseTs,
+        )
+        allShapes[idx] = ShapeUtils.cloneShape(orig, updatedPts)
+        recomputeSelectionBounds()
+        // Keep the Bend Handle available even if user temporarily bent the curve nearly flat
+        selectedEditableCurve = AutoShapeRecognizer.EditableCurve(
+            p0 = curve.p0,
+            pc = newPc,
+            p1 = curve.p1,
+            hasArrowHead = curve.hasArrowHead,
+        )
+        onMutationCommitted?.invoke(allShapes.toList(), allImages.toList(), true, emptyList())
+        notifySelection()
+        invalidate()
     }
 
     private fun hitTestSelection(
@@ -2730,9 +2987,15 @@ class LassoOverlayView @JvmOverloads constructor(
             } else {
                 null
             }
+            selectedEditableCurve = if (!selectedIsOval && selectedWaveGuide == null && pts != null) {
+                AutoShapeRecognizer.detectEditableCurve(pts)
+            } else {
+                null
+            }
         } else {
             selectedIsOval = false
             selectedWaveGuide = null
+            selectedEditableCurve = null
         }
     }
 

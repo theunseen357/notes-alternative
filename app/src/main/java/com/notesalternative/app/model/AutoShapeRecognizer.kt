@@ -849,12 +849,20 @@ object AutoShapeRecognizer {
         )
     }
 
+    fun computeCurvedArrowHead(p0: Pt, pc: Pt, p1: Pt): ArrowHeadGeometry {
+        val approxLen = approximateQuadBezierLength(p0, pc, p1)
+        val rawDx = p1.x - pc.x
+        val rawDy = p1.y - pc.y
+        val dirX = if (hypot(rawDx, rawDy) >= 4f) rawDx else (p1.x - p0.x)
+        val dirY = if (hypot(rawDx, rawDy) >= 4f) rawDy else (p1.y - p0.y)
+        return computeArrowHead(dirX, dirY, p1.x, p1.y, approxLen)
+    }
+
     fun computeCurvedArrowHead(state: InteractiveShapeState): ArrowHeadGeometry {
         val p0 = Pt(state.anchorX, state.anchorY)
         val p1 = Pt(state.endX, state.endY)
         val pc = resolveArcControlPoint(state)
-        val approxLen = approximateQuadBezierLength(p0, pc, p1)
-        return computeArrowHead(p1.x - pc.x, p1.y - pc.y, p1.x, p1.y, approxLen)
+        return computeCurvedArrowHead(p0, pc, p1)
     }
 
     fun computeCoordinateAxesHeads(state: InteractiveShapeState): Pair<ArrowHeadGeometry, ArrowHeadGeometry> {
@@ -1269,6 +1277,212 @@ object AutoShapeRecognizer {
         }
 
         return Triple(minX, maxX, baselineY)
+    }
+
+    data class EditableCurve(
+        val p0: Pt,
+        val pc: Pt,
+        val p1: Pt,
+        val hasArrowHead: Boolean,
+    ) {
+        /** Exact point on the quadratic Bezier curve at t = 0.5 (where the Bend Handle sits). */
+        val apex: Pt
+            get() = Pt(
+                0.25f * p0.x + 0.50f * pc.x + 0.25f * p1.x,
+                0.25f * p0.y + 0.50f * pc.y + 0.25f * p1.y,
+            )
+    }
+
+    /**
+     * Solves for the exact quadratic Bezier control point Pc such that B(0.5) passes directly
+     * through [apex] while endpoints [p0] and [p1] remain pinned in place.
+     */
+    fun computeControlPointForApex(p0: Pt, p1: Pt, apex: Pt): Pt = Pt(
+        2f * apex.x - 0.5f * (p0.x + p1.x),
+        2f * apex.y - 0.5f * (p0.y + p1.y),
+    )
+
+    /**
+     * Detects whether a committed stroke in Lasso is a smooth editable open curve (ARC / parabola)
+     * or Curved Arrow (CURVED_ARROW with solid filled arrowhead) so Lasso can display an interactive
+     * Bend Handle right at the curve midpoint apex to reshape curvature smoothly at any time.
+     */
+    fun detectEditableCurve(points: List<Pt>): EditableCurve? {
+        if (points.size < 16) return null
+
+        // 1. Check for a Curved Arrow: smooth Bezier shaft entering the 90 deg arrowhead base turn
+        detectCommittedCurvedArrow(points)?.let { return it }
+
+        // 2. Check for a plain smooth open curve (ARC / parabola / exponential)
+        val fit = fitSmoothQuadBezier(
+            points = points,
+            minBowPx = 10f,
+            minBowChordRatio = 0.045f,
+            maxNormRms = 0.065f,
+            maxCornerRatio = 0.85f,
+        ) ?: return null
+        return EditableCurve(
+            p0 = fit.p0,
+            pc = fit.pc,
+            p1 = fit.p1,
+            hasArrowHead = false,
+        )
+    }
+
+    private fun detectCommittedCurvedArrow(points: List<Pt>): EditableCurve? {
+        if (points.size < 36) return null
+        val p0 = points.first()
+        val p1 = points.last()
+        val chord = hypot(p1.x - p0.x, p1.y - p0.y)
+        if (chord < 60f) return null
+
+        // Walk forward along the smooth curved shaft until the sharp turn entering the filled arrowhead
+        var turnIdx = -1
+        for (i in 4 until points.size - 10) {
+            var back = i - 1
+            while (back > 0 && hypot(points[i].x - points[back].x, points[i].y - points[back].y) < 3f) {
+                back--
+            }
+            var fwd = i + 1
+            while (fwd < points.lastIndex && hypot(points[fwd].x - points[i].x, points[fwd].y - points[i].y) < 3f) {
+                fwd++
+            }
+            val inDx = points[i].x - points[back].x
+            val inDy = points[i].y - points[back].y
+            val outDx = points[fwd].x - points[i].x
+            val outDy = points[fwd].y - points[i].y
+            val inLen = hypot(inDx, inDy)
+            val outLen = hypot(outDx, outDy)
+            if (inLen < 2.5f || outLen < 2.5f) continue
+            val cosTurn = (inDx * outDx + inDy * outDy) / (inLen * outLen)
+            if (cosTurn < 0.35f) {
+                turnIdx = i
+                break
+            }
+        }
+        if (turnIdx < 12 || points.size - turnIdx < 20) return null
+
+        val shaft = points.subList(0, turnIdx + 1)
+        val baseEnd = shaft.last()
+        val tailGap = hypot(p1.x - baseEnd.x, p1.y - baseEnd.y)
+        if (tailGap < 12f || tailGap > chord * 0.45f) return null
+
+        // Verify all tail points belong to a compact arrowhead clustered around p1
+        var maxTailDist = 0f
+        var sharpHeadTurns = 0
+        for (i in turnIdx + 1 until points.size) {
+            val d = hypot(points[i].x - p1.x, points[i].y - p1.y)
+            if (d > maxTailDist) maxTailDist = d
+            if (i in (turnIdx + 2) until points.lastIndex) {
+                val ax = points[i].x - points[i - 1].x
+                val ay = points[i].y - points[i - 1].y
+                val bx = points[i + 1].x - points[i].x
+                val by = points[i + 1].y - points[i].y
+                val la = hypot(ax, ay)
+                val lb = hypot(bx, by)
+                if (la >= 1.5f && lb >= 1.5f && (ax * bx + ay * by) / (la * lb) < -0.25f) {
+                    sharpHeadTurns++
+                }
+            }
+        }
+        if (maxTailDist > max(tailGap * 1.45f, chord * 0.48f)) return null
+        if (sharpHeadTurns < 3) return null
+
+        // Fit Pc across the shaft parameterized on [0 .. shaftLen / (shaftLen + tailGap)] toward p1
+        val m = shaft.size
+        val cumLen = FloatArray(m)
+        for (i in 1 until m) {
+            cumLen[i] = cumLen[i - 1] + hypot(shaft[i].x - shaft[i - 1].x, shaft[i].y - shaft[i - 1].y)
+        }
+        val shaftLen = cumLen[m - 1]
+        if (shaftLen < 45f) return null
+        val totalApprox = shaftLen + tailGap
+
+        val ts = DoubleArray(m) { i -> (cumLen[i] / totalApprox).toDouble().coerceIn(0.0, 1.0) }
+        var pc = Pt((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f)
+        for (iter in 0 until 3) {
+            var sumW2 = 0.0
+            var sumWRx = 0.0
+            var sumWRy = 0.0
+            for (i in 1 until m) {
+                val t = ts[i].coerceIn(0.01, 0.99)
+                val omt = 1.0 - t
+                val w = 2.0 * omt * t
+                val remX = shaft[i].x - (omt * omt * p0.x + t * t * p1.x)
+                val remY = shaft[i].y - (omt * omt * p0.y + t * t * p1.y)
+                sumW2 += w * w
+                sumWRx += w * remX
+                sumWRy += w * remY
+            }
+            if (sumW2 <= 1e-6) return null
+            pc = Pt((sumWRx / sumW2).toFloat(), (sumWRy / sumW2).toFloat())
+            for (i in 1 until m) {
+                ts[i] = projectPointOnQuadBezierT(p0, pc, p1, shaft[i], ts[i])
+            }
+        }
+
+        // Verify genuine curvature (reject straight ARROWs!) & tight Bezier fit along shaft
+        val ux = (p1.x - p0.x) / chord
+        val uy = (p1.y - p0.y) / chord
+        val nx = -uy
+        val ny = ux
+        val midX = 0.25f * p0.x + 0.50f * pc.x + 0.25f * p1.x
+        val midY = 0.25f * p0.y + 0.50f * pc.y + 0.25f * p1.y
+        val bowHeight = abs((midX - p0.x) * nx + (midY - p0.y) * ny)
+        if (bowHeight < max(12f, chord * 0.055f)) return null
+
+        var sumSq = 0.0
+        var peakIdx = 0
+        var maxSide = 0f
+        for (i in 0 until m) {
+            val t = ts[i].toFloat().coerceIn(0f, 1f)
+            val omt = 1f - t
+            val bx = omt * omt * p0.x + 2f * omt * t * pc.x + t * t * p1.x
+            val by = omt * omt * p0.y + 2f * omt * t * pc.y + t * t * p1.y
+            val err = hypot(shaft[i].x - bx, shaft[i].y - by)
+            sumSq += (err * err).toDouble()
+            val side = abs((shaft[i].x - p0.x) * nx + (shaft[i].y - p0.y) * ny)
+            if (side > maxSide) {
+                maxSide = side
+                peakIdx = i
+            }
+        }
+        val rms = sqrt(sumSq / m.toDouble()).toFloat()
+        val scale = max(bowHeight, chord * 0.25f)
+        if (rms / scale > 0.075f) return null
+
+        // Reject sharp L-corners / coordinate axes where 2 straight segments beat the smooth curve
+        val peakPt = shaft[peakIdx]
+        var sumVSq = 0.0
+        for (i in 0 until m) {
+            val dv = if (i <= peakIdx) {
+                pointToSegmentDistance(shaft[i].x, shaft[i].y, p0.x, p0.y, peakPt.x, peakPt.y)
+            } else {
+                pointToSegmentDistance(shaft[i].x, shaft[i].y, peakPt.x, peakPt.y, baseEnd.x, baseEnd.y)
+            }
+            sumVSq += (dv * dv).toDouble()
+        }
+        val vRms = sqrt(sumVSq / m.toDouble()).toFloat()
+        if (rms >= vRms * 0.85f) return null
+
+        return EditableCurve(p0 = p0, pc = pc, p1 = p1, hasArrowHead = true)
+    }
+
+    fun buildCurvedTouchPoints(
+        p0: Pt,
+        pc: Pt,
+        p1: Pt,
+        hasArrowHead: Boolean,
+        medianPressure: Float,
+        baseSize: Float,
+        baseTimestamp: Long,
+    ): TouchPointList {
+        val pts = if (hasArrowHead) sampleCurvedArrow(p0, pc, p1) else sampleQuadBezier(p0, pc, p1)
+        val out = TouchPointList()
+        pts.forEachIndexed { idx, p ->
+            out.add(TouchPoint(p.x, p.y, medianPressure, baseSize, baseTimestamp + idx * 4L))
+        }
+        return out
     }
 
     fun recognizeTouchPoints(
@@ -2100,35 +2314,43 @@ object AutoShapeRecognizer {
         if (majorSide < max(minBowPx, chord * minBowChordRatio)) return null
         if (minorSide > majorSide * 0.16f) return null
 
-        // Closed-form linear least-squares Quadratic Bezier control point Pc
-        var sumW2 = 0.0
-        var sumWRx = 0.0
-        var sumWRy = 0.0
-        for (i in 1 until n - 1) {
-            val t = i.toDouble() / (n - 1).toDouble()
-            val omt = 1.0 - t
-            val w = 2.0 * omt * t
-            val remX = sampled[i].x - (omt * omt * p0.x + t * t * p1.x)
-            val remY = sampled[i].y - (omt * omt * p0.y + t * t * p1.y)
-            sumW2 += w * w
-            sumWRx += w * remX
-            sumWRy += w * remY
+        // Closed-form linear least-squares Quadratic Bezier control point Pc with Newton
+        // parameter projection refinement so true geometric perpendicular error is measured.
+        val ts = DoubleArray(n) { i -> i.toDouble() / (n - 1).toDouble() }
+        var pc = Pt((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f)
+        for (iter in 0 until 3) {
+            var sumW2 = 0.0
+            var sumWRx = 0.0
+            var sumWRy = 0.0
+            for (i in 1 until n - 1) {
+                val t = ts[i].coerceIn(0.01, 0.99)
+                val omt = 1.0 - t
+                val w = 2.0 * omt * t
+                val remX = sampled[i].x - (omt * omt * p0.x + t * t * p1.x)
+                val remY = sampled[i].y - (omt * omt * p0.y + t * t * p1.y)
+                sumW2 += w * w
+                sumWRx += w * remX
+                sumWRy += w * remY
+            }
+            if (sumW2 <= 1e-6) return null
+            pc = Pt((sumWRx / sumW2).toFloat(), (sumWRy / sumW2).toFloat())
+            for (i in 1 until n - 1) {
+                ts[i] = projectPointOnQuadBezierT(p0, pc, p1, sampled[i], ts[i])
+            }
         }
-        if (sumW2 <= 1e-6) return null
-        val pc = Pt((sumWRx / sumW2).toFloat(), (sumWRy / sumW2).toFloat())
 
         val midX = 0.25f * p0.x + 0.50f * pc.x + 0.25f * p1.x
         val midY = 0.25f * p0.y + 0.50f * pc.y + 0.25f * p1.y
         val bowHeight = abs((midX - p0.x) * nx + (midY - p0.y) * ny)
         if (bowHeight < max(minBowPx, chord * minBowChordRatio)) return null
 
-        // Evaluate smooth Bezier error vs sharp 2-segment V-corner polyline (P0 -> peak -> P1)
+        // Evaluate true geometric Bezier error vs sharp 2-segment V-corner polyline (P0 -> peak -> P1)
         val peakPt = sampled[peakIdx]
         var sumBezSq = 0.0
         var maxBezDist = 0f
         var sumVSq = 0.0
         for (i in 0 until n) {
-            val t = i.toFloat() / (n - 1).toFloat()
+            val t = ts[i].toFloat().coerceIn(0f, 1f)
             val omt = 1f - t
             val bx = omt * omt * p0.x + 2f * omt * t * pc.x + t * t * p1.x
             val by = omt * omt * p0.y + 2f * omt * t * pc.y + t * t * p1.y
@@ -2374,6 +2596,25 @@ object AutoShapeRecognizer {
             points = sampleQuadBezier(p0, pc, p1),
             arcControlPt = pc,
         )
+    }
+
+    private fun projectPointOnQuadBezierT(
+        p0: Pt,
+        pc: Pt,
+        p1: Pt,
+        q: Pt,
+        tInit: Double,
+    ): Double {
+        val t = tInit.coerceIn(0.0, 1.0)
+        val omt = 1.0 - t
+        val bx = omt * omt * p0.x + 2.0 * omt * t * pc.x + t * t * p1.x
+        val by = omt * omt * p0.y + 2.0 * omt * t * pc.y + t * t * p1.y
+        val bpx = 2.0 * (omt * (pc.x - p0.x) + t * (p1.x - pc.x))
+        val bpy = 2.0 * (omt * (pc.y - p0.y) + t * (p1.y - pc.y))
+        val denom = bpx * bpx + bpy * bpy
+        if (denom <= 1e-6) return t
+        val step = ((bx - q.x) * bpx + (by - q.y) * bpy) / denom
+        return (t - step).coerceIn(0.0, 1.0)
     }
 
     private fun approximateQuadBezierLength(p0: Pt, pc: Pt, p1: Pt): Float {
@@ -2782,9 +3023,8 @@ object AutoShapeRecognizer {
         return out
     }
 
-    private fun sampleCurvedArrow(p0: Pt, pc: Pt, p1: Pt): List<Pt> {
-        val approxLen = approximateQuadBezierLength(p0, pc, p1)
-        val head = computeArrowHead(p1.x - pc.x, p1.y - pc.y, p1.x, p1.y, approxLen)
+    fun sampleCurvedArrow(p0: Pt, pc: Pt, p1: Pt): List<Pt> {
+        val head = computeCurvedArrowHead(p0, pc, p1)
         val headLen = hypot(head.tip.x - head.baseCenter.x, head.tip.y - head.baseCenter.y)
         val fullCurve = sampleQuadBezier(p0, pc, p1)
         val out = mutableListOf<Pt>()
