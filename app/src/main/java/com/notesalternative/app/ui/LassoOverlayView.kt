@@ -125,6 +125,9 @@ class LassoOverlayView @JvmOverloads constructor(
     private var liveCurvePcY: Float = 0f
     private var curveBendMoved: Boolean = false
     private var curveBendLiftedSurface: Boolean = false
+    private var liveVectorArrowResizeActive: Boolean = false
+    private var liveVectorArrowResizeLiftedSurface: Boolean = false
+    private val liveVectorArrowResizeItems = ArrayList<Pair<Shape, AutoShapeRecognizer.EditableArrowOrAxes>>(4)
     private val curvePreviewPath = Path()
     private val curveArrowHeadPath = Path()
     private val bendDiamondPath = Path()
@@ -449,6 +452,9 @@ class LassoOverlayView @JvmOverloads constructor(
         selectedEditableCurve = null
         curveBendMoved = false
         curveBendLiftedSurface = false
+        liveVectorArrowResizeActive = false
+        liveVectorArrowResizeLiftedSurface = false
+        liveVectorArrowResizeItems.clear()
         resetLiveTransform()
 
         for (img in allImages) {
@@ -860,6 +866,9 @@ class LassoOverlayView @JvmOverloads constructor(
         selectedEditableCurve = null
         curveBendMoved = false
         curveBendLiftedSurface = false
+        liveVectorArrowResizeActive = false
+        liveVectorArrowResizeLiftedSurface = false
+        liveVectorArrowResizeItems.clear()
         freehandPointerId = MotionEvent.INVALID_POINTER_ID
         freehandStartTimeMs = 0L
         freehandIgnoringGesture = false
@@ -1468,6 +1477,11 @@ class LassoOverlayView @JvmOverloads constructor(
             return
         }
 
+        if (liveVectorArrowResizeActive) {
+            drawLiveVectorArrowResize(canvas)
+            return
+        }
+
         if (dragMode == DragMode.PUSH_SPACE) {
             if (floatingDragging && !surfaceLiftedForDrag && hasActiveLiveTransform()) {
                 val oldScreen = toScreenRect(selectionPageBounds)
@@ -1764,6 +1778,197 @@ class LassoOverlayView @JvmOverloads constructor(
         canvas.drawCircle(p0x, p0y, 4.5f, rotateDotPaint)
         canvas.drawCircle(p1x, p1y, 4.5f, rotateDotPaint)
         drawCurveBendHandle(canvas, toScreenX(apex.x), toScreenY(apex.y))
+    }
+
+    private fun isResizeDragMode(mode: DragMode): Boolean = when (mode) {
+        DragMode.RESIZE_TL, DragMode.RESIZE_TR, DragMode.RESIZE_BL, DragMode.RESIZE_BR,
+        DragMode.RESIZE_TOP, DragMode.RESIZE_BOTTOM, DragMode.RESIZE_LEFT, DragMode.RESIZE_RIGHT,
+        -> true
+        else -> false
+    }
+
+    /**
+     * When resizing or edge-stretching pure arrow/axes selections (no images, 1..6 strokes),
+     * renders live vector shafts + constant-size filled arrowheads directly instead of scaling a
+     * rasterized ghost bitmap so arrowheads never bloat, shrink, or distort even mid-drag.
+     */
+    private fun tryStartLiveVectorArrowResize(mode: DragMode): Boolean {
+        if (!isResizeDragMode(mode)) return false
+        if (selectedImageIds.isNotEmpty() || selectedShapeIndices.isEmpty() || selectedShapeIndices.size > 6) {
+            return false
+        }
+        val detected = ArrayList<Pair<Shape, AutoShapeRecognizer.EditableArrowOrAxes>>(selectedShapeIndices.size)
+        for (idx in selectedShapeIndices) {
+            val shape = allShapes.getOrNull(idx) ?: return false
+            val pts = shape.touchPointList?.points?.mapNotNull { p ->
+                if (p != null) AutoShapeRecognizer.Pt(p.x, p.y) else null
+            } ?: return false
+            val geom = AutoShapeRecognizer.detectEditableArrowOrAxes(pts) ?: return false
+            detected.add(shape to geom)
+        }
+        liveVectorArrowResizeItems.clear()
+        liveVectorArrowResizeItems.addAll(detected)
+        liveVectorArrowResizeActive = true
+        liveVectorArrowResizeLiftedSurface = false
+        lastGhostUpdateUptimeMs = 0L
+        lastGhostAppliedScaleX = 1f
+        lastGhostAppliedScaleY = 1f
+        val liftCb = onLiftSelectionFromSurface
+        if (liftCb != null) {
+            val gen = ++dragSessionGen
+            runCatching { EpdController.applyTransientUpdate(UpdateMode.ANIMATION_QUALITY) }
+            val unselectedShapes = allShapes.filterIndexed { idx, _ -> idx !in selectedShapeIndices }
+            val unselectedImgs = allImages.filter { it.id !in selectedImageIds }
+            invalidate()
+            liftCb.invoke(unselectedShapes, unselectedImgs) {
+                if (gen == dragSessionGen && liveVectorArrowResizeActive) {
+                    liveVectorArrowResizeLiftedSurface = true
+                    invalidate()
+                }
+            }
+        } else {
+            runCatching { EpdController.applyTransientUpdate(UpdateMode.ANIMATION_QUALITY) }
+            invalidate()
+        }
+        return true
+    }
+
+    private fun drawLiveVectorArrowResize(canvas: Canvas) {
+        if (!liveVectorArrowResizeLiftedSurface) {
+            val oldScreen = toScreenRect(selectionPageBounds)
+            oldScreen.inset(-8f, -8f)
+            canvas.drawRect(oldScreen, maskWhitePaint)
+        }
+
+        fun mapPt(p: AutoShapeRecognizer.Pt): AutoShapeRecognizer.Pt =
+            AutoShapeRecognizer.Pt(transformX(p.x), transformY(p.y))
+
+        fun drawFilledHead(head: AutoShapeRecognizer.ArrowHeadGeometry) {
+            curveArrowHeadPath.rewind()
+            curveArrowHeadPath.moveTo(toScreenX(head.tip.x), toScreenY(head.tip.y))
+            curveArrowHeadPath.lineTo(toScreenX(head.leftWing.x), toScreenY(head.leftWing.y))
+            curveArrowHeadPath.lineTo(toScreenX(head.rightWing.x), toScreenY(head.rightWing.y))
+            curveArrowHeadPath.close()
+            canvas.drawPath(curveArrowHeadPath, curveArrowHeadPaint)
+        }
+
+        for ((shape, geom) in liveVectorArrowResizeItems) {
+            val displayColor = StrokeColor.toEinkDisplayColor(
+                shape.strokeColor,
+                shape.shapeType == ShapeFactory.SHAPE_MARKER_SCRIBBLE,
+            )
+            val sw = max(2.5f, shape.renderStrokeWidth * viewport.scale)
+            previewStrokePaint.color = displayColor
+            previewStrokePaint.strokeWidth = sw
+            curveArrowHeadPaint.color = displayColor
+            if (ShapeTexture.isDashed(shape.texture)) {
+                previewStrokePaint.strokeCap = Paint.Cap.BUTT
+                previewStrokePaint.pathEffect = DashPathEffect(
+                    floatArrayOf(max(12f, sw * 4.0f), max(8f, sw * 2.8f)),
+                    0f,
+                )
+            } else {
+                previewStrokePaint.strokeCap = Paint.Cap.ROUND
+                previewStrokePaint.pathEffect = null
+            }
+
+            when (geom) {
+                is AutoShapeRecognizer.EditableArrowOrAxes.StraightArrow -> {
+                    val tTail = mapPt(geom.tail)
+                    val tTip = mapPt(geom.tip)
+                    val head = AutoShapeRecognizer.computeArrowHead(tTail.x, tTail.y, tTip.x, tTip.y)
+                    canvas.drawLine(
+                        toScreenX(tTail.x),
+                        toScreenY(tTail.y),
+                        toScreenX(head.baseCenter.x),
+                        toScreenY(head.baseCenter.y),
+                        previewStrokePaint,
+                    )
+                    drawFilledHead(head)
+                }
+
+                is AutoShapeRecognizer.EditableArrowOrAxes.CurvedArrow -> {
+                    val tP0 = mapPt(geom.p0)
+                    val tPc = mapPt(geom.pc)
+                    val tP1 = mapPt(geom.p1)
+                    val head = AutoShapeRecognizer.computeCurvedArrowHead(tP0, tPc, tP1)
+                    val headLen = hypot(head.tip.x - head.baseCenter.x, head.tip.y - head.baseCenter.y)
+                    val fullPts = AutoShapeRecognizer.sampleQuadBezier(tP0, tPc, tP1)
+                    var stopIdx = fullPts.lastIndex
+                    while (stopIdx > 1 && hypot(fullPts[stopIdx].x - tP1.x, fullPts[stopIdx].y - tP1.y) < headLen * 0.96f) {
+                        stopIdx--
+                    }
+                    if (stopIdx >= 1) {
+                        curvePreviewPath.rewind()
+                        curvePreviewPath.moveTo(toScreenX(fullPts[0].x), toScreenY(fullPts[0].y))
+                        for (i in 1..stopIdx) {
+                            curvePreviewPath.lineTo(toScreenX(fullPts[i].x), toScreenY(fullPts[i].y))
+                        }
+                        curvePreviewPath.lineTo(toScreenX(head.baseCenter.x), toScreenY(head.baseCenter.y))
+                        canvas.drawPath(curvePreviewPath, previewStrokePaint)
+                    }
+                    drawFilledHead(head)
+                }
+
+                is AutoShapeRecognizer.EditableArrowOrAxes.CoordinateAxes -> {
+                    val tOrig = mapPt(geom.origin)
+                    val tYTip = mapPt(geom.yPosTip)
+                    val tYNeg = mapPt(geom.yNegEnd)
+                    val tXTip = mapPt(geom.xPosTip)
+                    val tXNeg = mapPt(geom.xNegEnd)
+                    val yPosLen = hypot(tYTip.x - tOrig.x, tYTip.y - tOrig.y).coerceAtLeast(24f)
+                    val xPosLen = hypot(tXTip.x - tOrig.x, tXTip.y - tOrig.y).coerceAtLeast(24f)
+                    val yHead = AutoShapeRecognizer.computeArrowHead(
+                        tYTip.x - tOrig.x,
+                        tYTip.y - tOrig.y,
+                        tYTip.x,
+                        tYTip.y,
+                        yPosLen,
+                    )
+                    val xHead = AutoShapeRecognizer.computeArrowHead(
+                        tXTip.x - tOrig.x,
+                        tXTip.y - tOrig.y,
+                        tXTip.x,
+                        tXTip.y,
+                        xPosLen,
+                    )
+                    canvas.drawLine(
+                        toScreenX(yHead.baseCenter.x),
+                        toScreenY(yHead.baseCenter.y),
+                        toScreenX(tYNeg.x),
+                        toScreenY(tYNeg.y),
+                        previewStrokePaint,
+                    )
+                    canvas.drawLine(
+                        toScreenX(tXNeg.x),
+                        toScreenY(tXNeg.y),
+                        toScreenX(xHead.baseCenter.x),
+                        toScreenY(xHead.baseCenter.y),
+                        previewStrokePaint,
+                    )
+                    drawFilledHead(yHead)
+                    drawFilledHead(xHead)
+                }
+            }
+        }
+        previewStrokePaint.pathEffect = null
+        previewStrokePaint.strokeCap = Paint.Cap.ROUND
+
+        val displayPageRect = transformRect(selectionPageBounds)
+        val screenBox = toScreenRect(displayPageRect)
+        screenBox.inset(-6f, -6f)
+        canvas.drawRect(screenBox, previewBoxPaint)
+        val isEdgeStretch = dragMode == DragMode.RESIZE_TOP ||
+            dragMode == DragMode.RESIZE_BOTTOM ||
+            dragMode == DragMode.RESIZE_LEFT ||
+            dragMode == DragMode.RESIZE_RIGHT
+        if (!isEdgeStretch) {
+            val r = HANDLE_HALF
+            drawHandle(canvas, screenBox.left, screenBox.top, r)
+            drawHandle(canvas, screenBox.right, screenBox.top, r)
+            drawHandle(canvas, screenBox.left, screenBox.bottom, r)
+            drawHandle(canvas, screenBox.right, screenBox.bottom, r)
+        }
     }
 
     private fun computeRotateHandleCenter(screenBox: RectF): Pair<Float, Float> {
@@ -2242,26 +2447,28 @@ class LassoOverlayView @JvmOverloads constructor(
                     }
                     livePivotX = anchorPageX
                     livePivotY = anchorPageY
-                    val liftCb = onLiftSelectionFromSurface
-                    if (liftCb != null && startFloatingGhostLayer()) {
-                        floatingDragging = true
-                        surfaceLiftedForDrag = false
-                        val gen = ++dragSessionGen
-                        // Smooth high-quality A2 grayscale mode (~25-30 FPS, 3x smoother than DU4
-                        // while preserving gray markers and avoiding harsh 1-bit ANIMATION_X smears!)
-                        runCatching { EpdController.applyTransientUpdate(UpdateMode.ANIMATION_QUALITY) }
-                        val unselectedShapes = allShapes.filterIndexed { idx, _ -> idx !in selectedShapeIndices }
-                        val unselectedImgs = allImages.filter { it.id !in selectedImageIds }
-                        invalidate()
-                        liftCb.invoke(unselectedShapes, unselectedImgs) {
-                            if (gen == dragSessionGen && floatingDragging) {
-                                surfaceLiftedForDrag = true
-                                invalidate()
+                    if (!tryStartLiveVectorArrowResize(hit)) {
+                        val liftCb = onLiftSelectionFromSurface
+                        if (liftCb != null && startFloatingGhostLayer()) {
+                            floatingDragging = true
+                            surfaceLiftedForDrag = false
+                            val gen = ++dragSessionGen
+                            // Smooth high-quality A2 grayscale mode (~25-30 FPS, 3x smoother than DU4
+                            // while preserving gray markers and avoiding harsh 1-bit ANIMATION_X smears!)
+                            runCatching { EpdController.applyTransientUpdate(UpdateMode.ANIMATION_QUALITY) }
+                            val unselectedShapes = allShapes.filterIndexed { idx, _ -> idx !in selectedShapeIndices }
+                            val unselectedImgs = allImages.filter { it.id !in selectedImageIds }
+                            invalidate()
+                            liftCb.invoke(unselectedShapes, unselectedImgs) {
+                                if (gen == dragSessionGen && floatingDragging) {
+                                    surfaceLiftedForDrag = true
+                                    invalidate()
+                                }
                             }
+                        } else {
+                            runCatching { EpdController.applyTransientUpdate(UpdateMode.ANIMATION_QUALITY) }
+                            invalidate()
                         }
-                    } else {
-                        runCatching { EpdController.applyTransientUpdate(UpdateMode.ANIMATION_QUALITY) }
-                        invalidate()
                     }
                 } else {
                     // Tapped outside active selection (lasso or image):
@@ -2331,7 +2538,18 @@ class LassoOverlayView @JvmOverloads constructor(
                         val uniform = max(curW / origW, curH / origH).coerceIn(0.2f, 5.0f)
                         liveScaleX = uniform
                         liveScaleY = uniform
-                        if (floatingDragging) {
+                        if (liveVectorArrowResizeActive) {
+                            val now = SystemClock.uptimeMillis()
+                            if (now - lastGhostUpdateUptimeMs >= GHOST_MOVE_INTERVAL_MS &&
+                                (abs(uniform - lastGhostAppliedScaleX) >= 0.01f ||
+                                    abs(uniform - lastGhostAppliedScaleY) >= 0.01f)
+                            ) {
+                                lastGhostUpdateUptimeMs = now
+                                lastGhostAppliedScaleX = uniform
+                                lastGhostAppliedScaleY = uniform
+                                invalidate()
+                            }
+                        } else if (floatingDragging) {
                             val now = SystemClock.uptimeMillis()
                             if (now - lastGhostUpdateUptimeMs >= GHOST_MOVE_INTERVAL_MS &&
                                 (abs(uniform - lastGhostAppliedScaleX) >= 0.01f ||
@@ -2369,7 +2587,18 @@ class LassoOverlayView @JvmOverloads constructor(
                         )
                         liveScaleX = sxScale
                         liveScaleY = syScale
-                        if (floatingDragging) {
+                        if (liveVectorArrowResizeActive) {
+                            val now = SystemClock.uptimeMillis()
+                            if (now - lastGhostUpdateUptimeMs >= GHOST_MOVE_INTERVAL_MS &&
+                                (abs(sxScale - lastGhostAppliedScaleX) >= 0.01f ||
+                                    abs(syScale - lastGhostAppliedScaleY) >= 0.01f)
+                            ) {
+                                lastGhostUpdateUptimeMs = now
+                                lastGhostAppliedScaleX = sxScale
+                                lastGhostAppliedScaleY = syScale
+                                invalidate()
+                            }
+                        } else if (floatingDragging) {
                             val now = SystemClock.uptimeMillis()
                             if (now - lastGhostUpdateUptimeMs >= GHOST_MOVE_INTERVAL_MS &&
                                 (abs(sxScale - lastGhostAppliedScaleX) >= 0.01f ||
@@ -2652,6 +2881,11 @@ class LassoOverlayView @JvmOverloads constructor(
         }
 
         val wasFloating = floatingDragging
+        val wasVectorArrowResize = liveVectorArrowResizeActive
+        val wasVectorArrowLifted = liveVectorArrowResizeLiftedSurface
+        liveVectorArrowResizeActive = false
+        liveVectorArrowResizeLiftedSurface = false
+        liveVectorArrowResizeItems.clear()
         val activeDrag = prevDragMode != DragMode.NONE
         val moved = commit && activeDrag && hasActiveLiveTransform()
         dragMode = DragMode.NONE
@@ -2669,7 +2903,7 @@ class LassoOverlayView @JvmOverloads constructor(
                 g.scaleY = liveScaleY
                 g.rotation = liveRotationDeg
             }
-        } else if (activeDrag) {
+        } else if (activeDrag && !wasVectorArrowResize) {
             runCatching { EpdController.clearTransientUpdate(true) }
         }
 
@@ -2691,7 +2925,22 @@ class LassoOverlayView @JvmOverloads constructor(
                 runCatching { EpdController.clearTransientUpdate(true) }
                 onDragActiveChanged?.invoke(false)
             }
+        } else if (wasVectorArrowResize && wasVectorArrowLifted) {
+            val restoreCb = onRestoreSurfaceAfterNoOpDrag
+            if (restoreCb != null) {
+                restoreCb.invoke {
+                    invalidate()
+                    onDragActiveChanged?.invoke(false)
+                }
+            } else {
+                runCatching { EpdController.clearTransientUpdate(true) }
+                invalidate()
+                onDragActiveChanged?.invoke(false)
+            }
         } else {
+            if (wasVectorArrowResize) {
+                runCatching { EpdController.clearTransientUpdate(true) }
+            }
             if (activeDrag) onDragActiveChanged?.invoke(false)
             invalidate()
         }
@@ -3161,6 +3410,11 @@ class LassoOverlayView @JvmOverloads constructor(
         px: Float,
         py: Float,
     ): TouchPointList {
+        if (abs(sx - 1f) > 0.005f || abs(sy - 1f) > 0.005f) {
+            AutoShapeRecognizer.transformArrowOrAxesPreservingHeadSize(src) { x, y ->
+                (px + (x - px) * sx + tx) to (py + (y - py) * sy + ty)
+            }?.let { return it }
+        }
         val out = TouchPointList()
         for (p in src.points) {
             if (p == null) continue

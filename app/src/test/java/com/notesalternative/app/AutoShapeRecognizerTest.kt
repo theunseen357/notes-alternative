@@ -3,6 +3,8 @@ package com.notesalternative.app
 import com.notesalternative.app.model.AutoShapeRecognizer
 import com.notesalternative.app.model.AutoShapeRecognizer.Pt
 import com.notesalternative.app.model.AutoShapeRecognizer.RecognizedKind
+import com.onyx.android.sdk.data.note.TouchPoint
+import com.onyx.android.sdk.pen.data.TouchPointList
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -12,6 +14,7 @@ import org.junit.Test
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 
 class AutoShapeRecognizerTest {
@@ -1010,6 +1013,272 @@ class AutoShapeRecognizerTest {
             Pt(400f + 120f * cos(a).toFloat(), 500f + 120f * sin(a).toFloat())
         }
         assertNull(AutoShapeRecognizer.detectEditableCurve(closedCircle))
+    }
+
+    @Test
+    fun arrowHeadsStayConstantSizeAcrossShortMediumAndLongArrows() {
+        val expectedLen = AutoShapeRecognizer.FIXED_ARROW_HEAD_LEN_PX
+        val expectedWingSpan = expectedLen * 0.42f * 2f
+
+        for (shaftLen in listOf(120f, 350f, 950f)) {
+            val head = AutoShapeRecognizer.computeArrowHead(100f, 300f, 100f + shaftLen, 300f)
+            val headLen = hypot(head.tip.x - head.baseCenter.x, head.tip.y - head.baseCenter.y)
+            val wingSpan = hypot(head.leftWing.x - head.rightWing.x, head.leftWing.y - head.rightWing.y)
+            assertEquals("Head length must stay fixed for shaft=$shaftLen", expectedLen, headLen, 0.05f)
+            assertEquals("Wing span must stay fixed for shaft=$shaftLen", expectedWingSpan, wingSpan, 0.05f)
+        }
+
+        // Tiny stub (< 85 px) still caps head safely so it never exceeds the shaft
+        val tinyHead = AutoShapeRecognizer.computeArrowHead(100f, 300f, 150f, 300f)
+        val tinyLen = hypot(tinyHead.tip.x - tinyHead.baseCenter.x, tinyHead.tip.y - tinyHead.baseCenter.y)
+        assertEquals(17.5f, tinyLen, 0.1f)
+
+        // Coordinate axes heads stay fixed across small, asymmetric, and huge sizes
+        for ((rx, ry) in listOf(100f to 100f, 600f to 120f, 900f to 800f)) {
+            val state = AutoShapeRecognizer.InteractiveShapeState(
+                kind = RecognizedKind.COORDINATE_AXES,
+                anchorX = 500f,
+                anchorY = 600f,
+                endX = 500f + rx,
+                endY = 600f - ry,
+                rx = rx,
+                ry = ry,
+                baseRx = rx,
+                baseRy = ry,
+                initialTipDist = hypot(rx, ry),
+                snapOrientation = AutoShapeRecognizer.SnapOrientation.NONE,
+                medianPressure = 0.5f,
+                baseSize = 1.0f,
+                baseTimestamp = 1000L,
+                axesNegXLen = rx,
+                axesNegYLen = ry,
+            )
+            val (yHead, xHead) = AutoShapeRecognizer.computeCoordinateAxesHeads(state)
+            assertEquals(expectedLen, hypot(yHead.tip.x - yHead.baseCenter.x, yHead.tip.y - yHead.baseCenter.y), 0.05f)
+            assertEquals(expectedLen, hypot(xHead.tip.x - xHead.baseCenter.x, xHead.tip.y - xHead.baseCenter.y), 0.05f)
+        }
+    }
+
+    @Test
+    fun lassoResizeAndStretchPreservesFixedArrowHeadOnStraightAndCurvedArrows() {
+        fun toTouchPoints(pts: List<Pt>): TouchPointList {
+            val out = TouchPointList()
+            pts.forEachIndexed { idx, p ->
+                out.add(TouchPoint(p.x, p.y, 0.5f, 1.0f, 1000L + idx * 4L))
+            }
+            return out
+        }
+
+        fun measureTipHeadBounds(pts: List<Pt>, tip: Pt, dirX: Float, dirY: Float): Pair<Float, Float> {
+            val norm = hypot(dirX, dirY)
+            val ux = dirX / norm
+            val uy = dirY / norm
+            val nx = -uy
+            val ny = ux
+            // Measure points in the tail arrowhead cluster (last 35% of stroke near tip)
+            var maxBack = 0f
+            var minSide = Float.MAX_VALUE
+            var maxSide = -Float.MAX_VALUE
+            for (p in pts) {
+                val vx = p.x - tip.x
+                val vy = p.y - tip.y
+                val back = -(vx * ux + vy * uy)
+                val side = vx * nx + vy * ny
+                if (back in -1f..42f && abs(side) >= 3f) {
+                    if (back > maxBack) maxBack = back
+                    if (side < minSide) minSide = side
+                    if (side > maxSide) maxSide = side
+                }
+            }
+            return maxBack to (maxSide - minSide)
+        }
+
+        // 1. Straight arrow stretched 3.0x horizontally & 0.5x vertically -> fixed 30 px head, zero distortion
+        val straightArrow = AutoShapeRecognizer.recognize(
+            (0..24).map { i -> Pt(100f + i * 12f, 300f) } + (1..8).map { i -> Pt(388f - i * 6f, 300f - i * 4f) },
+        )!!.points
+        val detectedStraight = AutoShapeRecognizer.detectEditableStraightArrow(straightArrow)
+        assertNotNull(detectedStraight)
+        val stretchedStraightTpl = AutoShapeRecognizer.transformArrowOrAxesPreservingHeadSize(
+            toTouchPoints(straightArrow),
+        ) { x, y -> (100f + (x - 100f) * 3.0f) to (300f + (y - 300f) * 0.5f) }
+        assertNotNull(stretchedStraightTpl)
+        val stretchedStraightPts = stretchedStraightTpl!!.points.map { Pt(it.x, it.y) }
+        assertEquals(detectedStraight!!.tail.x, stretchedStraightPts.first().x, 1.0f)
+        val expectedTipX = 100f + (detectedStraight.tip.x - 100f) * 3.0f
+        assertEquals(expectedTipX, stretchedStraightPts.last().x, 1.0f)
+        val (sHeadLen, sHeadWidth) = measureTipHeadBounds(stretchedStraightPts, stretchedStraightPts.last(), 1f, 0f)
+        assertEquals("Stretched straight arrow head length must stay ~30 px (not 90 px)", 30f, sHeadLen, 2.0f)
+        assertEquals("Stretched straight arrow head width must stay ~25.2 px (not 12.6 px)", 25.2f, sHeadWidth, 2.0f)
+
+        // Repeated 2nd resize (shrink 0.4x) on the already-stretched arrow still detects & keeps 30 px head
+        val shrunkStraightTpl = AutoShapeRecognizer.transformArrowOrAxesPreservingHeadSize(
+            stretchedStraightTpl,
+        ) { x, y -> (100f + (x - 100f) * 0.4f) to (300f + (y - 300f) * 0.4f) }
+        assertNotNull(shrunkStraightTpl)
+        val shrunkStraightPts = shrunkStraightTpl!!.points.map { Pt(it.x, it.y) }
+        val (s2Len, s2Width) = measureTipHeadBounds(shrunkStraightPts, shrunkStraightPts.last(), 1f, 0f)
+        assertEquals(30f, s2Len, 2.0f)
+        assertEquals(25.2f, s2Width, 2.0f)
+
+        // 2. Curved arrow stretched 2.5x horizontally & 0.6x vertically -> fixed 30 px tangent head
+        val p0 = Pt(120f, 480f)
+        val pc = Pt(300f, 240f)
+        val p1 = Pt(480f, 480f)
+        val curvedTpl = toTouchPoints(AutoShapeRecognizer.sampleCurvedArrow(p0, pc, p1))
+        val stretchedCurvedTpl = AutoShapeRecognizer.transformArrowOrAxesPreservingHeadSize(
+            curvedTpl,
+        ) { x, y -> (120f + (x - 120f) * 2.5f) to (480f + (y - 480f) * 0.6f) }
+        assertNotNull(stretchedCurvedTpl)
+        val stretchedCurvedPts = stretchedCurvedTpl!!.points.map { Pt(it.x, it.y) }
+        val newP1 = Pt(120f + (p1.x - 120f) * 2.5f, 480f + (p1.y - 480f) * 0.6f)
+        val newPc = Pt(120f + (pc.x - 120f) * 2.5f, 480f + (pc.y - 480f) * 0.6f)
+        assertEquals(p0.x, stretchedCurvedPts.first().x, 1.0f)
+        assertEquals(newP1.x, stretchedCurvedPts.last().x, 1.0f)
+        assertEquals(newP1.y, stretchedCurvedPts.last().y, 1.0f)
+        val (cLen, cWidth) = measureTipHeadBounds(
+            stretchedCurvedPts,
+            stretchedCurvedPts.last(),
+            newP1.x - newPc.x,
+            newP1.y - newPc.y,
+        )
+        assertEquals("Stretched curved arrow head length must stay ~30 px", 30f, cLen, 2.5f)
+        assertEquals("Stretched curved arrow head width must stay ~25.2 px", 25.2f, cWidth, 2.5f)
+
+        // Repeated 2nd resize on stretched curved arrow also succeeds
+        assertNotNull(
+            AutoShapeRecognizer.transformArrowOrAxesPreservingHeadSize(stretchedCurvedTpl) { x, y ->
+                (x * 0.8f) to (y * 1.2f)
+            },
+        )
+
+        // 3. Tight U-turn curved arrow (short chord 70 px, long arc) still detected & preserves 30 px head
+        val uCurvePts = AutoShapeRecognizer.sampleCurvedArrow(Pt(150f, 420f), Pt(185f, 120f), Pt(220f, 420f))
+        assertTrue(AutoShapeRecognizer.detectEditableArrowOrAxes(uCurvePts) is AutoShapeRecognizer.EditableArrowOrAxes.CurvedArrow)
+    }
+
+    @Test
+    fun lassoResizeAndStretchPreservesFixedArrowHeadsOnCoordinateAxes() {
+        fun toTouchPoints(pts: List<Pt>): TouchPointList {
+            val out = TouchPointList()
+            pts.forEachIndexed { idx, p ->
+                out.add(TouchPoint(p.x, p.y, 0.5f, 1.0f, 1000L + idx * 4L))
+            }
+            return out
+        }
+
+        fun measureHeadAlongDir(pts: List<Pt>, tip: Pt, dirX: Float, dirY: Float): Pair<Float, Float> {
+            val norm = hypot(dirX, dirY)
+            val ux = dirX / norm
+            val uy = dirY / norm
+            val nx = -uy
+            val ny = ux
+            var maxBack = 0f
+            var minSide = Float.MAX_VALUE
+            var maxSide = -Float.MAX_VALUE
+            for (p in pts) {
+                val vx = p.x - tip.x
+                val vy = p.y - tip.y
+                val back = -(vx * ux + vy * uy)
+                val side = vx * nx + vy * ny
+                if (back in -1f..45f && abs(side) in 3f..30f) {
+                    if (back > maxBack) maxBack = back
+                    if (side < minSide) minSide = side
+                    if (side > maxSide) maxSide = side
+                }
+            }
+            return maxBack to (maxSide - minSide)
+        }
+
+        // 1. Standard (+) coordinate axes stretched 2.8x horizontally & 0.55x vertically
+        val origin = Pt(400f, 500f)
+        val plusAxes = AutoShapeRecognizer.sampleCoordinateAxesFromEndpoints(
+            origin = origin,
+            yPosTip = Pt(400f, 300f),
+            yNegEnd = Pt(400f, 700f),
+            xPosTip = Pt(600f, 500f),
+            xNegEnd = Pt(200f, 500f),
+        )
+        val detectedPlus = AutoShapeRecognizer.detectEditableCoordinateAxes(plusAxes)
+        assertNotNull(detectedPlus)
+        assertEquals(400f, detectedPlus!!.origin.x, 1.5f)
+        assertEquals(500f, detectedPlus.origin.y, 1.5f)
+        assertEquals(300f, detectedPlus.yPosTip.y, 0.5f)
+        assertEquals(700f, detectedPlus.yNegEnd.y, 1.5f)
+        assertEquals(600f, detectedPlus.xPosTip.x, 0.5f)
+        assertEquals(200f, detectedPlus.xNegEnd.x, 1.5f)
+
+        val stretchedAxesTpl = AutoShapeRecognizer.transformArrowOrAxesPreservingHeadSize(
+            toTouchPoints(plusAxes),
+        ) { x, y -> (400f + (x - 400f) * 2.8f) to (500f + (y - 500f) * 0.55f) }
+        assertNotNull(stretchedAxesTpl)
+        val stretchedAxesPts = stretchedAxesTpl!!.points.map { Pt(it.x, it.y) }
+        // Verify tips moved to exact stretched coordinates: +Y at (400, 390), +X at (960, 500)
+        assertEquals(400f, stretchedAxesPts.first().x, 1.0f)
+        assertEquals(390f, stretchedAxesPts.first().y, 1.0f)
+        assertEquals(960f, stretchedAxesPts.last().x, 1.0f)
+        assertEquals(500f, stretchedAxesPts.last().y, 1.0f)
+
+        val (yHeadLen, yHeadW) = measureHeadAlongDir(stretchedAxesPts, stretchedAxesPts.first(), 0f, -1f)
+        val (xHeadLen, xHeadW) = measureHeadAlongDir(stretchedAxesPts, stretchedAxesPts.last(), 1f, 0f)
+        assertEquals("+Y head length must stay ~30 px even when squashed 0.55x vertically", 30f, yHeadLen, 2.0f)
+        assertEquals("+Y head width must stay ~25.2 px even when stretched 2.8x horizontally", 25.2f, yHeadW, 2.0f)
+        assertEquals("+X head length must stay ~30 px even when stretched 2.8x horizontally", 30f, xHeadLen, 2.0f)
+        assertEquals("+X head width must stay ~25.2 px even when squashed 0.55x vertically", 25.2f, xHeadW, 2.0f)
+
+        // 2. Repeated 2nd resize on the highly asymmetric (560x110) stretched (+) axes still succeeds!
+        val resizedAgainTpl = AutoShapeRecognizer.transformArrowOrAxesPreservingHeadSize(
+            stretchedAxesTpl,
+        ) { x, y -> (400f + (x - 400f) * 0.5f) to (500f + (y - 500f) * 2.5f) }
+        assertNotNull("Second resize on asymmetric stretched axes must still detect & preserve heads", resizedAgainTpl)
+        val resizedAgainPts = resizedAgainTpl!!.points.map { Pt(it.x, it.y) }
+        val (y2Len, y2W) = measureHeadAlongDir(resizedAgainPts, resizedAgainPts.first(), 0f, -1f)
+        val (x2Len, x2W) = measureHeadAlongDir(resizedAgainPts, resizedAgainPts.last(), 1f, 0f)
+        assertEquals(30f, y2Len, 2.0f)
+        assertEquals(25.2f, y2W, 2.0f)
+        assertEquals(30f, x2Len, 2.0f)
+        assertEquals(25.2f, x2W, 2.0f)
+
+        // 3. Short (+) axes (100x100), huge (+) axes (700x600), legacy (L) axes, and 30-deg rotated (+) axes
+        val shortPlus = AutoShapeRecognizer.sampleCoordinateAxesFromEndpoints(
+            Pt(300f, 300f), Pt(300f, 200f), Pt(300f, 400f), Pt(400f, 300f), Pt(200f, 300f),
+        )
+        assertNotNull(AutoShapeRecognizer.detectEditableCoordinateAxes(shortPlus))
+
+        val hugePlus = AutoShapeRecognizer.sampleCoordinateAxesFromEndpoints(
+            Pt(800f, 900f), Pt(800f, 200f), Pt(800f, 1500f), Pt(1500f, 900f), Pt(100f, 900f),
+        )
+        assertNotNull(AutoShapeRecognizer.detectEditableCoordinateAxes(hugePlus))
+
+        val legacyLAxes = AutoShapeRecognizer.sampleCoordinateAxesFromEndpoints(
+            Pt(200f, 500f), Pt(200f, 240f), Pt(200f, 500f), Pt(520f, 500f), Pt(200f, 500f),
+        )
+        val detectedL = AutoShapeRecognizer.detectEditableCoordinateAxes(legacyLAxes)
+        assertNotNull(detectedL)
+        assertEquals(200f, detectedL!!.yNegEnd.x, 1.5f)
+        assertEquals(500f, detectedL.yNegEnd.y, 1.5f)
+
+        val rad30 = Math.toRadians(30.0)
+        val cos30 = cos(rad30).toFloat()
+        val sin30 = sin(rad30).toFloat()
+        val rotPlus = plusAxes.map { p ->
+            val dx = p.x - origin.x
+            val dy = p.y - origin.y
+            Pt(origin.x + dx * cos30 - dy * sin30, origin.y + dx * sin30 + dy * cos30)
+        }
+        assertNotNull("Rotated coordinate axes must still be detected", AutoShapeRecognizer.detectEditableCoordinateAxes(rotPlus))
+
+        // 4. Non-arrow shapes must return null so raw stroke resize is untouched
+        val plainLine = (0..40).map { i -> Pt(100f + i * 10f, 300f) }
+        assertNull(AutoShapeRecognizer.detectEditableArrowOrAxes(plainLine))
+        assertNull(AutoShapeRecognizer.transformArrowOrAxesPreservingHeadSize(toTouchPoints(plainLine)) { x, y -> (x * 2f) to y })
+        assertNull(AutoShapeRecognizer.detectEditableArrowOrAxes(sampleBox(100f, 100f, 400f, 300f)))
+        assertNull(AutoShapeRecognizer.detectEditableArrowOrAxes(AutoShapeRecognizer.sampleQuadBezier(Pt(100f, 400f), Pt(300f, 180f), Pt(500f, 400f))))
+        val sinWave = (0..80).map { i ->
+            val t = i / 80f
+            Pt(100f + t * 360f, 400f - 80f * sin(2.0 * PI * t).toFloat())
+        }
+        assertNull(AutoShapeRecognizer.detectEditableArrowOrAxes(sinWave))
     }
 
     private fun sampleTriangleStroke(v0: Pt, v1: Pt, v2: Pt): List<Pt> {

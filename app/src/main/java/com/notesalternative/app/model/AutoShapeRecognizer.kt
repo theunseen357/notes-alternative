@@ -808,19 +808,25 @@ object AutoShapeRecognizer {
         }
     }
 
+    const val FIXED_ARROW_HEAD_LEN_PX = 30f
+    private const val ARROW_HEAD_HALF_WIDTH_RATIO = 0.42f
+
     fun computeArrowHead(
         dirX: Float,
         dirY: Float,
         tipX: Float,
         tipY: Float,
         refLen: Float,
-        maxHeadLen: Float = 44f,
+        maxHeadLen: Float = FIXED_ARROW_HEAD_LEN_PX,
     ): ArrowHeadGeometry {
         val norm = hypot(dirX, dirY).coerceAtLeast(1e-4f)
         val ux = dirX / norm
         val uy = dirY / norm
-        val headLen = (refLen * 0.145f).coerceIn(22f, maxHeadLen)
-        val halfW = headLen * 0.42f
+        // Keep arrowhead a crisp constant size regardless of shaft length (just like stroke width),
+        // only scaling down on ultra-short (< 85 px) stubs so the head never exceeds the shaft.
+        val headLen = min(FIXED_ARROW_HEAD_LEN_PX, (refLen * 0.35f).coerceAtLeast(14f))
+            .coerceAtMost(maxHeadLen)
+        val halfW = headLen * ARROW_HEAD_HALF_WIDTH_RATIO
         val bx = tipX - ux * headLen
         val by = tipY - uy * headLen
         val nx = -uy
@@ -876,9 +882,8 @@ object AutoShapeRecognizer {
     fun computeCoordinateAxesHeads(state: InteractiveShapeState): Pair<ArrowHeadGeometry, ArrowHeadGeometry> {
         val ox = state.anchorX
         val oy = state.anchorY
-        val refLen = min(state.rx, state.ry).coerceAtLeast(100f)
-        val yHead = computeArrowHead(0f, -1f, ox, oy - state.ry, refLen, maxHeadLen = 38f)
-        val xHead = computeArrowHead(1f, 0f, ox + state.rx, oy, refLen, maxHeadLen = 38f)
+        val yHead = computeArrowHead(0f, -1f, ox, oy - state.ry, state.ry.coerceAtLeast(24f))
+        val xHead = computeArrowHead(1f, 0f, ox + state.rx, oy, state.rx.coerceAtLeast(24f))
         return yHead to xHead
     }
 
@@ -1383,7 +1388,7 @@ object AutoShapeRecognizer {
         val p0 = points.first()
         val p1 = points.last()
         val chord = hypot(p1.x - p0.x, p1.y - p0.y)
-        if (chord < 60f) return null
+        if (chord < 36f) return null
 
         // Walk forward along the smooth curved shaft until the sharp turn entering the filled arrowhead
         var turnIdx = -1
@@ -1412,9 +1417,17 @@ object AutoShapeRecognizer {
         if (turnIdx < 12 || points.size - turnIdx < 20) return null
 
         val shaft = points.subList(0, turnIdx + 1)
+        val m = shaft.size
+        val cumLen = FloatArray(m)
+        for (i in 1 until m) {
+            cumLen[i] = cumLen[i - 1] + hypot(shaft[i].x - shaft[i - 1].x, shaft[i].y - shaft[i - 1].y)
+        }
+        val shaftLen = cumLen[m - 1]
+        if (shaftLen < 24f) return null
+
         val baseEnd = shaft.last()
         val tailGap = hypot(p1.x - baseEnd.x, p1.y - baseEnd.y)
-        if (tailGap < 12f || tailGap > chord * 0.45f) return null
+        if (tailGap < 10f || tailGap > max(chord, shaftLen) * 0.55f) return null
 
         // Verify all tail points belong to a compact arrowhead clustered around p1
         var maxTailDist = 0f
@@ -1434,17 +1447,10 @@ object AutoShapeRecognizer {
                 }
             }
         }
-        if (maxTailDist > max(tailGap * 1.45f, chord * 0.48f)) return null
+        if (maxTailDist > max(tailGap * 1.45f, max(chord, shaftLen) * 0.55f)) return null
         if (sharpHeadTurns < 3) return null
 
         // Fit Pc across the shaft parameterized on [0 .. shaftLen / (shaftLen + tailGap)] toward p1
-        val m = shaft.size
-        val cumLen = FloatArray(m)
-        for (i in 1 until m) {
-            cumLen[i] = cumLen[i - 1] + hypot(shaft[i].x - shaft[i - 1].x, shaft[i].y - shaft[i - 1].y)
-        }
-        val shaftLen = cumLen[m - 1]
-        if (shaftLen < 45f) return null
         val totalApprox = shaftLen + tailGap
 
         val ts = DoubleArray(m) { i -> (cumLen[i] / totalApprox).toDouble().coerceIn(0.0, 1.0) }
@@ -1532,6 +1538,376 @@ object AutoShapeRecognizer {
             out.add(TouchPoint(p.x, p.y, medianPressure, baseSize, baseTimestamp + idx * 4L))
         }
         return out
+    }
+
+    data class EditableStraightArrow(
+        val tail: Pt,
+        val tip: Pt,
+    )
+
+    data class EditableCoordinateAxes(
+        val origin: Pt,
+        val yPosTip: Pt,
+        val yNegEnd: Pt,
+        val xPosTip: Pt,
+        val xNegEnd: Pt,
+    )
+
+    /**
+     * Detects a committed straight filled arrow (emitted by [sampleArrow]) so Lasso resize and
+     * non-uniform edge-stretch can transform the shaft endpoints while keeping the arrowhead at
+     * [FIXED_ARROW_HEAD_LEN_PX] without bloating, shrinking, or distorting.
+     */
+    fun detectEditableStraightArrow(points: List<Pt>): EditableStraightArrow? {
+        if (points.size < 34) return null
+        val tail = points.first()
+        val tip = points.last()
+        val chord = hypot(tip.x - tail.x, tip.y - tail.y)
+        if (chord < 36f) return null
+
+        var turnIdx = -1
+        for (i in 3 until points.size - 10) {
+            var back = i - 1
+            while (back > 0 && hypot(points[i].x - points[back].x, points[i].y - points[back].y) < 3f) {
+                back--
+            }
+            var fwd = i + 1
+            while (fwd < points.lastIndex && hypot(points[fwd].x - points[i].x, points[fwd].y - points[i].y) < 3f) {
+                fwd++
+            }
+            val inDx = points[i].x - points[back].x
+            val inDy = points[i].y - points[back].y
+            val outDx = points[fwd].x - points[i].x
+            val outDy = points[fwd].y - points[i].y
+            val inLen = hypot(inDx, inDy)
+            val outLen = hypot(outDx, outDy)
+            if (inLen < 2.5f || outLen < 2.5f) continue
+            if ((inDx * outDx + inDy * outDy) / (inLen * outLen) < 0.35f) {
+                turnIdx = i
+                break
+            }
+        }
+        if (turnIdx < 4 || points.size - turnIdx < 20) return null
+
+        val baseEnd = points[turnIdx]
+        val shaftLen = hypot(baseEnd.x - tail.x, baseEnd.y - tail.y)
+        val tailGap = hypot(tip.x - baseEnd.x, tip.y - baseEnd.y)
+        if (shaftLen < 20f || tailGap < 10f || tailGap > chord * 0.55f) return null
+
+        val straightTol = max(3.5f, chord * 0.025f)
+        for (i in 1..turnIdx) {
+            val d = pointToSegmentDistance(points[i].x, points[i].y, tail.x, tail.y, tip.x, tip.y)
+            if (d > straightTol) return null
+        }
+
+        var maxHeadDist = 0f
+        var sharpTurns = 0
+        for (i in turnIdx + 1 until points.size) {
+            val d = hypot(points[i].x - tip.x, points[i].y - tip.y)
+            if (d > maxHeadDist) maxHeadDist = d
+            if (i in (turnIdx + 2) until points.lastIndex) {
+                val ax = points[i].x - points[i - 1].x
+                val ay = points[i].y - points[i - 1].y
+                val bx = points[i + 1].x - points[i].x
+                val by = points[i + 1].y - points[i].y
+                val la = hypot(ax, ay)
+                val lb = hypot(bx, by)
+                if (la >= 1.5f && lb >= 1.5f && (ax * bx + ay * by) / (la * lb) < -0.25f) {
+                    sharpTurns++
+                }
+            }
+        }
+        if (maxHeadDist > max(tailGap * 1.45f, 24f)) return null
+        if (sharpTurns < 3) return null
+
+        return EditableStraightArrow(tail = tail, tip = tip)
+    }
+
+    sealed class EditableArrowOrAxes {
+        data class StraightArrow(val tail: Pt, val tip: Pt) : EditableArrowOrAxes()
+        data class CurvedArrow(val p0: Pt, val pc: Pt, val p1: Pt) : EditableArrowOrAxes()
+        data class CoordinateAxes(
+            val origin: Pt,
+            val yPosTip: Pt,
+            val yNegEnd: Pt,
+            val xPosTip: Pt,
+            val xNegEnd: Pt,
+        ) : EditableArrowOrAxes()
+    }
+
+    /**
+     * Detects a committed Straight Arrow, Curved Arrow, or (+) / (L) Coordinate Axes so both
+     * live Lasso preview and committed transforms keep arrowheads at a crisp constant size.
+     */
+    fun detectEditableArrowOrAxes(points: List<Pt>): EditableArrowOrAxes? {
+        if (points.size < 34) return null
+        detectEditableCoordinateAxes(points)?.let { axes ->
+            return EditableArrowOrAxes.CoordinateAxes(
+                origin = axes.origin,
+                yPosTip = axes.yPosTip,
+                yNegEnd = axes.yNegEnd,
+                xPosTip = axes.xPosTip,
+                xNegEnd = axes.xNegEnd,
+            )
+        }
+        detectEditableStraightArrow(points)?.let { arrow ->
+            return EditableArrowOrAxes.StraightArrow(tail = arrow.tail, tip = arrow.tip)
+        }
+        detectCommittedCurvedArrow(points)?.let { curve ->
+            return EditableArrowOrAxes.CurvedArrow(p0 = curve.p0, pc = curve.pc, p1 = curve.p1)
+        }
+        return null
+    }
+
+    /**
+     * Detects committed (+) or (L) coordinate axes with dual solid filled arrowheads so Lasso
+     * resize and edge-stretch can transform the axis lengths while keeping both arrowheads at
+     * [FIXED_ARROW_HEAD_LEN_PX] with zero distortion.
+     */
+    fun detectEditableCoordinateAxes(points: List<Pt>): EditableCoordinateAxes? {
+        if (points.size < 72) return null
+        val yPosTip = points.first()
+        val xPosTip = points.last()
+        val tipSpan = hypot(xPosTip.x - yPosTip.x, xPosTip.y - yPosTip.y)
+        if (tipSpan < 48f) return null
+
+        // Count sharp scanline reversals in a prefix/suffix arrowhead cluster
+        fun countSharpTurns(startIdx: Int, endIdx: Int): Int {
+            var turns = 0
+            for (i in (startIdx + 1) until endIdx) {
+                val ax = points[i].x - points[i - 1].x
+                val ay = points[i].y - points[i - 1].y
+                val bx = points[i + 1].x - points[i].x
+                val by = points[i + 1].y - points[i].y
+                val la = hypot(ax, ay)
+                val lb = hypot(bx, by)
+                if (la >= 1.5f && lb >= 1.5f && (ax * bx + ay * by) / (la * lb) < -0.25f) {
+                    turns++
+                }
+            }
+            return turns
+        }
+
+        // Checks whether stepping by [step] (+1 or -1) from [startIdx] produces a clean straight
+        // shaft aligned with the radial direction (radX, radY) from its arrowhead tip.
+        fun hasAlignedStraightRun(startIdx: Int, step: Int, radX: Float, radY: Float): Boolean {
+            val minCount = 5
+            val endIdx = startIdx + step * minCount
+            if (endIdx !in points.indices) return false
+            val base = points[startIdx]
+            val far = points[endIdx]
+            val runDx = far.x - base.x
+            val runDy = far.y - base.y
+            val runLen = hypot(runDx, runDy)
+            if (runLen < 8f) return false
+            val rux = runDx / runLen
+            val ruy = runDy / runLen
+            if (rux * radX + ruy * radY < 0.96f) return false
+            for (k in 0 until minCount) {
+                val a = points[startIdx + step * k]
+                val b = points[startIdx + step * (k + 1)]
+                val sx = b.x - a.x
+                val sy = b.y - a.y
+                val sl = hypot(sx, sy)
+                if (sl < 0.5f) return false
+                if ((sx * rux + sy * ruy) / sl < 0.96f) return false
+            }
+            return true
+        }
+
+        // 1. Scan forward from the +Y arrowhead to find the exact exit into the straight Y shaft
+        var yBaseIdx = -1
+        for (i in 20..(points.size - 40)) {
+            val prev = points[i - 1]
+            val cur = points[i]
+            val next = points[i + 1]
+            val ax = cur.x - prev.x
+            val ay = cur.y - prev.y
+            val bx = next.x - cur.x
+            val by = next.y - cur.y
+            val la = hypot(ax, ay)
+            val lb = hypot(bx, by)
+            if (la < 0.8f || lb < 0.8f || (ax * bx + ay * by) / (la * lb) >= 0.75f) continue
+            val gx = cur.x - yPosTip.x
+            val gy = cur.y - yPosTip.y
+            val gap = hypot(gx, gy)
+            if (gap < 10f || gap > max(90f, tipSpan * 0.48f)) continue
+            if (hasAlignedStraightRun(i, +1, gx / gap, gy / gap) && countSharpTurns(0, i) >= 3) {
+                yBaseIdx = i
+                break
+            }
+        }
+        if (yBaseIdx < 20) return null
+
+        // 2. Scan backward from the +X arrowhead to find the exact entry from the straight X shaft
+        var xBaseIdx = -1
+        for (i in (points.lastIndex - 20) downTo (yBaseIdx + 8)) {
+            val prev = points[i - 1]
+            val cur = points[i]
+            val next = points[i + 1]
+            val ax = cur.x - prev.x
+            val ay = cur.y - prev.y
+            val bx = next.x - cur.x
+            val by = next.y - cur.y
+            val la = hypot(ax, ay)
+            val lb = hypot(bx, by)
+            if (la < 0.8f || lb < 0.8f || (ax * bx + ay * by) / (la * lb) >= 0.75f) continue
+            val gx = cur.x - xPosTip.x
+            val gy = cur.y - xPosTip.y
+            val gap = hypot(gx, gy)
+            if (gap < 10f || gap > max(90f, tipSpan * 0.48f)) continue
+            if (hasAlignedStraightRun(i, -1, gx / gap, gy / gap) && countSharpTurns(i, points.lastIndex) >= 3) {
+                xBaseIdx = i
+                break
+            }
+        }
+        if (xBaseIdx <= yBaseIdx + 8) return null
+
+        // Verify start/end arrowhead clusters stay compact around their tips
+        val yHeadGap = hypot(points[yBaseIdx].x - yPosTip.x, points[yBaseIdx].y - yPosTip.y)
+        val xHeadGap = hypot(xPosTip.x - points[xBaseIdx].x, xPosTip.y - points[xBaseIdx].y)
+        for (i in 0..yBaseIdx) {
+            if (hypot(points[i].x - yPosTip.x, points[i].y - yPosTip.y) > max(yHeadGap * 1.5f, 26f)) return null
+        }
+        for (i in xBaseIdx..points.lastIndex) {
+            if (hypot(points[i].x - xPosTip.x, points[i].y - xPosTip.y) > max(xHeadGap * 1.5f, 26f)) return null
+        }
+
+        // 3. Extract the two straight axis directions from the shaft immediately after yBaseIdx and before xBaseIdx
+        val yProbeIdx = min(yBaseIdx + 5, xBaseIdx - 1)
+        val xProbeIdx = max(xBaseIdx - 5, yBaseIdx + 1)
+        val yDirX = points[yProbeIdx].x - points[yBaseIdx].x
+        val yDirY = points[yProbeIdx].y - points[yBaseIdx].y
+        val yDirLen = hypot(yDirX, yDirY)
+        val xDirX = points[xBaseIdx].x - points[xProbeIdx].x
+        val xDirY = points[xBaseIdx].y - points[xProbeIdx].y
+        val xDirLen = hypot(xDirX, xDirY)
+        if (yDirLen < 4f || xDirLen < 4f) return null
+        val uyx = yDirX / yDirLen
+        val uyy = yDirY / yDirLen
+        val uxx = xDirX / xDirLen
+        val uxy = xDirY / xDirLen
+
+        // Axes must cross at a clear angle (35..145 deg, allowing rotated + non-uniformly stretched axes)
+        val axisCos = (uyx * uxx + uyy * uxy).toDouble().coerceIn(-1.0, 1.0)
+        val axisDeg = Math.toDegrees(kotlin.math.acos(axisCos))
+        if (axisDeg < 35.0 || axisDeg > 145.0) return null
+
+        // Solve exact line intersection of Y-line (through yPosTip along uY) and X-line (through xPosTip along uX)
+        // yPosTip + s*uY = xPosTip + t*uX
+        val det = uyx * (-uxy) - uyy * (-uxx)
+        if (abs(det) < 0.25f) return null
+        val rhsX = xPosTip.x - yPosTip.x
+        val rhsY = xPosTip.y - yPosTip.y
+        val sOrigin = (rhsX * (-uxy) - rhsY * (-uxx)) / det
+        val origin = Pt(yPosTip.x + sOrigin * uyx, yPosTip.y + sOrigin * uyy)
+
+        val yPosLen = hypot(yPosTip.x - origin.x, yPosTip.y - origin.y)
+        val xPosLen = hypot(xPosTip.x - origin.x, xPosTip.y - origin.y)
+        if (yPosLen < 24f || xPosLen < 24f) return null
+
+        // Find farthest extension along +uY (negative Y arm) and -uX (negative X arm) among shaft points
+        var maxYProj = 0f
+        var yNegEnd = origin
+        var maxNegXProj = 0f
+        var xNegEnd = origin
+        val axisTol = max(5f, tipSpan * 0.02f)
+
+        for (i in yBaseIdx..xBaseIdx) {
+            val p = points[i]
+            val vx = p.x - origin.x
+            val vy = p.y - origin.y
+            val distToYLine = abs(vx * (-uyy) + vy * uyx)
+            val distToXLine = abs(vx * (-uxy) + vy * uxx)
+            if (min(distToYLine, distToXLine) > axisTol) return null
+            if (distToYLine <= axisTol && distToYLine <= distToXLine) {
+                val projY = vx * uyx + vy * uyy
+                if (projY > maxYProj) {
+                    maxYProj = projY
+                    yNegEnd = p
+                }
+            }
+            if (distToXLine <= axisTol && distToXLine <= distToYLine) {
+                val projNegX = -(vx * uxx + vy * uxy)
+                if (projNegX > maxNegXProj) {
+                    maxNegXProj = projNegX
+                    xNegEnd = p
+                }
+            }
+        }
+        if (maxYProj < 8f) yNegEnd = origin
+        if (maxNegXProj < 8f) xNegEnd = origin
+
+        return EditableCoordinateAxes(
+            origin = origin,
+            yPosTip = yPosTip,
+            yNegEnd = yNegEnd,
+            xPosTip = xPosTip,
+            xNegEnd = xNegEnd,
+        )
+    }
+
+    /**
+     * Transforms a Straight Arrow, Curved Arrow, or (+) / (L) Coordinate Axes via [transformPt]
+     * by transforming only its geometric skeleton and regenerating fixed-size filled arrowheads
+     * ([FIXED_ARROW_HEAD_LEN_PX]). Returns null for non-arrow strokes so callers fall back to raw points.
+     */
+    fun transformArrowOrAxesPreservingHeadSize(
+        src: TouchPointList,
+        transformPt: (Float, Float) -> Pair<Float, Float>,
+    ): TouchPointList? {
+        val raw = src.points ?: return null
+        if (raw.size < 34) return null
+        val pts = raw.mapNotNull { p -> if (p != null) Pt(p.x, p.y) else null }
+        val detected = detectEditableArrowOrAxes(pts) ?: return null
+        val pressures = raw.mapNotNull { it?.pressure }.filter { it > 0f }.sorted()
+        val medianPressure = if (pressures.isNotEmpty()) pressures[pressures.size / 2] else 0.5f
+        val baseSize = raw.firstOrNull()?.size?.takeIf { it > 0f } ?: 1.0f
+        val baseTs = raw.firstOrNull()?.timestamp ?: System.currentTimeMillis()
+
+        fun mapPt(p: Pt): Pt {
+            val (nx, ny) = transformPt(p.x, p.y)
+            return Pt(nx, ny)
+        }
+
+        fun pack(outPts: List<Pt>): TouchPointList {
+            val out = TouchPointList()
+            outPts.forEachIndexed { idx, p ->
+                out.add(TouchPoint(p.x, p.y, medianPressure, baseSize, baseTs + idx * 4L))
+            }
+            return out
+        }
+
+        return when (detected) {
+            is EditableArrowOrAxes.CoordinateAxes -> pack(
+                sampleCoordinateAxesFromEndpoints(
+                    origin = mapPt(detected.origin),
+                    yPosTip = mapPt(detected.yPosTip),
+                    yNegEnd = mapPt(detected.yNegEnd),
+                    xPosTip = mapPt(detected.xPosTip),
+                    xNegEnd = mapPt(detected.xNegEnd),
+                ),
+            )
+            is EditableArrowOrAxes.StraightArrow -> {
+                val newTail = mapPt(detected.tail)
+                val newTip = mapPt(detected.tip)
+                if (hypot(newTip.x - newTail.x, newTip.y - newTail.y) >= 16f) {
+                    pack(sampleArrow(newTail.x, newTail.y, newTip.x, newTip.y))
+                } else {
+                    null
+                }
+            }
+            is EditableArrowOrAxes.CurvedArrow -> {
+                val newP0 = mapPt(detected.p0)
+                val newPc = mapPt(detected.pc)
+                val newP1 = mapPt(detected.p1)
+                if (hypot(newP1.x - newP0.x, newP1.y - newP0.y) >= 16f) {
+                    pack(sampleCurvedArrow(newP0, newPc, newP1))
+                } else {
+                    null
+                }
+            }
+        }
     }
 
     fun recognizeTouchPoints(
@@ -3097,6 +3473,43 @@ object AutoShapeRecognizer {
     }
 
     /**
+     * Traces a full 4-quadrant (+) or first-quadrant (L) coordinate system from arbitrary
+     * transformed skeleton endpoints as one continuous stroke with fixed-size solid filled arrowheads.
+     */
+    fun sampleCoordinateAxesFromEndpoints(
+        origin: Pt,
+        yPosTip: Pt,
+        yNegEnd: Pt,
+        xPosTip: Pt,
+        xNegEnd: Pt,
+    ): List<Pt> {
+        val yPosLen = hypot(yPosTip.x - origin.x, yPosTip.y - origin.y).coerceAtLeast(24f)
+        val xPosLen = hypot(xPosTip.x - origin.x, xPosTip.y - origin.y).coerceAtLeast(24f)
+        val yHead = computeArrowHead(yPosTip.x - origin.x, yPosTip.y - origin.y, yPosTip.x, yPosTip.y, yPosLen)
+        val xHead = computeArrowHead(xPosTip.x - origin.x, xPosTip.y - origin.y, xPosTip.x, xPosTip.y, xPosLen)
+        val out = mutableListOf<Pt>()
+        // 1. +Y solid arrowhead (tip -> base)
+        appendFilledArrowHead(out, yHead, includeFirst = true, fromTipToBase = true)
+        val hasNegY = hypot(yNegEnd.x - origin.x, yNegEnd.y - origin.y) > 2f
+        if (hasNegY) {
+            appendLinearSegment(out, yHead.baseCenter.x, yHead.baseCenter.y, yNegEnd.x, yNegEnd.y, includeFirst = false, stepPx = 6f, minSteps = 12, maxSteps = 180)
+            appendLinearSegment(out, yNegEnd.x, yNegEnd.y, origin.x, origin.y, includeFirst = false, stepPx = 6f, minSteps = 8, maxSteps = 120)
+        } else {
+            appendLinearSegment(out, yHead.baseCenter.x, yHead.baseCenter.y, origin.x, origin.y, includeFirst = false, stepPx = 6f, minSteps = 10, maxSteps = 140)
+        }
+        val hasNegX = hypot(xNegEnd.x - origin.x, xNegEnd.y - origin.y) > 2f
+        if (hasNegX) {
+            appendLinearSegment(out, origin.x, origin.y, xNegEnd.x, xNegEnd.y, includeFirst = false, stepPx = 6f, minSteps = 8, maxSteps = 120)
+            appendLinearSegment(out, xNegEnd.x, xNegEnd.y, xHead.baseCenter.x, xHead.baseCenter.y, includeFirst = false, stepPx = 6f, minSteps = 12, maxSteps = 180)
+        } else {
+            appendLinearSegment(out, origin.x, origin.y, xHead.baseCenter.x, xHead.baseCenter.y, includeFirst = false, stepPx = 6f, minSteps = 10, maxSteps = 140)
+        }
+        // 4. +X solid arrowhead (base -> tip)
+        appendFilledArrowHead(out, xHead, includeFirst = false, fromTipToBase = false)
+        return out
+    }
+
+    /**
      * Traces a full 4-quadrant (+) coordinate system centered at origin (ox, oy) as one continuous
      * stroke with solid filled arrowheads pointing UP (+Y) and RIGHT (+X) and zero jump lines.
      */
@@ -3107,23 +3520,13 @@ object AutoShapeRecognizer {
         yPosLen: Float,
         xNegLen: Float = xPosLen,
         yNegLen: Float = yPosLen,
-    ): List<Pt> {
-        val refLen = min(xPosLen, yPosLen).coerceAtLeast(100f)
-        val yHead = computeArrowHead(0f, -1f, ox, oy - yPosLen, refLen, maxHeadLen = 38f)
-        val xHead = computeArrowHead(1f, 0f, ox + xPosLen, oy, refLen, maxHeadLen = 38f)
-        val out = mutableListOf<Pt>()
-        // 1. +Y solid arrowhead (tip -> base) -> straight down through origin to -Y end
-        appendFilledArrowHead(out, yHead, includeFirst = true, fromTipToBase = true)
-        appendLinearSegment(out, yHead.baseCenter.x, yHead.baseCenter.y, ox, oy + yNegLen, includeFirst = false, stepPx = 6f, minSteps = 12, maxSteps = 180)
-        // 2. Retrace -Y cleanly back up to origin
-        appendLinearSegment(out, ox, oy + yNegLen, ox, oy, includeFirst = false, stepPx = 6f, minSteps = 8, maxSteps = 120)
-        // 3. -X arm straight left from origin, then straight right through origin to +X arrowhead base
-        appendLinearSegment(out, ox, oy, ox - xNegLen, oy, includeFirst = false, stepPx = 6f, minSteps = 8, maxSteps = 120)
-        appendLinearSegment(out, ox - xNegLen, oy, xHead.baseCenter.x, xHead.baseCenter.y, includeFirst = false, stepPx = 6f, minSteps = 12, maxSteps = 180)
-        // 4. +X solid arrowhead (base -> tip)
-        appendFilledArrowHead(out, xHead, includeFirst = false, fromTipToBase = false)
-        return out
-    }
+    ): List<Pt> = sampleCoordinateAxesFromEndpoints(
+        origin = Pt(ox, oy),
+        yPosTip = Pt(ox, oy - yPosLen),
+        yNegEnd = Pt(ox, oy + yNegLen),
+        xPosTip = Pt(ox + xPosLen, oy),
+        xNegEnd = Pt(ox - xNegLen, oy),
+    )
 
     private fun sampleTriangle(v0: Pt, v1: Pt, v2: Pt): List<Pt> {
         val out = mutableListOf<Pt>()
