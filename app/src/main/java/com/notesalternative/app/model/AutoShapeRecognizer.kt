@@ -1617,6 +1617,20 @@ object AutoShapeRecognizer {
         val tip: Pt,
     )
 
+    data class EditableStraightSegment(
+        val start: Pt,
+        val end: Pt,
+        val hasArrowHead: Boolean,
+    )
+
+    enum class AxesHandleKind {
+        ORIGIN,
+        Y_POS,
+        Y_NEG,
+        X_POS,
+        X_NEG,
+    }
+
     data class EditableCoordinateAxes(
         val origin: Pt,
         val yPosTip: Pt,
@@ -1624,6 +1638,219 @@ object AutoShapeRecognizer {
         val xPosTip: Pt,
         val xNegEnd: Pt,
     )
+
+    /**
+     * Detects a committed straight line (without arrowhead) so Lasso can display draggable
+     * start & end endpoint handles with gentle 0° / 45° / 90° angle snapping.
+     */
+    fun detectEditableStraightLine(points: List<Pt>): EditableStraightSegment? {
+        if (points.size < 8) return null
+        val start = points.first()
+        val end = points.last()
+        val dx = end.x - start.x
+        val dy = end.y - start.y
+        val chord = hypot(dx, dy)
+        if (chord < 36f) return null
+        val ux = dx / chord
+        val uy = dy / chord
+
+        val straightTol = max(3.5f, chord * 0.02f)
+        var pathLen = 0f
+        var prevU = 0f
+        var backTrack = 0f
+        for (i in points.indices) {
+            val p = points[i]
+            val d = pointToSegmentDistance(p.x, p.y, start.x, start.y, end.x, end.y)
+            if (d > straightTol) return null
+            val u = (p.x - start.x) * ux + (p.y - start.y) * uy
+            if (i > 0) {
+                pathLen += hypot(p.x - points[i - 1].x, p.y - points[i - 1].y)
+                if (u < prevU) backTrack += (prevU - u)
+            }
+            prevU = u
+        }
+        if (pathLen > chord * 1.06f || backTrack > chord * 0.04f) return null
+        return EditableStraightSegment(start = start, end = end, hasArrowHead = false)
+    }
+
+    /**
+     * Detects either a committed Straight Arrow or Straight Line for direct 2-endpoint editing.
+     */
+    fun detectEditableStraightSegment(points: List<Pt>): EditableStraightSegment? {
+        if (points.size < 8) return null
+        if (detectEditableCoordinateAxes(points) != null) return null
+        detectEditableStraightArrow(points)?.let { a ->
+            return EditableStraightSegment(start = a.tail, end = a.tip, hasArrowHead = true)
+        }
+        return detectEditableStraightLine(points)
+    }
+
+    /**
+     * Snaps a dragged straight line/arrow endpoint relative to [pinned] to exact 0° / 45° / 90°
+     * increments when within ±[angleSnapDeg] degrees, and enforces [minLengthPx].
+     */
+    fun snapStraightSegmentEndpoint(
+        pinned: Pt,
+        rawTarget: Pt,
+        minLengthPx: Float = 24f,
+        angleSnapDeg: Float = 5.0f,
+    ): Pt {
+        val dx = rawTarget.x - pinned.x
+        val dy = rawTarget.y - pinned.y
+        val rawLen = hypot(dx, dy)
+        val len = rawLen.coerceAtLeast(minLengthPx)
+        if (rawLen < 1e-3f) {
+            return Pt(pinned.x + minLengthPx, pinned.y)
+        }
+        val deg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble()))
+        val nearestStep = round(deg / 45.0) * 45.0
+        val finalRad = if (abs(deg - nearestStep) <= angleSnapDeg.toDouble()) {
+            Math.toRadians(nearestStep)
+        } else {
+            Math.toRadians(deg)
+        }
+        return Pt(
+            pinned.x + (cos(finalRad) * len).toFloat(),
+            pinned.y + (sin(finalRad) * len).toFloat(),
+        )
+    }
+
+    fun buildStraightSegmentTouchPoints(
+        start: Pt,
+        end: Pt,
+        hasArrowHead: Boolean,
+        medianPressure: Float,
+        baseSize: Float,
+        baseTimestamp: Long,
+    ): TouchPointList {
+        val pts = if (hasArrowHead) {
+            sampleArrow(start.x, start.y, end.x, end.y)
+        } else {
+            sampleLine(start.x, start.y, end.x, end.y)
+        }
+        val out = TouchPointList()
+        pts.forEachIndexed { idx, p ->
+            out.add(TouchPoint(p.x, p.y, medianPressure, baseSize, baseTimestamp + idx * 4L))
+        }
+        return out
+    }
+
+    /**
+     * Adjusts a single arm tip (`Y_POS`, `Y_NEG`, `X_POS`, `X_NEG`) along its axis line while
+     * keeping the other 3 arms & origin strictly fixed, OR slides the cross `ORIGIN` inside the
+     * axes extents while keeping both bars straight and outer bounds aligned.
+     */
+    fun adjustCoordinateAxesHandle(
+        axes: EditableCoordinateAxes,
+        handle: AxesHandleKind,
+        targetPt: Pt,
+        minArmPx: Float = 36f,
+    ): EditableCoordinateAxes {
+        val o = axes.origin
+        val ydx = axes.yPosTip.x - o.x
+        val ydy = axes.yPosTip.y - o.y
+        val yPosLen = hypot(ydx, ydy).coerceAtLeast(1f)
+        val uYx = ydx / yPosLen
+        val uYy = ydy / yPosLen
+
+        val xdx = axes.xPosTip.x - o.x
+        val xdy = axes.xPosTip.y - o.y
+        val xPosLen = hypot(xdx, xdy).coerceAtLeast(1f)
+        val uXx = xdx / xPosLen
+        val uXy = xdy / xPosLen
+
+        val relX = targetPt.x - o.x
+        val relY = targetPt.y - o.y
+
+        return when (handle) {
+            AxesHandleKind.Y_POS -> {
+                val len = (relX * uYx + relY * uYy).coerceAtLeast(minArmPx)
+                axes.copy(yPosTip = Pt(o.x + uYx * len, o.y + uYy * len))
+            }
+
+            AxesHandleKind.Y_NEG -> {
+                val rawLen = -(relX * uYx + relY * uYy)
+                val end = if (rawLen < 14f) o else Pt(o.x - uYx * rawLen, o.y - uYy * rawLen)
+                axes.copy(yNegEnd = end)
+            }
+
+            AxesHandleKind.X_POS -> {
+                val len = (relX * uXx + relY * uXy).coerceAtLeast(minArmPx)
+                axes.copy(xPosTip = Pt(o.x + uXx * len, o.y + uXy * len))
+            }
+
+            AxesHandleKind.X_NEG -> {
+                val rawLen = -(relX * uXx + relY * uXy)
+                val end = if (rawLen < 14f) o else Pt(o.x - uXx * rawLen, o.y - uXy * rawLen)
+                axes.copy(xNegEnd = end)
+            }
+
+            AxesHandleKind.ORIGIN -> {
+                // Solve a * uX + b * uY = (relX, relY) so sliding origin works at any rotation/skew
+                val det = uXx * uYy - uXy * uYx
+                if (abs(det) < 0.15f) return axes
+                val a = (relX * uYy - relY * uYx) / det
+                val b = (uXx * relY - uXy * relX) / det
+
+                val xNegLen = hypot(axes.xNegEnd.x - o.x, axes.xNegEnd.y - o.y)
+                val yNegLen = hypot(axes.yNegEnd.x - o.x, axes.yNegEnd.y - o.y)
+                val hasNegX = xNegLen > 4f
+                val hasNegY = yNegLen > 4f
+
+                val minA = if (hasNegX) -(xNegLen - 14f).coerceAtLeast(0f) else -2000f
+                val maxA = (xPosLen - minArmPx).coerceAtLeast(0f)
+                val clampedA = a.coerceIn(minA, maxA)
+
+                val minB = if (hasNegY) -(yNegLen - 14f).coerceAtLeast(0f) else -2000f
+                val maxB = (yPosLen - minArmPx).coerceAtLeast(0f)
+                val clampedB = b.coerceIn(minB, maxB)
+
+                val newOrigin = Pt(
+                    o.x + uXx * clampedA + uYx * clampedB,
+                    o.y + uXy * clampedA + uYy * clampedB,
+                )
+                val newYPos = Pt(axes.yPosTip.x + uXx * clampedA, axes.yPosTip.y + uXy * clampedA)
+                val newYNeg = if (hasNegY) {
+                    Pt(axes.yNegEnd.x + uXx * clampedA, axes.yNegEnd.y + uXy * clampedA)
+                } else {
+                    newOrigin
+                }
+                val newXPos = Pt(axes.xPosTip.x + uYx * clampedB, axes.xPosTip.y + uYy * clampedB)
+                val newXNeg = if (hasNegX) {
+                    Pt(axes.xNegEnd.x + uYx * clampedB, axes.xNegEnd.y + uYy * clampedB)
+                } else {
+                    newOrigin
+                }
+                EditableCoordinateAxes(
+                    origin = newOrigin,
+                    yPosTip = newYPos,
+                    yNegEnd = newYNeg,
+                    xPosTip = newXPos,
+                    xNegEnd = newXNeg,
+                )
+            }
+        }
+    }
+
+    fun buildCoordinateAxesTouchPoints(
+        axes: EditableCoordinateAxes,
+        medianPressure: Float,
+        baseSize: Float,
+        baseTimestamp: Long,
+    ): TouchPointList {
+        val pts = sampleCoordinateAxesFromEndpoints(
+            origin = axes.origin,
+            yPosTip = axes.yPosTip,
+            yNegEnd = axes.yNegEnd,
+            xPosTip = axes.xPosTip,
+            xNegEnd = axes.xNegEnd,
+        )
+        val out = TouchPointList()
+        pts.forEachIndexed { idx, p ->
+            out.add(TouchPoint(p.x, p.y, medianPressure, baseSize, baseTimestamp + idx * 4L))
+        }
+        return out
+    }
 
     /**
      * Detects a committed straight filled arrow (emitted by [sampleArrow]) so Lasso resize and

@@ -7,7 +7,13 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.io.OutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -21,6 +27,103 @@ import java.util.zip.ZipOutputStream
 object LibraryBackupManager {
 
     private val SQLITE_HEADER = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+    const val MAX_ROTATING_AUTO_BACKUP_SLOTS = 3
+    const val AUTO_BACKUP_MIN_INTERVAL_MS = 45L * 60L * 1000L
+    private const val PREFS_AUTO_BACKUP = "notes_alt_auto_backup_prefs"
+    private const val KEY_LAST_AUTO_BACKUP_MS = "last_auto_backup_ms"
+    private const val AUTO_BACKUP_PREFIX = "auto_backup_"
+
+    private val autoBackupInFlight = AtomicBoolean(false)
+    private val autoBackupExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "RotatingAutoBackup").apply {
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY
+        }
+    }
+
+    /**
+     * Pure JVM-testable pruning planner for rolling local safety backups: keeps the newest
+     * [maxSlots] `.zip` files (by `lastModified` descending, tie-broken by filename descending)
+     * and returns all older surplus files that should be pruned.
+     */
+    fun planRotatingBackupPruning(
+        files: List<File>,
+        maxSlots: Int = MAX_ROTATING_AUTO_BACKUP_SLOTS,
+    ): List<File> {
+        val keep = maxSlots.coerceAtLeast(1)
+        val sorted = files
+            .filter { it.name.startsWith(AUTO_BACKUP_PREFIX) && it.name.endsWith(".zip") }
+            .sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
+        return if (sorted.size <= keep) emptyList() else sorted.drop(keep)
+    }
+
+    fun getRotatingAutoBackupDir(context: Context): File =
+        File(context.applicationContext.filesDir, "auto_backups")
+
+    fun listRotatingAutoBackups(context: Context): List<File> {
+        val dir = getRotatingAutoBackupDir(context)
+        val all = dir.listFiles()?.filter {
+            it.isFile && it.name.startsWith(AUTO_BACKUP_PREFIX) && it.name.endsWith(".zip")
+        }.orEmpty()
+        return all.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
+    }
+
+    /**
+     * Quietly creates a throttled local full-library safety backup on a low-priority daemon thread,
+     * atomically writing a `.tmp` file before renaming and pruning older snapshots to keep at most
+     * [MAX_ROTATING_AUTO_BACKUP_SLOTS] (3) rolling recovery points.
+     */
+    fun enqueueRotatingAutoBackupIfDue(
+        context: Context,
+        repository: NoteRepository,
+        minIntervalMs: Long = AUTO_BACKUP_MIN_INTERVAL_MS,
+    ) {
+        val appCtx = context.applicationContext
+        val prefs = appCtx.getSharedPreferences(PREFS_AUTO_BACKUP, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val lastMs = prefs.getLong(KEY_LAST_AUTO_BACKUP_MS, 0L)
+        if (now - lastMs < minIntervalMs && listRotatingAutoBackups(appCtx).isNotEmpty()) {
+            return
+        }
+        if (!autoBackupInFlight.compareAndSet(false, true)) return
+        autoBackupExecutor.execute {
+            try {
+                createRotatingAutoBackupSync(appCtx, repository)
+                prefs.edit().putLong(KEY_LAST_AUTO_BACKUP_MS, System.currentTimeMillis()).apply()
+            } catch (_: Throwable) {
+                // Silent safety net — never interrupt user workflow
+            } finally {
+                autoBackupInFlight.set(false)
+            }
+        }
+    }
+
+    fun createRotatingAutoBackupSync(
+        context: Context,
+        repository: NoteRepository,
+        maxSlots: Int = MAX_ROTATING_AUTO_BACKUP_SLOTS,
+    ): File {
+        val appCtx = context.applicationContext
+        val dir = getRotatingAutoBackupDir(appCtx).apply { mkdirs() }
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val tmpFile = File(dir, "$AUTO_BACKUP_PREFIX$stamp.zip.tmp")
+        val finalFile = File(dir, "$AUTO_BACKUP_PREFIX$stamp.zip")
+        try {
+            exportFullBackupToFile(repository, tmpFile, context = appCtx)
+            if (finalFile.exists()) finalFile.delete()
+            if (!tmpFile.renameTo(finalFile)) {
+                tmpFile.copyTo(finalFile, overwrite = true)
+                tmpFile.delete()
+            }
+            val all = dir.listFiles()?.filter { it.isFile }.orEmpty()
+            for (stale in planRotatingBackupPruning(all, maxSlots)) {
+                runCatching { stale.delete() }
+            }
+            return finalFile
+        } finally {
+            if (tmpFile.exists()) runCatching { tmpFile.delete() }
+        }
+    }
 
     data class BackupStats(
         val notebookCount: Int,
@@ -131,6 +234,26 @@ object LibraryBackupManager {
         repository: NoteRepository,
         sourceUri: Uri,
     ): BackupStats {
+        context.contentResolver.openInputStream(sourceUri)?.use { rawIn ->
+            return restoreFullBackupFromStream(context, repository, rawIn)
+        } ?: throw IllegalStateException("Cannot read selected backup file")
+    }
+
+    fun restoreFullBackupFromFile(
+        context: Context,
+        repository: NoteRepository,
+        sourceFile: File,
+    ): BackupStats {
+        FileInputStream(sourceFile).use { rawIn ->
+            return restoreFullBackupFromStream(context, repository, rawIn)
+        }
+    }
+
+    private fun restoreFullBackupFromStream(
+        context: Context,
+        repository: NoteRepository,
+        rawIn: InputStream,
+    ): BackupStats {
         val stageDir = File(context.cacheDir, "inkcraft_restore_${System.currentTimeMillis()}")
         stageDir.mkdirs()
         try {
@@ -142,8 +265,7 @@ object LibraryBackupManager {
             var hasCustomTemplatesInArchive = false
             var mediaCount = 0
 
-            context.contentResolver.openInputStream(sourceUri)?.use { rawIn ->
-                ZipInputStream(BufferedInputStream(rawIn)).use { zis ->
+            ZipInputStream(BufferedInputStream(rawIn)).use { zis ->
                     val buf = ByteArray(32 * 1024)
                     while (true) {
                         val entry = zis.nextEntry ?: break
@@ -199,7 +321,6 @@ object LibraryBackupManager {
                         zis.closeEntry()
                     }
                 }
-            } ?: throw IllegalStateException("Cannot read selected backup file")
 
             val dbCandidate = stagedDb
                 ?: throw IllegalArgumentException("Invalid backup archive: database missing")

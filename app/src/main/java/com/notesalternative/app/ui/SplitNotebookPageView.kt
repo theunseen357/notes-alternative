@@ -168,8 +168,8 @@ class SplitNotebookPageView @JvmOverloads constructor(
                 if (isTwoFingerGesturing) {
                     isTwoFingerGesturing = false
                     runCatching {
-                        EpdController.clearTransientUpdate(true)
-                        EpdController.invalidate(this, UpdateMode.DU)
+                        EpdController.clearTransientUpdate(false)
+                        EpdController.invalidate(this, UpdateMode.REGAL)
                     }
                 }
             }

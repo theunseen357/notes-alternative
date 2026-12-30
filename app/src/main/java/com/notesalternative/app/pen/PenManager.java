@@ -19,6 +19,7 @@ import androidx.annotation.WorkerThread;
 import com.notesalternative.app.data.CustomTemplateStore;
 import com.notesalternative.app.data.PdfPageRenderer;
 import com.notesalternative.app.model.ContinuousPageMapper;
+import com.notesalternative.app.model.DirtyRegionMath;
 import com.notesalternative.app.model.PageHistory;
 import com.notesalternative.app.model.PageImage;
 import com.notesalternative.app.model.PageTemplate;
@@ -1089,7 +1090,11 @@ public class PenManager {
         boolean topPane = isActiveInputOnTopPane();
         List<Shape> targetShapes = topPane ? splitDrawShape : drawShape;
         List<PageImage> targetImages = topPane ? splitPageImages : pageImages;
-        List<Shape> before = shapesChanged ? new ArrayList<>(targetShapes) : null;
+        List<Shape> beforeShapes = shapesChanged ? new ArrayList<>(targetShapes) : null;
+        List<PageImage> beforeImages;
+        synchronized (targetImages) {
+            beforeImages = new ArrayList<>(targetImages);
+        }
         setRawDrawingRenderEnabled(false);
         getRenderContext().eraseArgs = null;
         if (shapesChanged) {
@@ -1105,11 +1110,39 @@ public class PenManager {
             targetImages.clear();
             targetImages.addAll(updatedImages);
         }
-        clearImageBitmapCache();
-        redrawAllShapesToBitmap();
+        DirtyRegionMath.ImageDiffResult imgDiff =
+                DirtyRegionMath.computeImageListDiff(beforeImages, updatedImages);
+        if (imgDiff.getBitmapCacheInvalidated()) {
+            clearImageBitmapCache();
+        }
+        RectF dirty = shapesChanged ? computeDiffDirtyRect(beforeShapes, targetShapes) : null;
+        DirtyRegionMath.BoundsBox imgBox = imgDiff.getDirtyBounds();
+        if (imgBox != null) {
+            RectF imgRect = new RectF(imgBox.getLeft(), imgBox.getTop(), imgBox.getRight(), imgBox.getBottom());
+            if (dirty == null) {
+                dirty = imgRect;
+            } else {
+                dirty.union(imgRect);
+            }
+        }
+        Bitmap bitmap = getRenderContext().bitmap;
+        RectF screenDirty = (dirty != null) ? panePageRectToScreen(dirty, topPane) : null;
+        if (dirty != null && screenDirty != null && bitmap != null
+                && DirtyRegionMath.shouldUseDirtyRegionRedraw(
+                        screenDirty.width(),
+                        screenDirty.height(),
+                        bitmap.getWidth(),
+                        bitmap.getHeight())) {
+            RectF redrawn = redrawDirtyRegionToBitmap(topPane, dirty);
+            if (redrawn == null) {
+                redrawAllShapesToBitmap();
+            }
+        } else {
+            redrawAllShapesToBitmap();
+        }
         renderToScreenSuppressingIntermediatePost();
         if (shapesChanged) {
-            recordHistoryBeforeMutation(before);
+            recordHistoryBeforeMutation(beforeShapes);
         }
     }
 

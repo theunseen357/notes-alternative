@@ -622,6 +622,11 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         splitNotebook?.let { snb ->
             OpenNotebooksManager.openOrUpdate(snb, splitPageIdx, splitPages.size)
             repository.flushPendingCustomFolderSync(snb.id)
+            com.notesalternative.app.data.GoogleDriveSyncManager.enqueueQuietWifiSyncForNotebook(
+                applicationContext,
+                repository,
+                snb.id,
+            )
         }
         triggerAutoExportPdfIfNeeded()
         TouchUtils.enableFingerTouch(this)
@@ -632,23 +637,35 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
     private fun triggerAutoExportPdfIfNeeded() {
         val nb = notebook ?: return
-        if (!notebookModifiedThisSession || !StorageSettings.isAutoExportPdfEnabled(this)) return
+        if (!notebookModifiedThisSession) return
         notebookModifiedThisSession = false
         val appCtx = applicationContext
         val w = penManager.canvasWidth
         val h = penManager.getLogicalPageHeight(penManager.canvasHeight)
-        ioExecutor.execute {
-            runCatching {
-                NoteExporter.exportNotebookPdfToOrganizedFolder(
-                    context = appCtx,
-                    repository = repository,
-                    notebookId = nb.id,
-                    notebookTitle = nb.title,
-                    fallbackWidthPx = w,
-                    fallbackHeightPx = h,
-                )
+        if (StorageSettings.isAutoExportPdfEnabled(this)) {
+            ioExecutor.execute {
+                runCatching {
+                    NoteExporter.exportNotebookPdfToOrganizedFolder(
+                        context = appCtx,
+                        repository = repository,
+                        notebookId = nb.id,
+                        notebookTitle = nb.title,
+                        fallbackWidthPx = w,
+                        fallbackHeightPx = h,
+                    )
+                }
             }
         }
+        // Quiet Wi-Fi auto-sync to Google Drive (queues for next Wi-Fi if offline) + 3-slot rolling local safety backup
+        com.notesalternative.app.data.GoogleDriveSyncManager.enqueueQuietWifiSyncForNotebook(
+            context = appCtx,
+            repository = repository,
+            notebookId = nb.id,
+        )
+        com.notesalternative.app.data.LibraryBackupManager.enqueueRotatingAutoBackupIfDue(
+            context = appCtx,
+            repository = repository,
+        )
     }
 
     override fun onDestroy() {
@@ -1105,7 +1122,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                         it.printStackTrace()
                         mainHandler.post {
                             hideAndRecyclePanPreview()
-                            runCatching { EpdController.clearTransientUpdate(true) }
+                            runCatching { EpdController.clearTransientUpdate(false) }
+                            runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.REGAL) }
                             resumeAfterToolSwitch()
                         }
                     })
@@ -1162,11 +1180,22 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         lastAppliedPanScale = vp.scale
         lastAppliedPanOx = vp.offsetX
         lastAppliedPanOy = vp.offsetY
+
+        if (vp.scale > 1.08f || (gestureBaseViewport.scale > 1.08f && !vp.isScaled)) {
+            val paneRect = penManager.getPaneRect(gestureTargetsTopPane)
+            val viewW = paneRect.width().takeIf { it > 0 }?.toFloat() ?: surfaceView.width.toFloat()
+            val viewH = paneRect.height().takeIf { it > 0 }?.toFloat() ?: surfaceView.height.toFloat()
+            val contentH = penManager.getTotalContentHeight(gestureTargetsTopPane).toFloat().coerceAtLeast(viewH)
+            binding.viewportMiniMap.updateViewport(vp, viewW, viewH, contentH)
+        } else {
+            binding.viewportMiniMap.hide()
+        }
     }
 
     private fun hideAndRecyclePanPreview() {
         panPreviewMounted = false
         panSnapshotOriginY = 0f
+        binding.viewportMiniMap.hide()
         binding.viewportPanClip.visibility = View.GONE
         binding.viewportPanPreview.setImageBitmap(null)
         binding.viewportPanPreview.scaleX = 1f
@@ -1183,7 +1212,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
      * Eliminates residual A2 animation ghosting AFTER the floating GPU preview has been hidden
      * and the razor-sharp 300 PPI SurfaceView buffer is exposed:
      *  1. Waits 1 frame so SurfaceFlinger drops the overlay layer first.
-     *  2. Exits transient A2 mode WITH Onyx's hardware post-A2 recovery (clearTransientUpdate(true)).
+     *  2. Exits transient A2 mode silently (clearTransientUpdate(false)) with zero hardware flash.
      *  3. Drives Carta 1200's flashless UpdateMode.REGAL (or UpdateMode.GC if user selected Full Refresh)
      *     on both SurfaceView and View layers so zero ghosting trails remain on white grid paper.
      */
@@ -1221,7 +1250,9 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                         })
                 }
             } else {
-                runCatching { EpdController.clearTransientUpdate(true) }
+                // Exit transient A2 silently (refresh = false -> ZERO double-flash!), then drive
+                // ONE flashless Carta 1200 UpdateMode.REGAL pass across SurfaceView and View layers.
+                runCatching { EpdController.clearTransientUpdate(false) }
                 penManager.createObservable()
                     .map { pm ->
                         pm.setRawDrawingRenderEnabled(false)
@@ -1584,7 +1615,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                     it.printStackTrace()
                     mainHandler.post {
                         onRestored()
-                        runCatching { EpdController.clearTransientUpdate(true) }
+                        runCatching { EpdController.clearTransientUpdate(false) }
+                        runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.REGAL) }
                     }
                 })
         }
@@ -1634,7 +1666,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                     it.printStackTrace()
                     mainHandler.post {
                         binding.lassoOverlay.finishFloatingDragCleanup()
-                        runCatching { EpdController.clearTransientUpdate(true) }
+                        runCatching { EpdController.clearTransientUpdate(false) }
+                        runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.REGAL) }
                     }
                 })
         }
@@ -4261,6 +4294,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                         snapshot = historySnapshot,
                     )
                     NotebookThumbnailCache.invalidateNotebook(this, nbId)
+                    com.notesalternative.app.data.HandwritingOcrEngine.enqueueBackgroundPageIndex(
+                        repository = repository,
+                        notebookId = nbId,
+                        pageId = pageId,
+                        editorWidthPx = saveW,
+                        editorHeightPx = saveH,
+                    )
                     mainHandler.post {
                         if (splitNotebook?.id == nbId &&
                             splitPages.getOrNull(splitPageIdx)?.id == pageId &&
@@ -4333,6 +4373,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 snapshot = snap.history,
             )
             NotebookThumbnailCache.invalidateNotebook(this, nb.id)
+            com.notesalternative.app.data.HandwritingOcrEngine.enqueueBackgroundPageIndex(
+                repository = repository,
+                notebookId = nb.id,
+                pageId = page.id,
+                editorWidthPx = saveW,
+                editorHeightPx = saveH,
+            )
         } catch (t: Throwable) {
             t.printStackTrace()
         }
@@ -5705,6 +5752,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                         snapshot = historySnapshot,
                     )
                     NotebookThumbnailCache.invalidateNotebook(this, nbId)
+                    com.notesalternative.app.data.HandwritingOcrEngine.enqueueBackgroundPageIndex(
+                        repository = repository,
+                        notebookId = nbId,
+                        pageId = pageId,
+                        editorWidthPx = saveW,
+                        editorHeightPx = saveH,
+                    )
                     mainHandler.post {
                         if (notebook?.id == nbId &&
                             !isContinuousNotebook &&
@@ -5892,7 +5946,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 applyCommittedSplitRatio(finalRatio)
             } else {
                 bar.translationY = 0f
-                runCatching { EpdController.clearTransientUpdate(true) }
+                runCatching { EpdController.clearTransientUpdate(false) }
+                runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.REGAL) }
                 if (!lassoMode && activeDialogCount == 0) {
                     resumeAfterToolSwitch()
                 }
@@ -5939,7 +5994,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 }, {
                     it.printStackTrace()
                     mainHandler.post {
-                        runCatching { EpdController.clearTransientUpdate(true) }
+                        runCatching { EpdController.clearTransientUpdate(false) }
+                        runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.REGAL) }
                         if (!lassoMode && activeDialogCount == 0) {
                             resumeAfterToolSwitch()
                         }
@@ -7244,7 +7300,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         if (event.enable) {
             EpdController.applyTransientUpdate(UpdateMode.ANIMATION_QUALITY)
         } else {
-            EpdController.clearTransientUpdate(true)
+            EpdController.clearTransientUpdate(false)
+            runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.REGAL) }
         }
     }
 

@@ -1385,6 +1385,18 @@
                                             android:textSize="11.5sp"
                                             android:textStyle="bold" />
                                     </LinearLayout>
+
+                                    <TextView
+                                        android:id="@+id/btn_auto_backup_snapshots"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="32dp"
+                                        android:layout_marginTop="7dp"
+                                        android:background="@drawable/bg_eink_subtle"
+                                        android:gravity="center"
+                                        android:text="Auto Safety Snapshots (0/3)"
+                                        android:textColor="@color/black"
+                                        android:textSize="11sp"
+                                        android:textStyle="bold" />
                                 </LinearLayout>
                             </LinearLayout>
 

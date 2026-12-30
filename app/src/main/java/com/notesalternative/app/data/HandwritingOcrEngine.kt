@@ -15,7 +15,9 @@ import com.notesalternative.app.model.PagePreviewGeometry
 import com.notesalternative.app.model.PageRecord
 import com.notesalternative.app.pen.data.ShapeFactory
 import com.notesalternative.app.pen.shape.Shape
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.max
@@ -50,6 +52,14 @@ object HandwritingOcrEngine {
     private const val CHUNK_TIMEOUT_SECONDS = 15L
     private const val DEFAULT_POINT_STEP_MS = 10L
     private const val DEFAULT_STROKE_GAP_MS = 180L
+
+    private val bgIndexExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "HandwritingOcrBgIndex").apply {
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY
+        }
+    }
+    private val inFlightBgPageIds = ConcurrentHashMap.newKeySet<String>()
 
     data class RawInkPoint(
         val x: Float,
@@ -214,6 +224,81 @@ object HandwritingOcrEngine {
             }
         }
         return queryModelStatus()
+    }
+
+    /**
+     * Quietly pre-indexes a single recently edited page in the background (lowest thread priority,
+     * 100% offline, zero UI/E-Ink impact) whenever at least one offline ML Kit model is installed
+     * so subsequent handwriting searches return near-instantly.
+     */
+    fun enqueueBackgroundPageIndex(
+        repository: NoteRepository,
+        notebookId: String,
+        pageId: String,
+        editorWidthPx: Int = 0,
+        editorHeightPx: Int = 0,
+    ) {
+        if (!inFlightBgPageIds.add(pageId)) return
+        bgIndexExecutor.execute {
+            try {
+                val status = queryModelStatus()
+                val installed = status.installedTags()
+                if (installed.isEmpty()) return@execute
+
+                val page = repository.listPages(notebookId).firstOrNull { it.id == pageId }
+                    ?: return@execute
+                val inkLen = repository.listNotebookPageInkLengths(notebookId)[pageId] ?: 0
+                if (inkLen <= 8) return@execute
+
+                val langsNeeded = installed.filter { lang ->
+                    val cacheKey = cacheKeyForLanguage(lang)
+                    val row = repository.loadNotebookOcrCache(notebookId, cacheKey)[pageId]
+                    row == null || row.pageUpdatedAt != page.updatedAt
+                }
+                if (langsNeeded.isEmpty()) return@execute
+
+                val shapes = repository.loadPageShapes(pageId)
+                val rawStrokes = extractRawInkStrokes(shapes)
+                if (rawStrokes.isEmpty()) return@execute
+                val (pageW, pageH) = resolveEffectivePageDimensions(page, editorWidthPx, editorHeightPx)
+                val chunks = groupStrokesIntoLineChunks(rawStrokes, pageW, pageH)
+                if (chunks.isEmpty()) return@execute
+
+                for (lang in langsNeeded) {
+                    val model = buildModel(lang) ?: continue
+                    val recognizer = runCatching {
+                        DigitalInkRecognition.getClient(
+                            DigitalInkRecognizerOptions.builder(model)
+                                .setMaxResultCount(MAX_CANDIDATES_PER_LINE)
+                                .build(),
+                        )
+                    }.getOrNull() ?: continue
+                    try {
+                        val outcome = recognizeChunksWithClient(
+                            recognizer = recognizer,
+                            chunks = chunks,
+                            isRtlLanguage = (lang == LANG_HE),
+                            firstCallPending = true,
+                            isCancelled = null,
+                        )
+                        if (outcome.firstError == null) {
+                            repository.savePageOcrCache(
+                                pageId = pageId,
+                                languageTag = cacheKeyForLanguage(lang),
+                                pageUpdatedAt = page.updatedAt,
+                                linesJson = serializeLinesJson(outcome.lines),
+                            )
+                        }
+                    } finally {
+                        runCatching { recognizer.close() }
+                    }
+                }
+            } catch (_: Throwable) {
+                // Silent best-effort background warmup — never disturb user writing
+            } finally {
+                inFlightBgPageIds.remove(pageId)
+            }
+        }
     }
 
     // ---- Notebook-Wide Cached Offline Handwriting Search ----
@@ -1155,7 +1240,7 @@ object HandwritingOcrEngine {
                 }
             }
 
-            // Pass 2: Script-aware fuzzy token match (1 edit for >=4 chars, 2 edits for >=7 chars)
+            // Pass 2: Script-aware Damerau-Levenshtein fuzzy token match (1 edit for >=4 chars, 2 edits for >=7 chars)
             if (matchedSpan == null && maxFuzzyEdits > 0) {
                 outer@ for (cand in line.candidates) {
                     val normCand = PdfTextSearchEngine.normalizeForSearch(cand)
@@ -1164,6 +1249,46 @@ object HandwritingOcrEngine {
                         val cmpToken = if (queryIsRtl) foldHebrewFinals(token) else token
                         if (abs(cmpToken.length - foldedQuery.length) <= maxFuzzyEdits &&
                             isWithinEditDistance(cmpToken, foldedQuery, maxFuzzyEdits)
+                        ) {
+                            matchedSpan = start to end
+                            matchedNormCand = normCand
+                            break@outer
+                        }
+                    }
+                }
+            }
+
+            // Pass 2.25: Prefix fuzzy token match for partial-word queries (>=4 chars) with up to 1 edit
+            if (matchedSpan == null && singleWord && foldedQuery.length >= 4) {
+                outer@ for (cand in line.candidates) {
+                    val normCand = PdfTextSearchEngine.normalizeForSearch(cand)
+                    for ((start, end) in extractScriptAwareTokenSpans(normCand)) {
+                        val token = normCand.substring(start, end)
+                        val cmpToken = if (queryIsRtl) foldHebrewFinals(token) else token
+                        if (cmpToken.length > foldedQuery.length) {
+                            val prefix = cmpToken.substring(0, foldedQuery.length)
+                            if (isWithinEditDistanceOne(prefix, foldedQuery)) {
+                                matchedSpan = start to end
+                                matchedNormCand = normCand
+                                break@outer
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Pass 2.5: Controlled Hebrew visually-confusable handwriting match (dalet/resh, he/chet/tav, bet/kaf, vav/yod)
+            if (matchedSpan == null && queryIsRtl && singleWord && foldedQuery.length >= 4) {
+                val confusableQuery = foldHebrewVisualConfusables(foldedQuery)
+                val maxConfusableEdits = max(2, foldedQuery.length / 2)
+                outer@ for (cand in line.candidates) {
+                    val normCand = PdfTextSearchEngine.normalizeForSearch(cand)
+                    for ((start, end) in extractScriptAwareTokenSpans(normCand)) {
+                        val token = normCand.substring(start, end)
+                        val cmpToken = foldHebrewFinals(token)
+                        if (cmpToken.length == foldedQuery.length &&
+                            foldHebrewVisualConfusables(cmpToken) == confusableQuery &&
+                            isWithinEditDistance(cmpToken, foldedQuery, maxConfusableEdits)
                         ) {
                             matchedSpan = start to end
                             matchedNormCand = normCand
@@ -1316,6 +1441,25 @@ object HandwritingOcrEngine {
         )
     }
 
+    internal fun foldHebrewVisualConfusables(s: String): String {
+        val sb = StringBuilder(s.length)
+        for (ch in s) {
+            sb.append(
+                when (ch) {
+                    '\u05D3', '\u05E8' -> '\u05E8' // dalet / resh
+                    '\u05D4', '\u05D7', '\u05EA' -> '\u05D4' // he / chet / tav
+                    '\u05D1', '\u05DB', '\u05DA' -> '\u05DB' // bet / kaf / final kaf
+                    '\u05D5', '\u05D9', '\u05DF' -> '\u05D9' // vav / yod / final nun
+                    '\u05DE', '\u05DD', '\u05E1' -> '\u05E1' // mem / final mem / samekh
+                    '\u05E3' -> '\u05E4' // final pe -> pe
+                    '\u05E5' -> '\u05E6' // final tsadi -> tsadi
+                    else -> ch
+                },
+            )
+        }
+        return sb.toString()
+    }
+
     internal fun isWithinEditDistanceOne(a: String, b: String): Boolean {
         val la = a.length
         val lb = b.length
@@ -1331,6 +1475,11 @@ object HandwritingOcrEngine {
                 edits++
                 if (edits > 1) return false
                 when {
+                    // Adjacent transposition counts as 1 edit (Optimal String Alignment)
+                    la == lb && i + 1 < la && a[i] == b[j + 1] && a[i + 1] == b[j] -> {
+                        i += 2
+                        j += 2
+                    }
                     la > lb -> i++
                     lb > la -> j++
                     else -> {
@@ -1350,6 +1499,8 @@ object HandwritingOcrEngine {
         val la = a.length
         val lb = b.length
         if (abs(la - lb) > maxEdits) return false
+        // Optimal String Alignment (Damerau-Levenshtein: substitutions, insertions, deletions, adjacent swaps)
+        var prev2 = IntArray(lb + 1)
         var prev = IntArray(lb + 1) { it }
         var cur = IntArray(lb + 1)
         for (i in 1..la) {
@@ -1357,13 +1508,18 @@ object HandwritingOcrEngine {
             var rowMin = cur[0]
             val ca = a[i - 1]
             for (j in 1..lb) {
-                val cost = if (ca == b[j - 1]) 0 else 1
-                val v = min(min(cur[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost)
+                val cb = b[j - 1]
+                val cost = if (ca == cb) 0 else 1
+                var v = min(min(cur[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost)
+                if (i > 1 && j > 1 && ca == b[j - 2] && a[i - 2] == cb) {
+                    v = min(v, prev2[j - 2] + 1)
+                }
                 cur[j] = v
                 if (v < rowMin) rowMin = v
             }
             if (rowMin > maxEdits) return false
-            val tmp = prev
+            val tmp = prev2
+            prev2 = prev
             prev = cur
             cur = tmp
         }

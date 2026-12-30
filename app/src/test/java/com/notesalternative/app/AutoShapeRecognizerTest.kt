@@ -1346,6 +1346,109 @@ class AutoShapeRecognizerTest {
         assertFalse(cc.x.isNaN() || cc.y.isNaN())
     }
 
+    @Test
+    fun detectsStraightLineAndArrowSegmentsAndSnapsAngles() {
+        // 1. Committed straight line -> EditableStraightSegment(hasArrowHead = false)
+        val linePts = (0..30).map { i -> Pt(100f + i * 12f, 300f) }
+        val segLine = AutoShapeRecognizer.detectEditableStraightSegment(linePts)
+        assertNotNull(segLine)
+        assertFalse(segLine!!.hasArrowHead)
+        assertEquals(100f, segLine.start.x, 0.5f)
+        assertEquals(460f, segLine.end.x, 0.5f)
+
+        // 2. Committed straight arrow -> EditableStraightSegment(hasArrowHead = true)
+        val arrowPts = AutoShapeRecognizer.recognize(
+            (0..24).map { i -> Pt(100f + i * 12f, 300f) } + (1..8).map { i -> Pt(388f - i * 6f, 300f - i * 4f) },
+        )!!.points
+        val segArrow = AutoShapeRecognizer.detectEditableStraightSegment(arrowPts)
+        assertNotNull(segArrow)
+        assertTrue(segArrow!!.hasArrowHead)
+
+        // 3. Curves, boxes, and coordinate axes must NOT be misclassified as straight segments
+        assertNull(AutoShapeRecognizer.detectEditableStraightSegment(AutoShapeRecognizer.sampleQuadBezier(Pt(100f, 400f), Pt(300f, 200f), Pt(500f, 400f))))
+        assertNull(AutoShapeRecognizer.detectEditableStraightSegment(sampleBox(100f, 100f, 400f, 300f)))
+        val plusAxes = AutoShapeRecognizer.sampleCoordinateAxesFromEndpoints(
+            Pt(400f, 500f), Pt(400f, 300f), Pt(400f, 700f), Pt(600f, 500f), Pt(200f, 500f),
+        )
+        assertNull(AutoShapeRecognizer.detectEditableStraightSegment(plusAxes))
+
+        // 4. Endpoint angle snapping: 3 deg off horizontal snaps exact horizontal; 43 deg snaps exact 45 deg
+        val snappedH = AutoShapeRecognizer.snapStraightSegmentEndpoint(Pt(100f, 300f), Pt(400f, 315f))
+        assertEquals(300f, snappedH.y, 0.05f)
+        val snapped45 = AutoShapeRecognizer.snapStraightSegmentEndpoint(Pt(100f, 300f), Pt(300f, 488f))
+        assertEquals(snapped45.x - 100f, snapped45.y - 300f, 0.5f)
+        // Minimum length safety clamp
+        val clamped = AutoShapeRecognizer.snapStraightSegmentEndpoint(Pt(100f, 300f), Pt(102f, 301f), minLengthPx = 24f)
+        assertEquals(24f, hypot(clamped.x - 100f, clamped.y - 300f), 0.1f)
+    }
+
+    @Test
+    fun adjustsCoordinateAxesArmsAndOriginIndependently() {
+        val base = AutoShapeRecognizer.EditableCoordinateAxes(
+            origin = Pt(400f, 500f),
+            yPosTip = Pt(400f, 300f),
+            yNegEnd = Pt(400f, 700f),
+            xPosTip = Pt(600f, 500f),
+            xNegEnd = Pt(200f, 500f),
+        )
+
+        // 1. Extend +Y arm upward -> ONLY yPosTip changes; origin, -Y, +X, -X stay strictly fixed!
+        val extendedY = AutoShapeRecognizer.adjustCoordinateAxesHandle(
+            base,
+            AutoShapeRecognizer.AxesHandleKind.Y_POS,
+            Pt(455f, 180f), // off-axis X must be ignored (projected strictly onto Y axis)
+        )
+        assertEquals(400f, extendedY.yPosTip.x, 0.05f)
+        assertEquals(180f, extendedY.yPosTip.y, 0.05f)
+        assertEquals(base.origin, extendedY.origin)
+        assertEquals(base.yNegEnd, extendedY.yNegEnd)
+        assertEquals(base.xPosTip, extendedY.xPosTip)
+        assertEquals(base.xNegEnd, extendedY.xNegEnd)
+
+        // 2. Extend +X arm rightward -> ONLY xPosTip changes
+        val extendedX = AutoShapeRecognizer.adjustCoordinateAxesHandle(
+            base,
+            AutoShapeRecognizer.AxesHandleKind.X_POS,
+            Pt(760f, 540f),
+        )
+        assertEquals(760f, extendedX.xPosTip.x, 0.05f)
+        assertEquals(500f, extendedX.xPosTip.y, 0.05f)
+        assertEquals(base.yPosTip, extendedX.yPosTip)
+
+        // 3. Pull -X arm back near origin -> cleanly snaps to 0 (no negative X arm)
+        val collapsedNegX = AutoShapeRecognizer.adjustCoordinateAxesHandle(
+            base,
+            AutoShapeRecognizer.AxesHandleKind.X_NEG,
+            Pt(392f, 500f),
+        )
+        assertEquals(base.origin, collapsedNegX.xNegEnd)
+
+        // 4. Slide ORIGIN to (320, 560) -> outer bounds (top=300, bottom=700, left=200, right=600) stay aligned
+        //    while the vertical bar moves to x=320 and the horizontal bar moves to y=560!
+        val shiftedOrigin = AutoShapeRecognizer.adjustCoordinateAxesHandle(
+            base,
+            AutoShapeRecognizer.AxesHandleKind.ORIGIN,
+            Pt(320f, 560f),
+        )
+        assertEquals(320f, shiftedOrigin.origin.x, 0.1f)
+        assertEquals(560f, shiftedOrigin.origin.y, 0.1f)
+        assertEquals(320f, shiftedOrigin.yPosTip.x, 0.1f)
+        assertEquals(300f, shiftedOrigin.yPosTip.y, 0.1f)
+        assertEquals(320f, shiftedOrigin.yNegEnd.x, 0.1f)
+        assertEquals(700f, shiftedOrigin.yNegEnd.y, 0.1f)
+        assertEquals(600f, shiftedOrigin.xPosTip.x, 0.1f)
+        assertEquals(560f, shiftedOrigin.xPosTip.y, 0.1f)
+        assertEquals(200f, shiftedOrigin.xNegEnd.x, 0.1f)
+        assertEquals(560f, shiftedOrigin.xNegEnd.y, 0.1f)
+
+        // Rebuilt stroke preserves both fixed-size arrowheads and re-detects cleanly!
+        val rebuiltTpl = AutoShapeRecognizer.buildCoordinateAxesTouchPoints(shiftedOrigin, 0.5f, 1.0f, 1000L)
+        val redetected = AutoShapeRecognizer.detectEditableCoordinateAxes(rebuiltTpl.points.map { Pt(it.x, it.y) })
+        assertNotNull(redetected)
+        assertEquals(320f, redetected!!.origin.x, 1.5f)
+        assertEquals(560f, redetected.origin.y, 1.5f)
+    }
+
     private fun sampleTriangleStroke(v0: Pt, v1: Pt, v2: Pt): List<Pt> {
         val out = mutableListOf<Pt>()
         fun edge(a: Pt, b: Pt) {

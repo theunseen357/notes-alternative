@@ -105,4 +105,45 @@ class ViewportStateTest {
         assertEquals(2.0f, zoomedSplit.scale, 0.001f)
         assertEquals(viewH - contentH * 2f, zoomedSplit.offsetY, 0.001f)
     }
+
+    @Test
+    fun restZoomDetentSnapsNearOneXAndPreservesContinuousScroll() {
+        val viewW = 1754f
+        val viewH = 2480f
+
+        // Single A4 page: 1.05x snaps crisply back to IDENTITY (1.0x, 0, 0)
+        val slightZoom = ViewportState(scale = 1.05f, offsetX = -42f, offsetY = -80f)
+        assertEquals(ViewportState.IDENTITY, slightZoom.snapToRestDetent(viewW, viewH))
+
+        // Above detent threshold (1.12x): remains untouched
+        val realZoom = ViewportState(scale = 1.12f, offsetX = -100f, offsetY = -120f)
+        assertEquals(realZoom, realZoom.snapToRestDetent(viewW, viewH))
+
+        // Continuous Scroll (3 pages tall): 1.05x snaps to 1.0x & offsetX=0 while keeping scroll position
+        val contentH = viewH * 3f
+        val contSlightZoom = ViewportState(scale = 1.05f, offsetX = -30f, offsetY = -2600f)
+        val snappedCont = contSlightZoom.snapToRestDetent(viewW, viewH, contentH)
+        assertEquals(1.0f, snappedCont.scale, 0.001f)
+        assertEquals(0f, snappedCont.offsetX, 0.001f)
+        assertTrue("Continuous scroll offset must be preserved on 100% snap", snappedCont.offsetY < -2000f)
+    }
+
+    @Test
+    fun miniMapRectReflectsVisibleFractionAtAnyZoom() {
+        val viewW = 1000f
+        val viewH = 1400f
+        val full = ViewportState.IDENTITY.computeMiniMapRect(viewW, viewH)
+        assertEquals(0f, full.leftFrac, 0.001f)
+        assertEquals(0f, full.topFrac, 0.001f)
+        assertEquals(1f, full.rightFrac, 0.001f)
+        assertEquals(1f, full.bottomFrac, 0.001f)
+
+        // 2x zoom centered in the middle of the page -> visible box is [0.25..0.75] on both axes
+        val mid2x = ViewportState(scale = 2.0f, offsetX = -500f, offsetY = -700f)
+        val r = mid2x.computeMiniMapRect(viewW, viewH)
+        assertEquals(0.25f, r.leftFrac, 0.01f)
+        assertEquals(0.75f, r.rightFrac, 0.01f)
+        assertEquals(0.25f, r.topFrac, 0.01f)
+        assertEquals(0.75f, r.bottomFrac, 0.01f)
+    }
 }

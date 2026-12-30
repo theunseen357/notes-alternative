@@ -1972,7 +1972,11 @@ class LibraryActivity : AppCompatActivity() {
             sheetBinding.sectionAppUpdates.visibility = View.VISIBLE
             sheetBinding.txtAppVersionLabel.text = "APP UPDATES  •  v${BuildConfig.VERSION_NAME}"
             sheetBinding.txtGithubRepoLabel.text = AppUpdateManager.getConfiguredRepo(this)
+            val autoSnapCount = LibraryBackupManager.listRotatingAutoBackups(this).size
+            sheetBinding.btnAutoBackupSnapshots.text =
+                "Auto Safety Snapshots ($autoSnapCount/${LibraryBackupManager.MAX_ROTATING_AUTO_BACKUP_SLOTS})"
             val driveSnap = GoogleDriveAuthManager.getSettingsSnapshot(this)
+            val pendingSyncCount = GoogleDriveSyncManager.getPendingSyncCount(this)
             sheetBinding.txtUploadZipDriveSubtitle.text = if (driveSnap.isConnected) {
                 "Uploads exported .zip to ${driveSnap.rootFolderName}/Backups/"
             } else {
@@ -1981,10 +1985,11 @@ class LibraryActivity : AppCompatActivity() {
             sheetBinding.txtGdriveStatus.text = when {
                 driveSnap.isConnected -> {
                     val who = driveSnap.connectedEmail ?: "Connected"
+                    val pendingTag = if (pendingSyncCount > 0) " • $pendingSyncCount pending" else ""
                     if (!driveSnap.lastSyncSummary.isNullOrBlank()) {
-                        "$who • ${driveSnap.lastSyncSummary}"
+                        "$who • ${driveSnap.lastSyncSummary}$pendingTag"
                     } else {
-                        "Connected ($who)"
+                        "Connected ($who)$pendingTag"
                     }
                 }
                 driveSnap.clientId.isNotBlank() -> "Client ID saved • Tap Sync to connect"
@@ -2149,6 +2154,10 @@ class LibraryActivity : AppCompatActivity() {
         sheetBinding.btnRestoreZipBackup.setOnClickListener {
             dialog.dismiss()
             restoreZipBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+        }
+        sheetBinding.btnAutoBackupSnapshots.setOnClickListener {
+            dialog.dismiss()
+            showAutoBackupSnapshotsDialog()
         }
 
         syncSheetState()
@@ -2608,11 +2617,13 @@ class LibraryActivity : AppCompatActivity() {
                 else -> "OAuth Client ID not configured yet"
             }
             txtFolderPreview.text = "Tree: ${snap.rootFolderName}/Notebooks/<Folders>/ & /PDFs/<Folders>/"
+            val pendingCount = GoogleDriveSyncManager.getPendingSyncCount(this)
+            val pendingSuffix = if (pendingCount > 0) " • $pendingCount waiting for Wi-Fi" else ""
             txtLastSyncLine.text = if (snap.lastSyncAtMs > 0L) {
                 val whenStr = dateFmt.format(Date(snap.lastSyncAtMs))
-                "Last sync: $whenStr • ${snap.lastSyncSummary.orEmpty()}"
+                "Last sync: $whenStr • ${snap.lastSyncSummary.orEmpty()}$pendingSuffix"
             } else {
-                "No cloud sync run yet"
+                "No cloud sync run yet$pendingSuffix"
             }
             val authLp = btnSignInOrDisconnect.layoutParams as? LinearLayout.LayoutParams
             when {
@@ -3028,8 +3039,9 @@ class LibraryActivity : AppCompatActivity() {
         val snap = GoogleDriveAuthManager.getSettingsSnapshot(this)
         if (!snap.isConnected || !snap.autoSyncWifiEnabled) return
         if (!isConnectedToWifi()) return
+        val hasPending = GoogleDriveSyncManager.getPendingSyncCount(this) > 0
         val now = System.currentTimeMillis()
-        if (now - lastAutoDriveSyncMs < 10 * 60 * 1000L) return
+        if (!hasPending && now - lastAutoDriveSyncMs < 10 * 60 * 1000L) return
         if (!autoDriveSyncInFlight.compareAndSet(false, true)) return
         lastAutoDriveSyncMs = now
         ioExecutor.execute {
@@ -3045,6 +3057,113 @@ class LibraryActivity : AppCompatActivity() {
                 autoDriveSyncInFlight.set(false)
             }
         }
+    }
+
+    private fun showAutoBackupSnapshotsDialog() {
+        val snapshots = LibraryBackupManager.listRotatingAutoBackups(this)
+        if (snapshots.isEmpty()) {
+            EditorialSheetHelper.buildConfirmSheetDialog(
+                activity = this,
+                title = "Auto Safety Snapshots (0/${LibraryBackupManager.MAX_ROTATING_AUTO_BACKUP_SLOTS})",
+                message = "Automatic rolling local backups are created quietly in the background whenever you edit notes (keeping the 3 most recent recovery snapshots).\n\nCreate your first snapshot now?",
+                confirmText = "Create Snapshot",
+            ) {
+                setStatusBanner("Creating automatic safety snapshot...")
+                ioExecutor.execute {
+                    try {
+                        LibraryBackupManager.createRotatingAutoBackupSync(applicationContext, repository)
+                        mainHandler.post {
+                            setStatusBanner(null)
+                            Toast.makeText(this, "Safety snapshot created (1/3)", Toast.LENGTH_SHORT).show()
+                        }
+                    } catch (t: Throwable) {
+                        t.printStackTrace()
+                        mainHandler.post {
+                            setStatusBanner(null)
+                            Toast.makeText(this, "Snapshot failed: ${t.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }.also { FullscreenHelper.showDialogImmersive(it) }
+            return
+        }
+
+        val fmt = SimpleDateFormat("MMM dd, HH:mm", Locale.getDefault())
+        val actions = snapshots.mapIndexed { idx, f ->
+            val mb = String.format(Locale.US, "%.1f MB", f.length() / (1024.0 * 1024.0))
+            EditorialSheetHelper.SheetAction(
+                title = fmt.format(Date(f.lastModified())),
+                subtitle = "${f.name} • $mb",
+                badge = if (idx == 0) "LATEST" else "SLOT ${idx + 1}",
+                onClick = { confirmAndRestoreLocalBackupFile(f) },
+            )
+        }
+        EditorialSheetHelper.buildActionSheetDialog(
+            activity = this,
+            title = "Auto Safety Snapshots (${snapshots.size}/${LibraryBackupManager.MAX_ROTATING_AUTO_BACKUP_SLOTS})",
+            subtitle = "Rolling local recovery archives • tap any snapshot to restore",
+            actions = actions,
+            footerPrimaryText = "Create New Snapshot",
+            onFooterPrimary = {
+                setStatusBanner("Creating automatic safety snapshot...")
+                ioExecutor.execute {
+                    try {
+                        LibraryBackupManager.createRotatingAutoBackupSync(applicationContext, repository)
+                        mainHandler.post {
+                            setStatusBanner(null)
+                            val count = LibraryBackupManager.listRotatingAutoBackups(this).size
+                            Toast.makeText(
+                                this,
+                                "Safety snapshot saved ($count/${LibraryBackupManager.MAX_ROTATING_AUTO_BACKUP_SLOTS})",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    } catch (t: Throwable) {
+                        t.printStackTrace()
+                        mainHandler.post {
+                            setStatusBanner(null)
+                            Toast.makeText(this, "Snapshot failed: ${t.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            },
+        ).also { FullscreenHelper.showDialogImmersive(it) }
+    }
+
+    private fun confirmAndRestoreLocalBackupFile(sourceFile: File) {
+        val label = SimpleDateFormat("MMM dd, HH:mm", Locale.getDefault()).format(Date(sourceFile.lastModified()))
+        EditorialSheetHelper.buildConfirmSheetDialog(
+            activity = this,
+            title = "Restore Safety Snapshot",
+            message = "Restore full library from automatic snapshot ($label)?\n\nThis replaces your current library with all notebooks, folders, images, PDFs, settings, and custom templates stored in this snapshot.",
+            confirmText = "Restore Snapshot",
+        ) {
+            setStatusBanner("Validating & restoring snapshot ($label)...")
+            ioExecutor.execute {
+                try {
+                    val stats = LibraryBackupManager.restoreFullBackupFromFile(this, repository, sourceFile)
+                    mainHandler.post {
+                        setStatusBanner(null)
+                        activeFolder = null
+                        com.notesalternative.app.pen.data.StrokeColor.setHighlighterDarknessLevel(
+                            AppUiPrefs.getHighlighterDarkness(this).level,
+                        )
+                        Toast.makeText(
+                            this,
+                            "Restored ${stats.notebookCount} notes & ${stats.folderCount} folders",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                        reloadData()
+                    }
+                } catch (t: Throwable) {
+                    t.printStackTrace()
+                    mainHandler.post {
+                        setStatusBanner(null)
+                        Toast.makeText(this, "Restore failed: ${t.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }.also { FullscreenHelper.showDialogImmersive(it) }
     }
 
     private fun showStorageManagerDialog() {

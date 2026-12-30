@@ -342,7 +342,7 @@ class CanvasGestureDetector(
                             lastFocusY = fy
                             lastSpan = safeSpan
 
-                            activeViewport = activeViewport.zoomAndPan(
+                            val updatedVp = activeViewport.zoomAndPan(
                                 scaleFactor = scaleFactor,
                                 focusX = fx,
                                 focusY = fy - paneTopY,
@@ -352,6 +352,16 @@ class CanvasGestureDetector(
                                 viewH = viewH,
                                 contentH = contentH,
                             )
+                            activeViewport = if (scaleFactor < 0.998f && updatedVp.scale <= ViewportState.LIVE_ZOOM_DETENT_MAX) {
+                                updatedVp.snapToRestDetent(
+                                    viewW = viewW,
+                                    viewH = viewH,
+                                    contentH = contentH,
+                                    threshold = ViewportState.LIVE_ZOOM_DETENT_MAX,
+                                )
+                            } else {
+                                updatedVp
+                            }
                             callbacks.onViewportGestureUpdate(activeViewport)
                         }
                     }
@@ -438,7 +448,16 @@ class CanvasGestureDetector(
                     }
 
                     Mode.PINCH_PAN -> {
-                        callbacks.onViewportGestureEnd(activeViewport)
+                        val (viewW, viewH, _) = callbacks.getPaneBounds(gestureAnchorY)
+                        val contentH = callbacks.getContentHeight(gestureAnchorY).coerceAtLeast(viewH)
+                        val finalVp = activeViewport.snapToRestDetent(
+                            viewW = viewW,
+                            viewH = viewH,
+                            contentH = contentH,
+                            threshold = ViewportState.REST_ZOOM_DETENT_MAX,
+                        )
+                        activeViewport = finalVp
+                        callbacks.onViewportGestureEnd(finalVp)
                     }
 
                     Mode.IDLE, Mode.PALM_REJECTED -> Unit

@@ -61,7 +61,7 @@ class PdfSnipActivity : AppCompatActivity() {
         binding = ActivityPdfSnipBinding.inflate(layoutInflater)
         setContentView(binding.root)
         FullscreenHelper.applyFullscreen(this)
-        runCatching { EpdController.clearTransientUpdate(true) }
+        runCatching { EpdController.clearTransientUpdate(false) }
 
         repository = NoteRepository.getInstance(this)
         pdfPath = intent.getStringExtra(EXTRA_PDF_PATH)
@@ -156,7 +156,7 @@ class PdfSnipActivity : AppCompatActivity() {
                     val dy = (h - drawH) / 2f
                     binding.cropOverlay.setPdfContentBounds(RectF(dx, dy, dx + drawW, dy + drawH))
                     runCatching {
-                        EpdController.clearTransientUpdate(true)
+                        EpdController.clearTransientUpdate(false)
                         EpdController.invalidate(binding.root, UpdateMode.GC)
                     }
                 }

@@ -430,6 +430,16 @@
                     android:contentDescription="Zoom and pan preview"
                     android:focusable="false"
                     android:scaleType="fitXY" />
+
+                <com.notesalternative.app.ui.ViewportMiniMapView
+                    android:id="@+id/viewport_mini_map"
+                    android:layout_width="82dp"
+                    android:layout_height="118dp"
+                    android:layout_gravity="bottom|end"
+                    android:layout_margin="14dp"
+                    android:clickable="false"
+                    android:focusable="false"
+                    android:visibility="gone" />
             </FrameLayout>
 
             <!-- Hardware-composited live preview for Hold-to-Snap interactive shape resizing & H/V dashed guides -->
