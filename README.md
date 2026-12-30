@@ -11,7 +11,7 @@ A free, open-source, zero-latency handwriting and PDF annotation notebook built 
 ### Writing & Tools
 - **Zero-Latency Ink**: Native hardware E-Ink handwriting with Fountain, Brush, Ballpoint, Pencil (with tilt shading), and Highlighter pens.
 - **Customizable Side Rail**: Add, reorder, and customize pen presets (width, color, solid/dashed texture) on a left- or right-dockable rail with Palm Lock and Fullscreen mode.
-- **Auto-Shape & Snap to Grid**: Hold to snap clean lines, arrows, rectangles, triangles, circles, and sine/cosine waves with optional grid snapping, plus Scribble-to-Erase.
+- **Auto-Shape & Snap to Grid**: Hold to snap clean lines, filled straight & curved arrows, arcs/parabolas, coordinate axes, rectangles, triangles, circles, and sine/cosine waves with optional grid snapping, plus Scribble-to-Erase.
 - **Lasso & Push Space**: 0ms freehand finger/stylus loop or box selection to move, proportionally resize, reshape independently via 4 side handles, rotate, flip, restyle, copy/paste across notebooks, select all, or insert/collapse vertical space.
 - **Templates & Custom Paper**: Built-in grids, lines, and Cornell templates plus custom single-page PDF/image template import.
 - **Study Tape**: Occlusion strips over notes and formulas that reveal or hide on tap for active recall.

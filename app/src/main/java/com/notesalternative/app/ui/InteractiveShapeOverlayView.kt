@@ -59,9 +59,16 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
         style = Paint.Style.FILL
     }
 
+    private val arrowHeadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        style = Paint.Style.FILL
+    }
+
     private val ovalRect = RectF()
     private val triPath = Path()
     private val wavePath = Path()
+    private val arcPath = Path()
+    private val arrowHeadPath = Path()
 
     val isActive: Boolean
         get() = activeState != null
@@ -80,6 +87,7 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
         viewport = currentViewport
         paneOriginY = paneTopY
         shapePaint.color = strokeColor
+        arrowHeadPaint.color = strokeColor
         val w = max(2.5f, strokeWidthPx)
         shapePaint.strokeWidth = w
         if (dashed) {
@@ -155,10 +163,9 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
                 val y1 = toScreenY(s.anchorY)
                 val x2 = toScreenX(s.endX)
                 val y2 = toScreenY(s.endY)
-                val (w1, w2) = AutoShapeRecognizer.computeArrowWings(s.anchorX, s.anchorY, s.endX, s.endY)
-                canvas.drawLine(x1, y1, x2, y2, shapePaint)
-                canvas.drawLine(x2, y2, toScreenX(w1.x), toScreenY(w1.y), shapePaint)
-                canvas.drawLine(x2, y2, toScreenX(w2.x), toScreenY(w2.y), shapePaint)
+                val head = AutoShapeRecognizer.computeArrowHead(s.anchorX, s.anchorY, s.endX, s.endY)
+                canvas.drawLine(x1, y1, toScreenX(head.baseCenter.x), toScreenY(head.baseCenter.y), shapePaint)
+                drawFilledArrowHead(canvas, head)
                 if (activeGridSnap != null) {
                     canvas.drawCircle(x1, y1, 4.5f, anchorDotPaint)
                     canvas.drawCircle(x2, y2, 4.5f, anchorDotPaint)
@@ -166,6 +173,69 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
                 if (s.snapOrientation != AutoShapeRecognizer.SnapOrientation.NONE && hypot(x2 - x1, y2 - y1) >= 12f) {
                     drawSnapDashedGuides(canvas, x1, y1, x2, y2, s.snapOrientation)
                 }
+            }
+
+            AutoShapeRecognizer.RecognizedKind.ARC -> {
+                val p0x = toScreenX(s.anchorX)
+                val p0y = toScreenY(s.anchorY)
+                val p1x = toScreenX(s.endX)
+                val p1y = toScreenY(s.endY)
+                val pc = AutoShapeRecognizer.resolveArcControlPoint(s)
+                arcPath.rewind()
+                arcPath.moveTo(p0x, p0y)
+                arcPath.quadTo(toScreenX(pc.x), toScreenY(pc.y), p1x, p1y)
+                canvas.drawPath(arcPath, shapePaint)
+                canvas.drawCircle(p0x, p0y, 4.5f, anchorDotPaint)
+                canvas.drawCircle(p1x, p1y, 4.5f, anchorDotPaint)
+                if (s.snapOrientation != AutoShapeRecognizer.SnapOrientation.NONE && hypot(p1x - p0x, p1y - p0y) >= 12f) {
+                    canvas.drawLine(p0x, p0y, p1x, p1y, guideDashPaint)
+                }
+            }
+
+            AutoShapeRecognizer.RecognizedKind.CURVED_ARROW -> {
+                val p0 = AutoShapeRecognizer.Pt(s.anchorX, s.anchorY)
+                val p1 = AutoShapeRecognizer.Pt(s.endX, s.endY)
+                val pc = AutoShapeRecognizer.resolveArcControlPoint(s)
+                val head = AutoShapeRecognizer.computeCurvedArrowHead(s)
+                val headLen = hypot(head.tip.x - head.baseCenter.x, head.tip.y - head.baseCenter.y)
+                val curvePts = AutoShapeRecognizer.sampleQuadBezier(p0, pc, p1)
+                var stopIdx = curvePts.lastIndex
+                while (stopIdx > 1 && hypot(curvePts[stopIdx].x - p1.x, curvePts[stopIdx].y - p1.y) < headLen * 0.96f) {
+                    stopIdx--
+                }
+                if (stopIdx >= 1) {
+                    arcPath.rewind()
+                    arcPath.moveTo(toScreenX(curvePts[0].x), toScreenY(curvePts[0].y))
+                    for (i in 1..stopIdx) {
+                        arcPath.lineTo(toScreenX(curvePts[i].x), toScreenY(curvePts[i].y))
+                    }
+                    arcPath.lineTo(toScreenX(head.baseCenter.x), toScreenY(head.baseCenter.y))
+                    canvas.drawPath(arcPath, shapePaint)
+                }
+                drawFilledArrowHead(canvas, head)
+                canvas.drawCircle(toScreenX(s.anchorX), toScreenY(s.anchorY), 4.5f, anchorDotPaint)
+                if (s.snapOrientation != AutoShapeRecognizer.SnapOrientation.NONE &&
+                    hypot(toScreenX(s.endX) - toScreenX(s.anchorX), toScreenY(s.endY) - toScreenY(s.anchorY)) >= 12f
+                ) {
+                    canvas.drawLine(
+                        toScreenX(s.anchorX),
+                        toScreenY(s.anchorY),
+                        toScreenX(s.endX),
+                        toScreenY(s.endY),
+                        guideDashPaint,
+                    )
+                }
+            }
+
+            AutoShapeRecognizer.RecognizedKind.COORDINATE_AXES -> {
+                val ox = toScreenX(s.anchorX)
+                val oy = toScreenY(s.anchorY)
+                val (yHead, xHead) = AutoShapeRecognizer.computeCoordinateAxesHeads(s)
+                canvas.drawLine(ox, oy, toScreenX(yHead.baseCenter.x), toScreenY(yHead.baseCenter.y), shapePaint)
+                canvas.drawLine(ox, oy, toScreenX(xHead.baseCenter.x), toScreenY(xHead.baseCenter.y), shapePaint)
+                drawFilledArrowHead(canvas, yHead)
+                drawFilledArrowHead(canvas, xHead)
+                canvas.drawCircle(ox, oy, 5.0f, anchorDotPaint)
             }
 
             AutoShapeRecognizer.RecognizedKind.TRIANGLE -> {
@@ -240,6 +310,15 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
                 canvas.drawCircle(baseEndX, toScreenY(s.endY), 4.5f, anchorDotPaint)
             }
         }
+    }
+
+    private fun drawFilledArrowHead(canvas: Canvas, head: AutoShapeRecognizer.ArrowHeadGeometry) {
+        arrowHeadPath.rewind()
+        arrowHeadPath.moveTo(toScreenX(head.tip.x), toScreenY(head.tip.y))
+        arrowHeadPath.lineTo(toScreenX(head.leftWing.x), toScreenY(head.leftWing.y))
+        arrowHeadPath.lineTo(toScreenX(head.rightWing.x), toScreenY(head.rightWing.y))
+        arrowHeadPath.close()
+        canvas.drawPath(arrowHeadPath, arrowHeadPaint)
     }
 
     /**

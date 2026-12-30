@@ -16,8 +16,9 @@ import kotlin.math.sqrt
 
 /**
  * Pure Kotlin geometric auto-shape recognizer for Hold-to-Snap drawing:
- * recognizes Straight Line & Arrow (with ±6° H/V snap), Triangle, Square, Rectangle, Circle,
- * Ellipse, and periodic Sine/Cosine Waves.
+ * recognizes Straight Line, Arrow (filled head), Curved Arrow (filled head), Arc/Parabola,
+ * First-Quadrant Coordinate Axes (L-axes with filled heads), Triangle, Square, Rectangle,
+ * Circle, Ellipse, and periodic Sine/Cosine Waves.
  */
 object AutoShapeRecognizer {
 
@@ -30,7 +31,17 @@ object AutoShapeRecognizer {
         CIRCLE,
         ELLIPSE,
         SINE_WAVE,
+        ARC,
+        CURVED_ARROW,
+        COORDINATE_AXES,
     }
+
+    data class ArrowHeadGeometry(
+        val tip: Pt,
+        val baseCenter: Pt,
+        val leftWing: Pt,
+        val rightWing: Pt,
+    )
 
     enum class SnapOrientation {
         NONE,
@@ -199,6 +210,11 @@ object AutoShapeRecognizer {
         val wavePeriodPx: Float = 0f,
         val wavePhaseRad: Float = 0f,
         val waveCycles: Float = 0f,
+        val arcControlPt: Pt? = null,
+        val axesOrigin: Pt? = null,
+        val axesXLen: Float = 0f,
+        val axesYLen: Float = 0f,
+        val axesEndedOnY: Boolean = false,
     )
 
     /**
@@ -229,6 +245,9 @@ object AutoShapeRecognizer {
         val wavePhaseRad: Float = 0f,
         val waveCycles: Float = 0f,
         val waveInitialTipY: Float = Float.NaN,
+        val arcCtrlUFrac: Float = 0.5f,
+        val arcCtrlBowRatio: Float = 0f,
+        val axesEndedOnY: Boolean = false,
     )
 
     fun recognizeInteractive(
@@ -327,6 +346,82 @@ object AutoShapeRecognizer {
                 wavePhaseRad = recognized.wavePhaseRad,
                 waveCycles = finalCycles,
                 waveInitialTipY = lastTip.y,
+            )
+        } else if (recognized.kind == RecognizedKind.ARC || recognized.kind == RecognizedKind.CURVED_ARROW) {
+            val rawFirst = recognized.points.first()
+            val rawEnd = if (recognized.kind == RecognizedKind.CURVED_ARROW) {
+                recognized.arrowTip ?: recognized.points.last()
+            } else {
+                recognized.points.last()
+            }
+            val rawCtrl = recognized.arcControlPt ?: Pt(
+                (rawFirst.x + rawEnd.x) * 0.5f,
+                (rawFirst.y + rawEnd.y) * 0.5f,
+            )
+            val rawChord = hypot(rawEnd.x - rawFirst.x, rawEnd.y - rawFirst.y).coerceAtLeast(1f)
+            val ux = (rawEnd.x - rawFirst.x) / rawChord
+            val uy = (rawEnd.y - rawFirst.y) / rawChord
+            val dxC = rawCtrl.x - rawFirst.x
+            val dyC = rawCtrl.y - rawFirst.y
+            val uFrac = ((dxC * ux + dyC * uy) / rawChord).coerceIn(0.15f, 0.85f)
+            val bowRatio = ((dxC * (-uy) + dyC * ux) / rawChord).coerceIn(-1.6f, 1.6f)
+
+            val first = gridSnap?.snapPoint(rawFirst) ?: rawFirst
+            var endPt = gridSnap?.snapPoint(rawEnd) ?: rawEnd
+            if (hypot(endPt.x - first.x, endPt.y - first.y) < 24f) {
+                endPt = rawEnd
+            }
+            val snap = detectLineSnapOrientation(first.x, first.y, endPt.x, endPt.y)
+            InteractiveShapeState(
+                kind = recognized.kind,
+                anchorX = first.x,
+                anchorY = first.y,
+                endX = endPt.x,
+                endY = endPt.y,
+                rx = 0f,
+                ry = 0f,
+                baseRx = 0f,
+                baseRy = 0f,
+                initialTipDist = hypot(endPt.x - first.x, endPt.y - first.y).coerceAtLeast(24f),
+                snapOrientation = snap,
+                medianPressure = medianPressure,
+                baseSize = baseSize,
+                baseTimestamp = baseTs,
+                arcCtrlUFrac = uFrac,
+                arcCtrlBowRatio = bowRatio,
+            )
+        } else if (recognized.kind == RecognizedKind.COORDINATE_AXES) {
+            val rawOrigin = recognized.axesOrigin ?: Pt(recognized.points.first().x, recognized.points.last().y)
+            var ox = rawOrigin.x
+            var oy = rawOrigin.y
+            var xEnd = ox + recognized.axesXLen.coerceAtLeast(75f)
+            var yTop = oy - recognized.axesYLen.coerceAtLeast(75f)
+            if (gridSnap != null) {
+                ox = gridSnap.snapX(ox)
+                oy = gridSnap.snapY(oy)
+                val sxEnd = gridSnap.snapX(xEnd)
+                val syTop = gridSnap.snapY(yTop)
+                if (sxEnd - ox >= max(48f, gridSnap.stepX)) xEnd = sxEnd
+                if (oy - syTop >= max(48f, gridSnap.stepY)) yTop = syTop
+            }
+            val xLen = (xEnd - ox).coerceAtLeast(60f)
+            val yLen = (oy - yTop).coerceAtLeast(60f)
+            InteractiveShapeState(
+                kind = RecognizedKind.COORDINATE_AXES,
+                anchorX = ox,
+                anchorY = oy,
+                endX = ox + xLen,
+                endY = oy - yLen,
+                rx = xLen,
+                ry = yLen,
+                baseRx = xLen,
+                baseRy = yLen,
+                initialTipDist = hypot(xLen, yLen).coerceAtLeast(48f),
+                snapOrientation = SnapOrientation.NONE,
+                medianPressure = medianPressure,
+                baseSize = baseSize,
+                baseTimestamp = baseTs,
+                axesEndedOnY = recognized.axesEndedOnY,
             )
         } else {
             var minX = Float.MAX_VALUE
@@ -630,24 +725,145 @@ object AutoShapeRecognizer {
                     waveCycles = finalCycles,
                 )
             }
+
+            RecognizedKind.ARC,
+            RecognizedKind.CURVED_ARROW,
+            -> {
+                if (gridSnap != null) {
+                    var sx = gridSnap.snapX(tipX)
+                    var sy = gridSnap.snapY(tipY)
+                    val len = hypot(sx - state.anchorX, sy - state.anchorY)
+                    val snap = if (len >= 20f) {
+                        detectLineSnapOrientation(state.anchorX, state.anchorY, sx, sy, 4.5)
+                    } else {
+                        SnapOrientation.NONE
+                    }
+                    if (snap == SnapOrientation.VERTICAL && gridSnap.stepX <= 0f) sx = state.anchorX
+                    if (snap == SnapOrientation.HORIZONTAL && gridSnap.stepY <= 0f) sy = state.anchorY
+                    state.copy(endX = sx, endY = sy, snapOrientation = snap)
+                } else {
+                    val len = hypot(tipX - state.anchorX, tipY - state.anchorY)
+                    val snap = if (len >= 20f) {
+                        detectLineSnapOrientation(state.anchorX, state.anchorY, tipX, tipY, 4.5)
+                    } else {
+                        SnapOrientation.NONE
+                    }
+                    val endX = if (snap == SnapOrientation.VERTICAL) state.anchorX else tipX
+                    val endY = if (snap == SnapOrientation.HORIZONTAL) state.anchorY else tipY
+                    state.copy(endX = endX, endY = endY, snapOrientation = snap)
+                }
+            }
+
+            RecognizedKind.COORDINATE_AXES -> {
+                val ox = state.anchorX
+                val oy = state.anchorY
+                val minLenX = if (gridSnap != null && gridSnap.stepX > 0f) max(56f, gridSnap.stepX * 2f) else 60f
+                val minLenY = if (gridSnap != null && gridSnap.stepY > 0f) max(56f, gridSnap.stepY * 2f) else 60f
+                val deadzone = 24f
+
+                var xLen: Float
+                var yLen: Float
+                if (state.axesEndedOnY) {
+                    // Stylus ended at Y-axis tip: vertical drag directly adjusts Y-axis height,
+                    // horizontal drag past +/-24 px from X=ox adjusts X-axis width.
+                    val rawYTop = gridSnap?.snapY(tipY) ?: tipY
+                    yLen = (oy - rawYTop).coerceAtLeast(minLenY)
+                    val dxFromAxis = tipX - ox
+                    val rawXLen = when {
+                        dxFromAxis > deadzone -> state.baseRx + (dxFromAxis - deadzone)
+                        dxFromAxis < -deadzone -> state.baseRx + (dxFromAxis + deadzone)
+                        else -> state.baseRx
+                    }
+                    val targetX = gridSnap?.snapX(ox + rawXLen) ?: (ox + rawXLen)
+                    xLen = (targetX - ox).coerceAtLeast(minLenX)
+                } else {
+                    // Stylus ended at X-axis tip: horizontal drag directly adjusts X-axis width,
+                    // vertical drag past +/-24 px from Y=oy adjusts Y-axis height.
+                    val rawXEnd = gridSnap?.snapX(tipX) ?: tipX
+                    xLen = (rawXEnd - ox).coerceAtLeast(minLenX)
+                    val dyUpFromAxis = oy - tipY
+                    val rawYLen = when {
+                        dyUpFromAxis > deadzone -> state.baseRy + (dyUpFromAxis - deadzone)
+                        dyUpFromAxis < -deadzone -> state.baseRy + (dyUpFromAxis + deadzone)
+                        else -> state.baseRy
+                    }
+                    val targetY = gridSnap?.snapY(oy - rawYLen) ?: (oy - rawYLen)
+                    yLen = (oy - targetY).coerceAtLeast(minLenY)
+                }
+                state.copy(
+                    endX = ox + xLen,
+                    endY = oy - yLen,
+                    rx = xLen,
+                    ry = yLen,
+                )
+            }
         }
     }
 
-    fun computeArrowWings(x1: Float, y1: Float, x2: Float, y2: Float): Pair<Pt, Pt> {
+    fun computeArrowHead(
+        dirX: Float,
+        dirY: Float,
+        tipX: Float,
+        tipY: Float,
+        refLen: Float,
+        maxHeadLen: Float = 44f,
+    ): ArrowHeadGeometry {
+        val norm = hypot(dirX, dirY).coerceAtLeast(1e-4f)
+        val ux = dirX / norm
+        val uy = dirY / norm
+        val headLen = (refLen * 0.145f).coerceIn(22f, maxHeadLen)
+        val halfW = headLen * 0.42f
+        val bx = tipX - ux * headLen
+        val by = tipY - uy * headLen
+        val nx = -uy
+        val ny = ux
+        return ArrowHeadGeometry(
+            tip = Pt(tipX, tipY),
+            baseCenter = Pt(bx, by),
+            leftWing = Pt(bx + nx * halfW, by + ny * halfW),
+            rightWing = Pt(bx - nx * halfW, by - ny * halfW),
+        )
+    }
+
+    fun computeArrowHead(x1: Float, y1: Float, x2: Float, y2: Float): ArrowHeadGeometry {
         val len = hypot(x2 - x1, y2 - y1).coerceAtLeast(1f)
-        val ux = (x2 - x1) / len
-        val uy = (y2 - y1) / len
-        val wingLen = (len * 0.16f).coerceIn(22f, 56f)
-        val angle = Math.toRadians(28.0)
-        val c = cos(angle).toFloat()
-        val s = sin(angle).toFloat()
-        val bx = -ux
-        val by = -uy
-        val wx1 = x2 + (bx * c - by * s) * wingLen
-        val wy1 = y2 + (bx * s + by * c) * wingLen
-        val wx2 = x2 + (bx * c + by * s) * wingLen
-        val wy2 = y2 + (-bx * s + by * c) * wingLen
-        return Pt(wx1, wy1) to Pt(wx2, wy2)
+        return computeArrowHead(x2 - x1, y2 - y1, x2, y2, len)
+    }
+
+    fun computeArrowWings(x1: Float, y1: Float, x2: Float, y2: Float): Pair<Pt, Pt> {
+        val head = computeArrowHead(x1, y1, x2, y2)
+        return head.leftWing to head.rightWing
+    }
+
+    fun resolveArcControlPoint(state: InteractiveShapeState): Pt {
+        val dx = state.endX - state.anchorX
+        val dy = state.endY - state.anchorY
+        val chord = hypot(dx, dy).coerceAtLeast(1f)
+        val ux = dx / chord
+        val uy = dy / chord
+        val nx = -uy
+        val ny = ux
+        return Pt(
+            state.anchorX + dx * state.arcCtrlUFrac + nx * (chord * state.arcCtrlBowRatio),
+            state.anchorY + dy * state.arcCtrlUFrac + ny * (chord * state.arcCtrlBowRatio),
+        )
+    }
+
+    fun computeCurvedArrowHead(state: InteractiveShapeState): ArrowHeadGeometry {
+        val p0 = Pt(state.anchorX, state.anchorY)
+        val p1 = Pt(state.endX, state.endY)
+        val pc = resolveArcControlPoint(state)
+        val approxLen = approximateQuadBezierLength(p0, pc, p1)
+        return computeArrowHead(p1.x - pc.x, p1.y - pc.y, p1.x, p1.y, approxLen)
+    }
+
+    fun computeCoordinateAxesHeads(state: InteractiveShapeState): Pair<ArrowHeadGeometry, ArrowHeadGeometry> {
+        val ox = state.anchorX
+        val oy = state.anchorY
+        val refLen = min(state.rx, state.ry).coerceAtLeast(100f)
+        val yHead = computeArrowHead(0f, -1f, ox, oy - state.ry, refLen, maxHeadLen = 38f)
+        val xHead = computeArrowHead(1f, 0f, ox + state.rx, oy, refLen, maxHeadLen = 38f)
+        return yHead to xHead
     }
 
     fun resolveTriangleVertices(state: InteractiveShapeState): List<Pt> {
@@ -684,6 +900,22 @@ object AutoShapeRecognizer {
                 state.ry,
             )
             RecognizedKind.SINE_WAVE -> sampleWave(state)
+            RecognizedKind.ARC -> sampleQuadBezier(
+                Pt(state.anchorX, state.anchorY),
+                resolveArcControlPoint(state),
+                Pt(state.endX, state.endY),
+            )
+            RecognizedKind.CURVED_ARROW -> sampleCurvedArrow(
+                Pt(state.anchorX, state.anchorY),
+                resolveArcControlPoint(state),
+                Pt(state.endX, state.endY),
+            )
+            RecognizedKind.COORDINATE_AXES -> sampleCoordinateAxes(
+                state.anchorX,
+                state.anchorY,
+                state.rx,
+                state.ry,
+            )
         }
         val out = TouchPointList()
         pts.forEachIndexed { idx, p ->
@@ -925,6 +1157,15 @@ object AutoShapeRecognizer {
 
         // 4. Periodic Sinusoidal Wave detection (Sine / Cosine / -Sine / -Cosine)
         recognizeWave(trimmed, minX, minY, maxX, maxY, w, h)?.let { return it }
+
+        // 5. First-Quadrant Coordinate Axes (L-axes at 90° with filled arrowheads)
+        recognizeCoordinateAxes(trimmed)?.let { return it }
+
+        // 6. Curved Arrow (smooth quadratic arc shaft + filled arrowhead)
+        recognizeCurvedArrow(trimmed)?.let { return it }
+
+        // 7. Smooth Arc / Parabola / Open Curved Line
+        recognizeArcOrParabola(trimmed, w, h, pathLen)?.let { return it }
 
         return null
     }
@@ -1464,6 +1705,501 @@ object AutoShapeRecognizer {
 
     private const val WAVE_RESAMPLE_COUNT = 96
 
+    /**
+     * Recognizes a single-stroke first-quadrant coordinate system (L-shape: vertical Y-axis UP +
+     * horizontal X-axis RIGHT meeting at a crisp ~90 deg bottom-left origin) drawn either
+     * top-down-then-right or right-to-left-then-up.
+     */
+    private fun recognizeCoordinateAxes(trimmed: List<Pt>): RecognitionResult? {
+        if (trimmed.size < 10) return null
+        val start = trimmed.first()
+        val end = trimmed.last()
+        val chord = hypot(end.x - start.x, end.y - start.y)
+        if (chord < 90f) return null
+
+        // Locate the sharpest interior corner maximizing perpendicular distance from start..end
+        var cornerIdx = -1
+        var maxCornerDist = 0f
+        for (i in 3..trimmed.lastIndex - 3) {
+            val d = pointToSegmentDistance(trimmed[i].x, trimmed[i].y, start.x, start.y, end.x, end.y)
+            if (d > maxCornerDist) {
+                maxCornerDist = d
+                cornerIdx = i
+            }
+        }
+        if (cornerIdx < 3 || maxCornerDist < 48f) return null
+        val corner = trimmed[cornerIdx]
+
+        // Measure straightness of leg 1 (start..corner) and leg 2 (corner..end)
+        val leg1Len = hypot(corner.x - start.x, corner.y - start.y)
+        val leg2Len = hypot(end.x - corner.x, end.y - corner.y)
+        if (leg1Len < 75f || leg2Len < 75f) return null
+        if (min(leg1Len, leg2Len) / max(leg1Len, leg2Len) < 0.22f) return null
+
+        var leg1Path = 0f
+        var leg1MaxDev = 0f
+        for (i in 1..cornerIdx) {
+            leg1Path += hypot(trimmed[i].x - trimmed[i - 1].x, trimmed[i].y - trimmed[i - 1].y)
+            val d = pointToSegmentDistance(trimmed[i].x, trimmed[i].y, start.x, start.y, corner.x, corner.y)
+            if (d > leg1MaxDev) leg1MaxDev = d
+        }
+        if (leg1Path > leg1Len * 1.15f || leg1MaxDev > max(16f, leg1Len * 0.085f)) return null
+
+        var leg2Path = 0f
+        var leg2MaxDev = 0f
+        for (i in cornerIdx + 1..trimmed.lastIndex) {
+            leg2Path += hypot(trimmed[i].x - trimmed[i - 1].x, trimmed[i].y - trimmed[i - 1].y)
+            val d = pointToSegmentDistance(trimmed[i].x, trimmed[i].y, corner.x, corner.y, end.x, end.y)
+            if (d > leg2MaxDev) leg2MaxDev = d
+        }
+        if (leg2Path > leg2Len * 1.15f || leg2MaxDev > max(16f, leg2Len * 0.085f)) return null
+
+        // Vectors pointing OUTWARD from the origin corner along both legs
+        val v1x = start.x - corner.x
+        val v1y = start.y - corner.y
+        val v2x = end.x - corner.x
+        val v2y = end.y - corner.y
+
+        // Corner interior angle must be ~90 deg (+/- 15 deg)
+        val cosCorner = ((v1x * v2x + v1y * v2y) / (leg1Len * leg2Len)).toDouble().coerceIn(-1.0, 1.0)
+        val cornerDeg = Math.toDegrees(kotlin.math.acos(cosCorner))
+        if (cornerDeg < 75.0 || cornerDeg > 105.0) return null
+
+        fun isUpVertical(vx: Float, vy: Float): Boolean {
+            if (vy >= -60f) return false
+            val degFromUp = Math.toDegrees(atan2(abs(vx).toDouble(), (-vy).toDouble()))
+            return degFromUp <= 14.0
+        }
+
+        fun isRightHorizontal(vx: Float, vy: Float): Boolean {
+            if (vx <= 60f) return false
+            val degFromRight = Math.toDegrees(atan2(abs(vy).toDouble(), vx.toDouble()))
+            return degFromRight <= 14.0
+        }
+
+        val yTipRaw: Pt
+        val xTipRaw: Pt
+        val endedOnY: Boolean
+        when {
+            isUpVertical(v1x, v1y) && isRightHorizontal(v2x, v2y) -> {
+                // Classic L drawn top-down along Y, then right along X
+                yTipRaw = start
+                xTipRaw = end
+                endedOnY = false
+            }
+            isRightHorizontal(v1x, v1y) && isUpVertical(v2x, v2y) -> {
+                // Reverse L drawn right-to-left along X, then up along Y
+                xTipRaw = start
+                yTipRaw = end
+                endedOnY = true
+            }
+            else -> return null
+        }
+
+        val ox = (corner.x + yTipRaw.x) * 0.5f
+        val oy = (corner.y + xTipRaw.y) * 0.5f
+        val xLen = (xTipRaw.x - ox).coerceAtLeast(75f)
+        val yLen = (oy - yTipRaw.y).coerceAtLeast(75f)
+        return RecognitionResult(
+            kind = RecognizedKind.COORDINATE_AXES,
+            points = sampleCoordinateAxes(ox, oy, xLen, yLen),
+            axesOrigin = Pt(ox, oy),
+            axesXLen = xLen,
+            axesYLen = yLen,
+            axesEndedOnY = endedOnY,
+        )
+    }
+
+    private data class QuadBezierFit(
+        val p0: Pt,
+        val pc: Pt,
+        val p1: Pt,
+        val chord: Float,
+        val bowHeight: Float,
+        val bezierRms: Float,
+        val maxDist: Float,
+        val vCornerRms: Float,
+    )
+
+    private fun fitSmoothQuadBezier(
+        points: List<Pt>,
+        minBowPx: Float,
+        minBowChordRatio: Float,
+        maxNormRms: Float,
+        maxCornerRatio: Float,
+    ): QuadBezierFit? {
+        if (points.size < 8) return null
+        val p0 = points.first()
+        val p1 = points.last()
+        val dx = p1.x - p0.x
+        val dy = p1.y - p0.y
+        val chord = hypot(dx, dy)
+        if (chord < 60f) return null
+
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        var pathLen = 0f
+        for (i in points.indices) {
+            val p = points[i]
+            if (p.x < minX) minX = p.x
+            if (p.y < minY) minY = p.y
+            if (p.x > maxX) maxX = p.x
+            if (p.y > maxY) maxY = p.y
+            if (i > 0) pathLen += hypot(p.x - points[i - 1].x, p.y - points[i - 1].y)
+        }
+        val maxDim = max(maxX - minX, maxY - minY)
+        if (chord < maxDim * 0.42f) return null
+        if (pathLen > chord * 2.25f) return null
+
+        val ux = dx / chord
+        val uy = dy / chord
+        val nx = -uy
+        val ny = ux
+
+        val sampled = resampleUniformArcLength(points, 48)
+        val n = sampled.size
+
+        // Check monotonic progression along the chord (rejects loops / cursive backtracking)
+        var fwdU = 0f
+        var backU = 0f
+        var prevU = 0f
+        var maxPosSide = 0f
+        var maxNegSide = 0f
+        var peakIdx = 0
+        var maxAbsSide = 0f
+        for (i in 0 until n) {
+            val rx = sampled[i].x - p0.x
+            val ry = sampled[i].y - p0.y
+            val u = rx * ux + ry * uy
+            val s = rx * nx + ry * ny
+            if (i > 0) {
+                val du = u - prevU
+                if (du >= 0f) fwdU += du else backU += -du
+            }
+            prevU = u
+            if (s > maxPosSide) maxPosSide = s
+            if (s < maxNegSide) maxNegSide = s
+            if (abs(s) > maxAbsSide) {
+                maxAbsSide = abs(s)
+                peakIdx = i
+            }
+        }
+        if (fwdU <= 0f || backU > fwdU * 0.10f) return null
+
+        // Single-sided bend check (rejects S-curves, sine waves, and oscillating scribbles)
+        val majorSide = max(maxPosSide, -maxNegSide)
+        val minorSide = min(maxPosSide, -maxNegSide)
+        if (majorSide < max(minBowPx, chord * minBowChordRatio)) return null
+        if (minorSide > majorSide * 0.16f) return null
+
+        // Closed-form linear least-squares Quadratic Bezier control point Pc
+        var sumW2 = 0.0
+        var sumWRx = 0.0
+        var sumWRy = 0.0
+        for (i in 1 until n - 1) {
+            val t = i.toDouble() / (n - 1).toDouble()
+            val omt = 1.0 - t
+            val w = 2.0 * omt * t
+            val remX = sampled[i].x - (omt * omt * p0.x + t * t * p1.x)
+            val remY = sampled[i].y - (omt * omt * p0.y + t * t * p1.y)
+            sumW2 += w * w
+            sumWRx += w * remX
+            sumWRy += w * remY
+        }
+        if (sumW2 <= 1e-6) return null
+        val pc = Pt((sumWRx / sumW2).toFloat(), (sumWRy / sumW2).toFloat())
+
+        val midX = 0.25f * p0.x + 0.50f * pc.x + 0.25f * p1.x
+        val midY = 0.25f * p0.y + 0.50f * pc.y + 0.25f * p1.y
+        val bowHeight = abs((midX - p0.x) * nx + (midY - p0.y) * ny)
+        if (bowHeight < max(minBowPx, chord * minBowChordRatio)) return null
+
+        // Evaluate smooth Bezier error vs sharp 2-segment V-corner polyline (P0 -> peak -> P1)
+        val peakPt = sampled[peakIdx]
+        var sumBezSq = 0.0
+        var maxBezDist = 0f
+        var sumVSq = 0.0
+        for (i in 0 until n) {
+            val t = i.toFloat() / (n - 1).toFloat()
+            val omt = 1f - t
+            val bx = omt * omt * p0.x + 2f * omt * t * pc.x + t * t * p1.x
+            val by = omt * omt * p0.y + 2f * omt * t * pc.y + t * t * p1.y
+            val dist = hypot(sampled[i].x - bx, sampled[i].y - by)
+            if (dist > maxBezDist) maxBezDist = dist
+            sumBezSq += (dist * dist).toDouble()
+
+            val dv = if (i <= peakIdx) {
+                pointToSegmentDistance(sampled[i].x, sampled[i].y, p0.x, p0.y, peakPt.x, peakPt.y)
+            } else {
+                pointToSegmentDistance(sampled[i].x, sampled[i].y, peakPt.x, peakPt.y, p1.x, p1.y)
+            }
+            sumVSq += (dv * dv).toDouble()
+        }
+        val bezierRms = sqrt(sumBezSq / n.toDouble()).toFloat()
+        val vCornerRms = sqrt(sumVSq / n.toDouble()).toFloat()
+        val scale = max(bowHeight, chord * 0.25f)
+        if (bezierRms / scale > maxNormRms) return null
+        if (maxBezDist / scale > maxNormRms * 2.1f) return null
+        // Reject sharp V chevrons, checkmarks, and crisp L-corners where two straight legs beat the smooth arc
+        if (bezierRms >= vCornerRms * maxCornerRatio) return null
+
+        return QuadBezierFit(
+            p0 = p0,
+            pc = pc,
+            p1 = p1,
+            chord = chord,
+            bowHeight = bowHeight,
+            bezierRms = bezierRms,
+            maxDist = maxBezDist,
+            vCornerRms = vCornerRms,
+        )
+    }
+
+    private fun snapArcEndpointsAndSymmetry(p0In: Pt, pcIn: Pt, p1In: Pt): Triple<Pt, Pt, Pt> {
+        val rawChord = hypot(p1In.x - p0In.x, p1In.y - p0In.y).coerceAtLeast(1f)
+        val rawUx = (p1In.x - p0In.x) / rawChord
+        val rawUy = (p1In.y - p0In.y) / rawChord
+        val dxC = pcIn.x - p0In.x
+        val dyC = pcIn.y - p0In.y
+        var uFrac = ((dxC * rawUx + dyC * rawUy) / rawChord).coerceIn(0.15f, 0.85f)
+        val bowRatio = (dxC * (-rawUy) + dyC * rawUx) / rawChord
+        // Gently center symmetric parabolas / arches when apex is within +/- 14% of chord center
+        if (abs(uFrac - 0.5f) <= 0.14f) {
+            uFrac = 0.5f
+        }
+
+        var x1 = p0In.x
+        var y1 = p0In.y
+        var x2 = p1In.x
+        var y2 = p1In.y
+        val absAngle = abs(Math.toDegrees(atan2((y2 - y1).toDouble(), (x2 - x1).toDouble())))
+        if (absAngle <= 6.0 || abs(absAngle - 180.0) <= 6.0) {
+            val midY = (y1 + y2) * 0.5f
+            y1 = midY
+            y2 = midY
+        } else if (abs(absAngle - 90.0) <= 6.0) {
+            val midX = (x1 + x2) * 0.5f
+            x1 = midX
+            x2 = midX
+        }
+        val chord = hypot(x2 - x1, y2 - y1).coerceAtLeast(1f)
+        val ux = (x2 - x1) / chord
+        val uy = (y2 - y1) / chord
+        val pc = Pt(
+            x1 + (x2 - x1) * uFrac + (-uy) * (chord * bowRatio),
+            y1 + (y2 - y1) * uFrac + ux * (chord * bowRatio),
+        )
+        return Triple(Pt(x1, y1), pc, Pt(x2, y2))
+    }
+
+    /**
+     * Recognizes a single-stroke Curved Arrow (smooth quadratic arc shaft + single barb or V-head)
+     * and snaps it to a smooth curve terminated by a solid filled arrowhead aligned with the end tangent.
+     */
+    private fun recognizeCurvedArrow(trimmed: List<Pt>): RecognitionResult? {
+        if (trimmed.size < 14) return null
+        val start = trimmed.first()
+        val end = trimmed.last()
+
+        // Find the sharp turn near the end where the curved shaft transitions into the arrowhead
+        val minShaftIdx = max(8, (trimmed.size * 0.42f).toInt())
+        val maxShaftIdx = trimmed.lastIndex - 2
+        if (minShaftIdx > maxShaftIdx) return null
+
+        var bestSplitIdx = -1
+        var bestFit: QuadBezierFit? = null
+        var bestScore = Float.MAX_VALUE
+
+        for (k in maxShaftIdx downTo minShaftIdx) {
+            val headSegLen = hypot(end.x - trimmed[k].x, end.y - trimmed[k].y)
+            // Quick pre-check: arrowhead region cannot span the entire stroke
+            if (headSegLen > 240f) continue
+
+            // Check that a genuine sharp bend occurs near index k
+            var lookBack = k - 1
+            while (lookBack > 0 && hypot(trimmed[k].x - trimmed[lookBack].x, trimmed[k].y - trimmed[lookBack].y) < 6f) {
+                lookBack--
+            }
+            var lookFwd = k + 1
+            while (lookFwd < trimmed.lastIndex && hypot(trimmed[lookFwd].x - trimmed[k].x, trimmed[lookFwd].y - trimmed[k].y) < 6f) {
+                lookFwd++
+            }
+            val inDx = trimmed[k].x - trimmed[lookBack].x
+            val inDy = trimmed[k].y - trimmed[lookBack].y
+            val outDx = trimmed[lookFwd].x - trimmed[k].x
+            val outDy = trimmed[lookFwd].y - trimmed[k].y
+            val inLen = hypot(inDx, inDy)
+            val outLen = hypot(outDx, outDy)
+            if (inLen < 4f || outLen < 4f) continue
+            val cosTurn = (inDx * outDx + inDy * outDy) / (inLen * outLen)
+            if (cosTurn > 0.55f) continue // Smooth continuation, not arrowhead corner
+
+            val candidateShaft = trimmed.subList(0, k + 1)
+            val fit = fitSmoothQuadBezier(
+                points = candidateShaft,
+                minBowPx = 22f,
+                minBowChordRatio = 0.10f,
+                maxNormRms = 0.14f,
+                maxCornerRatio = 0.85f,
+            ) ?: continue
+
+            // Arriving unit tangent at shaft tip: 2*(P1 - Pc)
+            val tanDx = fit.p1.x - fit.pc.x
+            val tanDy = fit.p1.y - fit.pc.y
+            val tanLen = hypot(tanDx, tanDy)
+            if (tanLen < 8f) continue
+            val tux = tanDx / tanLen
+            val tuy = tanDy / tanLen
+
+            val arcLen = approximateQuadBezierLength(fit.p0, fit.pc, fit.p1)
+            if (arcLen < 75f) continue
+
+            // Identify true apex extending slightly forward along arriving tangent (handles chevron heads)
+            var trueTip = trimmed[k]
+            var maxFwd = 8f
+            val maxCorridor = max(24f, arcLen * 0.22f)
+            for (i in k + 1..trimmed.lastIndex) {
+                val vx = trimmed[i].x - trimmed[k].x
+                val vy = trimmed[i].y - trimmed[k].y
+                val fwd = vx * tux + vy * tuy
+                val lat = abs(vx * (-tuy) + vy * tux)
+                if (fwd > maxFwd && lat <= maxCorridor) {
+                    maxFwd = fwd
+                    trueTip = trimmed[i]
+                }
+            }
+
+            if (hypot(end.x - start.x, end.y - start.y) < fit.chord * 0.35f) continue
+
+            var headPathLen = 0f
+            var maxDistFromTip = 0f
+            var maxDistPt = trueTip
+            var minFwdFromTip = 0f
+            var minSignedLat = 0f
+            var maxSignedLat = 0f
+            var maxAbsLat = 0f
+            var leftSideBack = false
+            var rightSideBack = false
+
+            for (i in k + 1 until trimmed.size) {
+                val prev = trimmed[i - 1]
+                val p = trimmed[i]
+                headPathLen += hypot(p.x - prev.x, p.y - prev.y)
+                val vx = p.x - trueTip.x
+                val vy = p.y - trueTip.y
+                val dist = hypot(vx, vy)
+                if (dist > maxDistFromTip) {
+                    maxDistFromTip = dist
+                    maxDistPt = p
+                }
+                val fwd = vx * tux + vy * tuy
+                if (fwd < minFwdFromTip) minFwdFromTip = fwd
+                val signedLat = vx * (-tuy) + vy * tux
+                if (signedLat < minSignedLat) minSignedLat = signedLat
+                if (signedLat > maxSignedLat) maxSignedLat = signedLat
+                val absLat = abs(signedLat)
+                if (absLat > maxAbsLat) maxAbsLat = absLat
+                if (signedLat >= 7f && fwd <= -6f) leftSideBack = true
+                if (signedLat <= -7f && fwd <= -6f) rightSideBack = true
+            }
+
+            if (headPathLen < 18f || headPathLen > arcLen * 1.15f) continue
+            if (maxDistFromTip < 15f || maxDistFromTip > arcLen * 0.48f) continue
+            if (minFwdFromTip > -10f) continue
+            if (maxAbsLat < 8f) continue
+
+            val hasBilateralWings = leftSideBack && rightSideBack &&
+                minSignedLat <= -8f && maxSignedLat >= 8f
+
+            if (!hasBilateralWings) {
+                val bvx = maxDistPt.x - trueTip.x
+                val bvy = maxDistPt.y - trueTip.y
+                val backwardComp = -(bvx * tux + bvy * tuy)
+                val lateralComp = abs(bvx * (-tuy) + bvy * tux)
+                if (backwardComp <= 6f) continue
+                val barbAngleDeg = Math.toDegrees(atan2(lateralComp.toDouble(), backwardComp.toDouble()))
+                if (barbAngleDeg < 12.0 || barbAngleDeg > 76.0) continue
+            }
+
+            val score = fit.bezierRms / max(fit.bowHeight, 1f)
+            if (score < bestScore) {
+                bestScore = score
+                bestSplitIdx = k
+                bestFit = fit.copy(p1 = trueTip)
+            }
+        }
+
+        val finalFit = bestFit ?: return null
+        if (bestSplitIdx < 0) return null
+        val (p0, pc, p1) = snapArcEndpointsAndSymmetry(finalFit.p0, finalFit.pc, finalFit.p1)
+        return RecognitionResult(
+            kind = RecognizedKind.CURVED_ARROW,
+            points = sampleCurvedArrow(p0, pc, p1),
+            arrowTip = p1,
+            arcControlPt = pc,
+        )
+    }
+
+    /**
+     * Recognizes clean open smooth curves: parabolas (U / inverted-U), circular arcs,
+     * exponential-style curves, and smooth curved connectors.
+     */
+    private fun recognizeArcOrParabola(
+        trimmed: List<Pt>,
+        w: Float,
+        h: Float,
+        pathLen: Float,
+    ): RecognitionResult? {
+        if (trimmed.size < 10) return null
+        if (max(w, h) < 65f || pathLen < 70f) return null
+        val fit = fitSmoothQuadBezier(
+            points = trimmed,
+            minBowPx = 24f,
+            minBowChordRatio = 0.10f,
+            maxNormRms = 0.13f,
+            maxCornerRatio = 0.78f,
+        ) ?: return null
+
+        val (p0, pc, p1) = snapArcEndpointsAndSymmetry(fit.p0, fit.pc, fit.p1)
+        return RecognitionResult(
+            kind = RecognizedKind.ARC,
+            points = sampleQuadBezier(p0, pc, p1),
+            arcControlPt = pc,
+        )
+    }
+
+    private fun approximateQuadBezierLength(p0: Pt, pc: Pt, p1: Pt): Float {
+        var len = 0f
+        var prevX = p0.x
+        var prevY = p0.y
+        val steps = 20
+        for (i in 1..steps) {
+            val t = i.toFloat() / steps.toFloat()
+            val omt = 1f - t
+            val x = omt * omt * p0.x + 2f * omt * t * pc.x + t * t * p1.x
+            val y = omt * omt * p0.y + 2f * omt * t * pc.y + t * t * p1.y
+            len += hypot(x - prevX, y - prevY)
+            prevX = x
+            prevY = y
+        }
+        return len
+    }
+
+    fun sampleQuadBezier(p0: Pt, pc: Pt, p1: Pt): List<Pt> {
+        val len = approximateQuadBezierLength(p0, pc, p1)
+        val steps = (len / 5f).toInt().coerceIn(24, 180)
+        return (0..steps).map { i ->
+            val t = i.toFloat() / steps.toFloat()
+            val omt = 1f - t
+            Pt(
+                omt * omt * p0.x + 2f * omt * t * pc.x + t * t * p1.x,
+                omt * omt * p0.y + 2f * omt * t * pc.y + t * t * p1.y,
+            )
+        }
+    }
+
     private fun recognizeArrow(trimmed: List<Pt>): RecognitionResult? {
         if (trimmed.size < 8) return null
         val start = trimmed.first()
@@ -1537,6 +2273,13 @@ object AutoShapeRecognizer {
         if (arrowLen < 65f) return null
         // Reject closed loops / triangles that return near start
         if (hypot(end.x - start.x, end.y - start.y) < arrowLen * 0.35f) return null
+        // Reject curved arrows whose shaft bows significantly away from the final start -> trueTip axis
+        var maxAxisDev = 0f
+        for (j in 1..shaftEndIdx) {
+            val d = pointToSegmentDistance(trimmed[j].x, trimmed[j].y, start.x, start.y, trueTip.x, trueTip.y)
+            if (d > maxAxisDev) maxAxisDev = d
+        }
+        if (maxAxisDev > max(16f, arrowLen * 0.085f)) return null
 
         val aux = (trueTip.x - start.x) / arrowLen
         val auy = (trueTip.y - start.y) / arrowLen
@@ -1743,22 +2486,124 @@ object AutoShapeRecognizer {
         }
     }
 
-    private fun sampleArrow(x1: Float, y1: Float, x2: Float, y2: Float): List<Pt> {
-        val (leftWing, rightWing) = computeArrowWings(x1, y1, x2, y2)
-        val out = mutableListOf<Pt>()
-        fun addSeg(ax: Float, ay: Float, bx: Float, by: Float, includeFirst: Boolean, minSteps: Int) {
-            val len = hypot(bx - ax, by - ay)
-            val steps = (len / 6f).toInt().coerceIn(minSteps, 140)
-            val startIdx = if (includeFirst) 0 else 1
-            for (i in startIdx..steps) {
-                val t = i.toFloat() / steps.toFloat()
-                out += Pt(ax + (bx - ax) * t, ay + (by - ay) * t)
-            }
+    private fun appendLinearSegment(
+        out: MutableList<Pt>,
+        ax: Float,
+        ay: Float,
+        bx: Float,
+        by: Float,
+        includeFirst: Boolean,
+        stepPx: Float = 5f,
+        minSteps: Int = 4,
+        maxSteps: Int = 140,
+    ) {
+        val len = hypot(bx - ax, by - ay)
+        val steps = (len / stepPx).toInt().coerceIn(minSteps, maxSteps)
+        val startIdx = if (includeFirst) 0 else 1
+        for (i in startIdx..steps) {
+            val t = i.toFloat() / steps.toFloat()
+            out += Pt(ax + (bx - ax) * t, ay + (by - ay) * t)
         }
-        addSeg(x1, y1, x2, y2, includeFirst = true, minSteps = 12)
-        addSeg(x2, y2, leftWing.x, leftWing.y, includeFirst = false, minSteps = 6)
-        addSeg(leftWing.x, leftWing.y, x2, y2, includeFirst = false, minSteps = 6)
-        addSeg(x2, y2, rightWing.x, rightWing.y, includeFirst = false, minSteps = 6)
+    }
+
+    /**
+     * Traces a razor-sharp solid filled triangular arrowhead as one continuous path:
+     * crisp outer triangle border + tightly spaced transverse scanlines (~2.2 px apart)
+     * so even the thinnest pen renders 100% solid ink on E-Ink and in vector PDF exports.
+     */
+    private fun appendFilledArrowHead(
+        out: MutableList<Pt>,
+        head: ArrowHeadGeometry,
+        includeFirst: Boolean,
+        fromTipToBase: Boolean = false,
+    ) {
+        val tip = head.tip
+        val left = head.leftWing
+        val right = head.rightWing
+        val base = head.baseCenter
+        val headLen = hypot(tip.x - base.x, tip.y - base.y).coerceAtLeast(12f)
+        val passes = (headLen / 2.2f).toInt().coerceIn(8, 22)
+
+        if (!fromTipToBase) {
+            // Arrive at baseCenter -> outline -> scanlines base-to-tip -> finish at tip
+            appendLinearSegment(out, base.x, base.y, left.x, left.y, includeFirst = includeFirst, stepPx = 4f, minSteps = 3, maxSteps = 20)
+            appendLinearSegment(out, left.x, left.y, tip.x, tip.y, includeFirst = false, stepPx = 4f, minSteps = 5, maxSteps = 30)
+            appendLinearSegment(out, tip.x, tip.y, right.x, right.y, includeFirst = false, stepPx = 4f, minSteps = 5, maxSteps = 30)
+            appendLinearSegment(out, right.x, right.y, left.x, left.y, includeFirst = false, stepPx = 4f, minSteps = 4, maxSteps = 24)
+            var onLeft = true
+            for (k in 1..passes) {
+                val s = k.toFloat() / (passes + 1).toFloat()
+                val lx = left.x + (tip.x - left.x) * s
+                val ly = left.y + (tip.y - left.y) * s
+                val rx = right.x + (tip.x - right.x) * s
+                val ry = right.y + (tip.y - right.y) * s
+                if (onLeft) {
+                    appendLinearSegment(out, lx, ly, rx, ry, includeFirst = false, stepPx = 4f, minSteps = 2, maxSteps = 16)
+                } else {
+                    appendLinearSegment(out, rx, ry, lx, ly, includeFirst = false, stepPx = 4f, minSteps = 2, maxSteps = 16)
+                }
+                onLeft = !onLeft
+            }
+            appendLinearSegment(out, out.last().x, out.last().y, tip.x, tip.y, includeFirst = false, stepPx = 4f, minSteps = 2, maxSteps = 10)
+        } else {
+            // Start at tip -> outline -> scanlines tip-to-base -> exit cleanly at baseCenter
+            appendLinearSegment(out, tip.x, tip.y, left.x, left.y, includeFirst = includeFirst, stepPx = 4f, minSteps = 5, maxSteps = 30)
+            appendLinearSegment(out, left.x, left.y, right.x, right.y, includeFirst = false, stepPx = 4f, minSteps = 4, maxSteps = 24)
+            appendLinearSegment(out, right.x, right.y, tip.x, tip.y, includeFirst = false, stepPx = 4f, minSteps = 5, maxSteps = 30)
+            var onLeft = true
+            for (k in passes downTo 1) {
+                val s = k.toFloat() / (passes + 1).toFloat()
+                val lx = left.x + (tip.x - left.x) * s
+                val ly = left.y + (tip.y - left.y) * s
+                val rx = right.x + (tip.x - right.x) * s
+                val ry = right.y + (tip.y - right.y) * s
+                if (onLeft) {
+                    appendLinearSegment(out, lx, ly, rx, ry, includeFirst = false, stepPx = 4f, minSteps = 2, maxSteps = 16)
+                } else {
+                    appendLinearSegment(out, rx, ry, lx, ly, includeFirst = false, stepPx = 4f, minSteps = 2, maxSteps = 16)
+                }
+                onLeft = !onLeft
+            }
+            appendLinearSegment(out, out.last().x, out.last().y, base.x, base.y, includeFirst = false, stepPx = 4f, minSteps = 2, maxSteps = 12)
+        }
+    }
+
+    private fun sampleArrow(x1: Float, y1: Float, x2: Float, y2: Float): List<Pt> {
+        val head = computeArrowHead(x1, y1, x2, y2)
+        val out = mutableListOf<Pt>()
+        appendLinearSegment(out, x1, y1, head.baseCenter.x, head.baseCenter.y, includeFirst = true, stepPx = 6f, minSteps = 10, maxSteps = 140)
+        appendFilledArrowHead(out, head, includeFirst = false, fromTipToBase = false)
+        return out
+    }
+
+    private fun sampleCurvedArrow(p0: Pt, pc: Pt, p1: Pt): List<Pt> {
+        val approxLen = approximateQuadBezierLength(p0, pc, p1)
+        val head = computeArrowHead(p1.x - pc.x, p1.y - pc.y, p1.x, p1.y, approxLen)
+        val headLen = hypot(head.tip.x - head.baseCenter.x, head.tip.y - head.baseCenter.y)
+        val fullCurve = sampleQuadBezier(p0, pc, p1)
+        val out = mutableListOf<Pt>()
+        var stopIdx = fullCurve.lastIndex
+        while (stopIdx > 1 && hypot(fullCurve[stopIdx].x - p1.x, fullCurve[stopIdx].y - p1.y) < headLen * 0.96f) {
+            stopIdx--
+        }
+        for (i in 0..stopIdx) {
+            out += fullCurve[i]
+        }
+        appendLinearSegment(out, out.last().x, out.last().y, head.baseCenter.x, head.baseCenter.y, includeFirst = false, stepPx = 4f, minSteps = 2, maxSteps = 12)
+        appendFilledArrowHead(out, head, includeFirst = false, fromTipToBase = false)
+        return out
+    }
+
+    private fun sampleCoordinateAxes(ox: Float, oy: Float, xLen: Float, yLen: Float): List<Pt> {
+        val refLen = min(xLen, yLen).coerceAtLeast(100f)
+        val yHead = computeArrowHead(0f, -1f, ox, oy - yLen, refLen, maxHeadLen = 38f)
+        val xHead = computeArrowHead(1f, 0f, ox + xLen, oy, refLen, maxHeadLen = 38f)
+        val out = mutableListOf<Pt>()
+        // Trace continuous Y arrowhead -> Y shaft -> exact 90 deg origin -> X shaft -> X arrowhead
+        appendFilledArrowHead(out, yHead, includeFirst = true, fromTipToBase = true)
+        appendLinearSegment(out, yHead.baseCenter.x, yHead.baseCenter.y, ox, oy, includeFirst = false, stepPx = 6f, minSteps = 10, maxSteps = 140)
+        appendLinearSegment(out, ox, oy, xHead.baseCenter.x, xHead.baseCenter.y, includeFirst = false, stepPx = 6f, minSteps = 10, maxSteps = 140)
+        appendFilledArrowHead(out, xHead, includeFirst = false, fromTipToBase = false)
         return out
     }
 

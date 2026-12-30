@@ -498,20 +498,24 @@ class AutoShapeRecognizerTest {
 
     @Test
     fun rejectsSingleArchParabolaVChevronAndIrregularHandwritingAsWave() {
-        // 1. Half-sine arch (0.5 cycle) -> must NOT snap to cosine
+        // 1. Half-sine arch (0.5 cycle) -> snaps cleanly as ARC (never SINE_WAVE)
         val arch = (0..50).map { i ->
             val t = i / 50f
             Pt(120f + t * 320f, 420f - 110f * sin(PI * t).toFloat())
         }
-        assertNull(AutoShapeRecognizer.recognize(arch))
+        val archRes = AutoShapeRecognizer.recognize(arch)
+        assertNotNull(archRes)
+        assertEquals(RecognizedKind.ARC, archRes!!.kind)
 
-        // 2. Parabola U-bowl -> must NOT snap to cosine
+        // 2. Parabola U-bowl -> snaps cleanly as ARC (never SINE_WAVE)
         val parabola = (0..50).map { i ->
             val t = i / 50f
             val u = 2f * t - 1f
             Pt(120f + t * 320f, 300f + 130f * (1f - u * u))
         }
-        assertNull(AutoShapeRecognizer.recognize(parabola))
+        val parabolaRes = AutoShapeRecognizer.recognize(parabola)
+        assertNotNull(parabolaRes)
+        assertEquals(RecognizedKind.ARC, parabolaRes!!.kind)
 
         // 3. Sharp V chevron -> must NOT snap to cosine
         val vShape = mutableListOf<Pt>()
@@ -607,6 +611,213 @@ class AutoShapeRecognizerTest {
             )
         }
         assertFalse(com.notesalternative.app.model.ScribbleToEraseDetector.isScribbleGesture(wave2D))
+    }
+
+    @Test
+    fun arrowsEmitSolidFilledTriangularArrowheads() {
+        val pts = mutableListOf<Pt>()
+        for (i in 0..24) pts += Pt(100f + i * 14f, 300f)
+        for (i in 1..8) pts += Pt(436f - i * 6f, 300f - i * 4f)
+        val res = AutoShapeRecognizer.recognize(pts)
+        assertNotNull(res)
+        assertEquals(RecognizedKind.ARROW, res!!.kind)
+        val tip = res.arrowTip!!
+        val head = AutoShapeRecognizer.computeArrowHead(100f, 300f, tip.x, tip.y)
+        // Must end right at apex and contain dense interior fill points inside the triangle head
+        assertEquals(tip.x, res.points.last().x, 0.5f)
+        assertEquals(tip.y, res.points.last().y, 0.5f)
+        val insideHead = res.points.count { p ->
+            p.x > head.baseCenter.x && p.x < tip.x && abs(p.y - tip.y) < abs(head.leftWing.y - tip.y)
+        }
+        assertTrue("Expected solid scanline fill inside arrowhead, got $insideHead pts", insideHead >= 30)
+    }
+
+    @Test
+    fun recognizesParabolaCircularArcExponentialCurveAndSupportsInteractiveDrag() {
+        // 1. Symmetric inverted parabola with slight hand wobble
+        val paraPts = (0..54).map { i ->
+            val t = i / 54f
+            val u = 2f * t - 1f
+            val wobble = sin(i * 1.7).toFloat() * 2.5f
+            Pt(140f + t * 340f, 460f - 140f * (1f - u * u) + wobble)
+        }
+        val paraRes = AutoShapeRecognizer.recognize(paraPts)
+        assertNotNull(paraRes)
+        assertEquals(RecognizedKind.ARC, paraRes!!.kind)
+        assertNotNull(paraRes.arcControlPt)
+        // Endpoints snapped flat horizontally and control point snapped symmetrically to center X
+        assertEquals(paraRes.points.first().y, paraRes.points.last().y, 0.05f)
+        assertEquals((paraRes.points.first().x + paraRes.points.last().x) * 0.5f, paraRes.arcControlPt!!.x, 1.0f)
+
+        // 2. Exponential charging curve (1 - e^-t): smooth asymmetric curve
+        val expPts = (0..50).map { i ->
+            val t = i / 50f
+            val yNorm = (1.0 - kotlin.math.exp(-3.5 * t)).toFloat()
+            Pt(120f + t * 340f, 520f - yNorm * 220f)
+        }
+        val expRes = AutoShapeRecognizer.recognize(expPts)
+        assertNotNull(expRes)
+        assertEquals(RecognizedKind.ARC, expRes!!.kind)
+
+        // 3. Interactive drag scales/rotates the arc smoothly
+        val tpl = com.onyx.android.sdk.pen.data.TouchPointList()
+        paraPts.forEachIndexed { idx, p ->
+            tpl.add(com.onyx.android.sdk.data.note.TouchPoint(p.x, p.y, 0.5f, 1.0f, 1000L + idx * 5L))
+        }
+        val live = AutoShapeRecognizer.recognizeInteractive(tpl)
+        assertNotNull(live)
+        assertEquals(RecognizedKind.ARC, live!!.kind)
+        val stretched = AutoShapeRecognizer.updateInteractiveTip(live, live.anchorX + 520f, live.anchorY + 4f)
+        assertEquals(AutoShapeRecognizer.SnapOrientation.HORIZONTAL, stretched.snapOrientation)
+        assertEquals(live.anchorY, stretched.endY, 0.01f)
+        val built = AutoShapeRecognizer.buildTouchPoints(stretched)
+        assertTrue(built.size() >= 30)
+    }
+
+    @Test
+    fun recognizesGentleSingleBarbAndDeepVHeadCurvedArrowsWithFilledHead() {
+        fun sampleQuad(p0: Pt, pc: Pt, p1: Pt, steps: Int): List<Pt> = (0..steps).map { i ->
+            val t = i / steps.toFloat()
+            val omt = 1f - t
+            Pt(
+                omt * omt * p0.x + 2f * omt * t * pc.x + t * t * p1.x,
+                omt * omt * p0.y + 2f * omt * t * pc.y + t * t * p1.y,
+            )
+        }
+
+        // 1. Gentle curved arrow (bow = 50 px over 300 px) with single backward barb
+        val p0 = Pt(120f, 400f)
+        val pc = Pt(270f, 300f) // bow height = 50 px upward
+        val p1 = Pt(420f, 400f)
+        val gentlePts = sampleQuad(p0, pc, p1, 44).toMutableList()
+        // Arriving tangent at p1 is along (p1 - pc) = (150, +100) -> unit (0.832, 0.555)
+        // Single backward barb flaring above the curve
+        for (i in 1..8) {
+            val f = i / 8f
+            gentlePts += Pt(p1.x - f * 42f, p1.y - f * 6f)
+        }
+        val gentleRes = AutoShapeRecognizer.recognize(gentlePts)
+        assertNotNull(gentleRes)
+        assertEquals(RecognizedKind.CURVED_ARROW, gentleRes!!.kind)
+        assertNotNull(gentleRes.arrowTip)
+        assertNotNull(gentleRes.arcControlPt)
+
+        // 2. Deep curved arrow (bow = 110 px) with bilateral V arrowhead + interactive drag
+        val dp0 = Pt(140f, 520f)
+        val dpc = Pt(300f, 300f)
+        val dp1 = Pt(460f, 520f)
+        val deepPts = sampleQuad(dp0, dpc, dp1, 48).toMutableList()
+        // Arriving tangent (160, +220) -> unit (0.588, 0.809)
+        for (i in 1..6) deepPts += Pt(dp1.x - i * 8f, dp1.y - i * 4f)
+        for (i in 1..6) deepPts += Pt(dp1.x - 48f + i * 8f, dp1.y - 24f + i * 4f)
+        for (i in 1..6) deepPts += Pt(dp1.x - i * 1.5f, dp1.y - i * 9f)
+
+        val deepRes = AutoShapeRecognizer.recognize(deepPts)
+        assertNotNull(deepRes)
+        assertEquals(RecognizedKind.CURVED_ARROW, deepRes!!.kind)
+        assertTrue(deepRes.points.size >= 80)
+
+        val tpl = com.onyx.android.sdk.pen.data.TouchPointList()
+        deepPts.forEachIndexed { idx, p ->
+            tpl.add(com.onyx.android.sdk.data.note.TouchPoint(p.x, p.y, 0.5f, 1.0f, 1000L + idx * 5L))
+        }
+        val live = AutoShapeRecognizer.recognizeInteractive(tpl)
+        assertNotNull(live)
+        assertEquals(RecognizedKind.CURVED_ARROW, live!!.kind)
+        val dragged = AutoShapeRecognizer.updateInteractiveTip(live, live.anchorX + 420f, live.anchorY - 120f)
+        val built = AutoShapeRecognizer.buildTouchPoints(dragged)
+        assertTrue(built.size() >= 80)
+    }
+
+    @Test
+    fun recognizesFirstQuadrantCoordinateAxesBothDirectionsWithGridSnapAndLiveDrag() {
+        // 1. Classic L drawn top-down along Y then right along X (with slight hand angle error)
+        val lDownRight = mutableListOf<Pt>()
+        for (i in 0..24) {
+            val t = i / 24f
+            lDownRight += Pt(200f + t * 8f, 180f + t * 280f) // slight tilt down to (208, 460)
+        }
+        for (i in 1..30) {
+            val t = i / 30f
+            lDownRight += Pt(208f + t * 360f, 460f - t * 10f) // slight tilt right to (568, 450)
+        }
+        val res1 = AutoShapeRecognizer.recognize(lDownRight)
+        assertNotNull(res1)
+        assertEquals(RecognizedKind.COORDINATE_AXES, res1!!.kind)
+        assertNotNull(res1.axesOrigin)
+        assertFalse(res1.axesEndedOnY)
+        assertTrue(res1.axesXLen >= 320f)
+        assertTrue(res1.axesYLen >= 240f)
+        // Starts at Y-tip and ends at X-tip with filled heads at both tips
+        assertEquals(res1.axesOrigin!!.x, res1.points.first().x, 0.5f)
+        assertEquals(res1.axesOrigin!!.y - res1.axesYLen, res1.points.first().y, 0.5f)
+        assertEquals(res1.axesOrigin!!.x + res1.axesXLen, res1.points.last().x, 0.5f)
+        assertEquals(res1.axesOrigin!!.y, res1.points.last().y, 0.5f)
+
+        // 2. Reverse L drawn right-to-left along X then up along Y
+        val lLeftUp = mutableListOf<Pt>()
+        for (i in 0..28) {
+            val t = i / 28f
+            lLeftUp += Pt(560f - t * 340f, 480f)
+        }
+        for (i in 1..24) {
+            val t = i / 24f
+            lLeftUp += Pt(220f, 480f - t * 260f)
+        }
+        val res2 = AutoShapeRecognizer.recognize(lLeftUp)
+        assertNotNull(res2)
+        assertEquals(RecognizedKind.COORDINATE_AXES, res2!!.kind)
+        assertTrue(res2.axesEndedOnY)
+
+        // 3. Inverted top-right corner (-> then down) must NOT trigger COORDINATE_AXES or ARROW
+        val topRightCorner = mutableListOf<Pt>()
+        for (i in 0..20) topRightCorner += Pt(120f + i * 12f, 200f)
+        for (i in 1..20) topRightCorner += Pt(360f, 200f + i * 10f)
+        assertNull(AutoShapeRecognizer.recognize(topRightCorner))
+
+        // 4. Interactive Grid Snap & live drag (X extends horizontally; Y grows when pulling up)
+        val grid = AutoShapeRecognizer.buildGridSnapSpec(
+            1754,
+            2480,
+            com.notesalternative.app.model.PageTemplate.MEDIUM_GRID,
+        )!!
+        val tpl = com.onyx.android.sdk.pen.data.TouchPointList()
+        val oxRaw = grid.originX + 3f * grid.stepX + 7f
+        val oyRaw = grid.originY + 12f * grid.stepY - 6f
+        for (i in 0..20) {
+            val t = i / 20f
+            tpl.add(com.onyx.android.sdk.data.note.TouchPoint(oxRaw, oyRaw - (1f - t) * grid.stepY * 5f, 0.5f, 1f, 1000L + i * 5L))
+        }
+        for (i in 1..25) {
+            val t = i / 25f
+            tpl.add(com.onyx.android.sdk.data.note.TouchPoint(oxRaw + t * grid.stepX * 7f, oyRaw, 0.5f, 1f, 1200L + i * 5L))
+        }
+        val live = AutoShapeRecognizer.recognizeInteractive(tpl, grid)
+        assertNotNull(live)
+        assertEquals(RecognizedKind.COORDINATE_AXES, live!!.kind)
+        assertEquals(grid.originX + 3f * grid.stepX, live.anchorX, 0.01f)
+        assertEquals(grid.originY + 12f * grid.stepY, live.anchorY, 0.01f)
+
+        // Drag horizontally further right with small vertical drift inside deadzone: X grows, Y stays steady
+        val wider = AutoShapeRecognizer.updateInteractiveTip(
+            live,
+            live.anchorX + grid.stepX * 10f + 5f,
+            live.anchorY - 10f,
+            grid,
+        )
+        assertEquals(grid.stepX * 10f, wider.rx, 0.01f)
+        assertEquals(live.ry, wider.ry, 0.01f)
+
+        // Drag clearly upward outside deadzone: Y axis grows snapped to grid
+        val taller = AutoShapeRecognizer.updateInteractiveTip(
+            live,
+            live.anchorX + grid.stepX * 10f,
+            live.anchorY - 24f - grid.stepY * 2f,
+            grid,
+        )
+        assertEquals(live.ry + grid.stepY * 2f, taller.ry, 0.01f)
+        val built = AutoShapeRecognizer.buildTouchPoints(taller)
+        assertTrue(built.size() >= 100)
     }
 
     private fun sampleTriangleStroke(v0: Pt, v1: Pt, v2: Pt): List<Pt> {
