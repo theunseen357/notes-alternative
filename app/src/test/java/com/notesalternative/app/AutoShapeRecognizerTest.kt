@@ -659,6 +659,30 @@ class AutoShapeRecognizerTest {
         assertNotNull(expRes)
         assertEquals(RecognizedKind.ARC, expRes!!.kind)
 
+        // 2b. Deep tall U-shape (1.4:1 depth-to-width) & inverted tall arch (∩) with steep sides
+        val deepU = (0..60).map { i ->
+            val t = i / 60f
+            val u = 2f * t - 1f
+            // Slight inward tilt near top tips (real hand-drawn deep U)
+            val x = 200f + t * 180f - 12f * u * (1f - u * u)
+            val y = 200f + 260f * (1f - u * u)
+            Pt(x, y)
+        }
+        val deepURes = AutoShapeRecognizer.recognize(deepU)
+        assertNotNull(deepURes)
+        assertEquals(RecognizedKind.ARC, deepURes!!.kind)
+
+        val deepInvertedU = (0..60).map { i ->
+            val t = i / 60f
+            val u = 2f * t - 1f
+            Pt(200f + t * 180f, 480f - 260f * (1f - u * u))
+        }
+        val deepInvRes = AutoShapeRecognizer.recognize(deepInvertedU)
+        assertNotNull(deepInvRes)
+        assertEquals(RecognizedKind.ARC, deepInvRes!!.kind)
+        // Must also survive detectEditableCurve so Lasso shows its Bend Handle
+        assertNotNull(AutoShapeRecognizer.detectEditableCurve(deepInvRes.points))
+
         // 3. Interactive drag scales/rotates the arc smoothly
         val tpl = com.onyx.android.sdk.pen.data.TouchPointList()
         paraPts.forEachIndexed { idx, p ->

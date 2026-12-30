@@ -334,7 +334,10 @@ public final class EraseController {
             if (shape.getBoundingRect() == null || areaShape.getBoundingRect() == null) {
                 continue;
             }
-            if (!RectF.intersects(areaShape.getBoundingRect(), shape.getBoundingRect())) {
+            RectF expandedShapeRect = new RectF(shape.getBoundingRect());
+            float padShape = Math.max(2f, shape.getRenderStrokeWidth() * 0.5f);
+            expandedShapeRect.inset(-padShape, -padShape);
+            if (!RectF.intersects(areaShape.getBoundingRect(), expandedShapeRect)) {
                 continue;
             }
             EraseBean eraseBean = new EraseBean().setEraseShape(areaShape);

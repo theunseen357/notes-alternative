@@ -242,22 +242,47 @@ public class Shape {
         return hitRect.contains(x, y);
     }
 
+    private float safeHalfStrokeWidth() {
+        try {
+            if (ResManager.getAppContext() != null) {
+                return Math.max(0f, getRenderStrokeWidth() * 0.5f);
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0f;
+    }
+
     public boolean hitTest(float x, float y, float radius) {
-        final float limit = radius;
-        boolean hit = false;
-        int first, second;
+        if (touchPointList == null) {
+            return false;
+        }
+        final List<TouchPoint> points = touchPointList.getPoints();
+        if (points == null || points.isEmpty()) {
+            return false;
+        }
+        final float limit = radius + safeHalfStrokeWidth();
         float[] point = new float[]{x, y};
         Matrix invertMatrix = new Matrix();
         invertMatrix.mapPoints(point);
-        final List<TouchPoint> points = touchPointList.getPoints();
+        if (points.size() == 1) {
+            TouchPoint single = points.get(0);
+            if (single == null) {
+                return false;
+            }
+            return hitTest(single.getX(), single.getY(), single.getX(), single.getY(),
+                    point[0], point[1], limit);
+        }
+        boolean hit = false;
         for (int i = 0; i < points.size() - 1; ++i) {
-            first = i;
-            second = i + 1;
-
-            boolean isIntersect = hitTest(points.get(first).getX(),
-                    points.get(first).getY(),
-                    points.get(second).getX(),
-                    points.get(second).getY(),
+            TouchPoint first = points.get(i);
+            TouchPoint second = points.get(i + 1);
+            if (first == null || second == null) {
+                continue;
+            }
+            boolean isIntersect = hitTest(first.getX(),
+                    first.getY(),
+                    second.getX(),
+                    second.getY(),
                     point[0], point[1], limit);
             if (isIntersect) {
                 hit = true;

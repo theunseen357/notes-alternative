@@ -681,6 +681,10 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
     override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
         if (isStylusEvent(ev)) {
+            drawEraseHandler?.onStylusSideButtonObserved(
+                isStylusSideButtonPressed(ev),
+                SystemClock.uptimeMillis(),
+            )
             when (ev.actionMasked) {
                 MotionEvent.ACTION_HOVER_ENTER,
                 MotionEvent.ACTION_HOVER_MOVE,
@@ -780,6 +784,10 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             resumeAfterToolSwitch()
         }
         if (isStylusEvent(ev)) {
+            drawEraseHandler?.onStylusSideButtonObserved(
+                isStylusSideButtonPressed(ev),
+                SystemClock.uptimeMillis(),
+            )
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN,
                 MotionEvent.ACTION_MOVE,
@@ -6934,13 +6942,14 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 }
                 .subscribe({
                     mainHandler.post {
-                        runPostMotionDeghostCleanup {
-                            if (studyTapeMode) {
-                                awaitingAutoShapeLasso = false
-                                armStudyTapeDash()
-                            } else {
-                                enterLassoModeWithPreselectedShape(finalShape, targetTopPane, shapeGen)
-                            }
+                        // Exit transient A2 cleanly without flashing a redundant full-screen GC pass
+                        // right before Lasso preselection renders its selection overlay!
+                        runCatching { EpdController.clearTransientUpdate(true) }
+                        if (studyTapeMode) {
+                            awaitingAutoShapeLasso = false
+                            armStudyTapeDash()
+                        } else {
+                            enterLassoModeWithPreselectedShape(finalShape, targetTopPane, shapeGen)
                         }
                     }
                 }, {

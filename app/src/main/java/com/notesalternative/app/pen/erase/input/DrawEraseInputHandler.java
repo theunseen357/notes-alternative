@@ -8,6 +8,7 @@ import android.os.SystemClock;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.notesalternative.app.model.LamyEraserBounceGuard;
 import com.notesalternative.app.pen.PenBundle;
 import com.notesalternative.app.pen.PenManager;
 import com.notesalternative.app.pen.erase.EraseController;
@@ -32,7 +33,8 @@ public class DrawEraseInputHandler extends RawInputCallback {
     private enum GestureMode {
         DRAW,
         ERASE,
-        LASSO
+        LASSO,
+        SUPPRESSED
     }
 
     public interface ShapeCommitCallback {
@@ -79,6 +81,7 @@ public class DrawEraseInputHandler extends RawInputCallback {
     private final EraseController eraseController;
     private final ShapeCommitCallback shapeCommitCallback;
     private final EraseFinishedCallback eraseFinishedCallback;
+    private final LamyEraserBounceGuard lamyBounceGuard = new LamyEraserBounceGuard();
     @Nullable
     private volatile PenContactListener penContactListener;
 
@@ -132,6 +135,10 @@ public class DrawEraseInputHandler extends RawInputCallback {
         this.penContactListener = listener;
     }
 
+    public void onStylusSideButtonObserved(boolean pressed, long nowMs) {
+        lamyBounceGuard.onSideButtonObserved(pressed, nowMs);
+    }
+
     private void notifyPenContact(boolean touching) {
         PenContactListener listener = penContactListener;
         if (listener != null) {
@@ -153,6 +160,16 @@ public class DrawEraseInputHandler extends RawInputCallback {
             beginEraseGesture(touchPoint);
             return;
         }
+        LamyEraserBounceGuard.RawDrawStartAction action =
+                lamyBounceGuard.classifyRawDrawStart(SystemClock.uptimeMillis());
+        if (action == LamyEraserBounceGuard.RawDrawStartAction.ROUTE_TO_ERASE) {
+            beginEraseGesture(touchPoint);
+            return;
+        }
+        if (action == LamyEraserBounceGuard.RawDrawStartAction.SUPPRESS_BOUNCE) {
+            beginSuppressedBounceGesture();
+            return;
+        }
         beginDrawGesture(touchPoint);
     }
 
@@ -167,7 +184,7 @@ public class DrawEraseInputHandler extends RawInputCallback {
 
     @Override
     public void onRawDrawingTouchPointMoveReceived(TouchPoint touchPoint) {
-        if (currentGestureMode == GestureMode.LASSO) {
+        if (currentGestureMode == GestureMode.LASSO || currentGestureMode == GestureMode.SUPPRESSED) {
             return;
         }
         if (currentGestureMode == GestureMode.ERASE) {
@@ -218,6 +235,16 @@ public class DrawEraseInputHandler extends RawInputCallback {
             shapeCommitCallback.onLassoLoopCompleted(touchPointList);
             return;
         }
+        if (currentGestureMode == GestureMode.SUPPRESSED) {
+            currentGestureMode = GestureMode.DRAW;
+            drawingStrokeCommitted = true;
+            pendingPenUpRefreshRect = null;
+            synchronized (liveStrokeLock) {
+                liveStrokePoints.clear();
+            }
+            discardStrayHardwareInkOverlay();
+            return;
+        }
         if (currentGestureMode == GestureMode.ERASE) {
             finishEraseGesture(touchPointList);
             return;
@@ -231,6 +258,17 @@ public class DrawEraseInputHandler extends RawInputCallback {
                 liveStrokePoints.clear();
             }
             shapeCommitCallback.onFinishLiveAutoShape();
+            return;
+        }
+        RectF rawBounds = ShapeUtils.getBoundingRect(touchPointList);
+        float maxSpan = rawBounds != null ? Math.max(rawBounds.width(), rawBounds.height()) : 0f;
+        if (lamyBounceGuard.shouldDiscardDrawOnCommit(SystemClock.uptimeMillis(), maxSpan)) {
+            drawingStrokeCommitted = true;
+            pendingPenUpRefreshRect = null;
+            synchronized (liveStrokeLock) {
+                liveStrokePoints.clear();
+            }
+            discardStrayHardwareInkOverlay();
             return;
         }
         boolean heldForShape = checkHeldForAutoShape(touchPointList);
@@ -314,6 +352,30 @@ public class DrawEraseInputHandler extends RawInputCallback {
         }
     }
 
+    private void beginSuppressedBounceGesture() {
+        cancelLiveHoldTimer();
+        strokeGeneration++;
+        currentGestureMode = GestureMode.SUPPRESSED;
+        shortcutEraseGesture = false;
+        drawingStrokeCommitted = false;
+        liveShapeSnappedThisStroke = false;
+        pendingPenUpRefreshRect = null;
+        synchronized (liveStrokeLock) {
+            liveStrokePoints.clear();
+        }
+    }
+
+    private void discardStrayHardwareInkOverlay() {
+        penManager.createObservable()
+                .map(pm -> {
+                    pm.clearHardwareRawOverlay();
+                    pm.renderToScreen();
+                    return pm;
+                })
+                .subscribe(pm -> {
+                }, Throwable::printStackTrace);
+    }
+
     private void beginDrawGesture(TouchPoint startPoint) {
         cancelLiveHoldTimer();
         strokeGeneration++;
@@ -322,6 +384,7 @@ public class DrawEraseInputHandler extends RawInputCallback {
         drawingStrokeCommitted = false;
         liveShapeSnappedThisStroke = false;
         pendingPenUpRefreshRect = null;
+        lamyBounceGuard.onDrawStarted(SystemClock.uptimeMillis());
         synchronized (liveStrokeLock) {
             liveStrokePoints.clear();
             if (startPoint != null) {
@@ -441,6 +504,9 @@ public class DrawEraseInputHandler extends RawInputCallback {
     }
 
     private void endEraseGesture() {
+        if (shortcutEraseGesture) {
+            lamyBounceGuard.onShortcutEraseEnded(SystemClock.uptimeMillis());
+        }
         shortcutEraseGesture = false;
     }
 

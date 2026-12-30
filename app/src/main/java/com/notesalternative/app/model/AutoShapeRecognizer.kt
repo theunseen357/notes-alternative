@@ -365,8 +365,8 @@ object AutoShapeRecognizer {
             val uy = (rawEnd.y - rawFirst.y) / rawChord
             val dxC = rawCtrl.x - rawFirst.x
             val dyC = rawCtrl.y - rawFirst.y
-            val uFrac = ((dxC * ux + dyC * uy) / rawChord).coerceIn(0.15f, 0.85f)
-            val bowRatio = ((dxC * (-uy) + dyC * ux) / rawChord).coerceIn(-1.6f, 1.6f)
+            val uFrac = ((dxC * ux + dyC * uy) / rawChord).coerceIn(0.12f, 0.88f)
+            val bowRatio = ((dxC * (-uy) + dyC * ux) / rawChord).coerceIn(-3.5f, 3.5f)
 
             val first = gridSnap?.snapPoint(rawFirst) ?: rawFirst
             var endPt = gridSnap?.snapPoint(rawEnd) ?: rawEnd
@@ -1359,13 +1359,16 @@ object AutoShapeRecognizer {
         // 1. Check for a Curved Arrow: smooth Bezier shaft entering the 90 deg arrowhead base turn
         detectCommittedCurvedArrow(points)?.let { return it }
 
-        // 2. Check for a plain smooth open curve (ARC / parabola / exponential)
+        // 2. Check for a plain smooth open curve (ARC / parabola / deep U / inverted-U / exponential)
         val fit = fitSmoothQuadBezier(
             points = points,
             minBowPx = 10f,
             minBowChordRatio = 0.045f,
-            maxNormRms = 0.065f,
+            maxNormRms = 0.075f,
             maxCornerRatio = 0.85f,
+            minChordMaxDimRatio = 0.26f,
+            maxPathChordRatio = 4.2f,
+            maxBackURatio = 0.22f,
         ) ?: return null
         return EditableCurve(
             p0 = fit.p0,
@@ -2294,6 +2297,9 @@ object AutoShapeRecognizer {
         minBowChordRatio: Float,
         maxNormRms: Float,
         maxCornerRatio: Float,
+        minChordMaxDimRatio: Float = 0.42f,
+        maxPathChordRatio: Float = 2.25f,
+        maxBackURatio: Float = 0.10f,
     ): QuadBezierFit? {
         if (points.size < 8) return null
         val p0 = points.first()
@@ -2301,7 +2307,7 @@ object AutoShapeRecognizer {
         val dx = p1.x - p0.x
         val dy = p1.y - p0.y
         val chord = hypot(dx, dy)
-        if (chord < 60f) return null
+        if (chord < 50f) return null
 
         var minX = Float.MAX_VALUE
         var minY = Float.MAX_VALUE
@@ -2317,8 +2323,8 @@ object AutoShapeRecognizer {
             if (i > 0) pathLen += hypot(p.x - points[i - 1].x, p.y - points[i - 1].y)
         }
         val maxDim = max(maxX - minX, maxY - minY)
-        if (chord < maxDim * 0.42f) return null
-        if (pathLen > chord * 2.25f) return null
+        if (chord < maxDim * minChordMaxDimRatio) return null
+        if (pathLen > chord * maxPathChordRatio) return null
 
         val ux = dx / chord
         val uy = dy / chord
@@ -2353,7 +2359,7 @@ object AutoShapeRecognizer {
                 peakIdx = i
             }
         }
-        if (fwdU <= 0f || backU > fwdU * 0.10f) return null
+        if (fwdU <= 0f || backU > fwdU * maxBackURatio) return null
 
         // Single-sided bend check (rejects S-curves, sine waves, and oscillating scribbles)
         val majorSide = max(maxPosSide, -maxNegSide)
@@ -2631,10 +2637,13 @@ object AutoShapeRecognizer {
         if (max(w, h) < 65f || pathLen < 70f) return null
         val fit = fitSmoothQuadBezier(
             points = trimmed,
-            minBowPx = 24f,
+            minBowPx = 22f,
             minBowChordRatio = 0.10f,
-            maxNormRms = 0.13f,
-            maxCornerRatio = 0.78f,
+            maxNormRms = 0.165f,
+            maxCornerRatio = 0.82f,
+            minChordMaxDimRatio = 0.28f,
+            maxPathChordRatio = 4.0f,
+            maxBackURatio = 0.22f,
         ) ?: return null
 
         val (p0, pc, p1) = snapArcEndpointsAndSymmetry(fit.p0, fit.pc, fit.p1)
