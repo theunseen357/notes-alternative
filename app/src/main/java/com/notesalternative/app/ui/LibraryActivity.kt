@@ -3335,10 +3335,12 @@ class LibraryActivity : AppCompatActivity() {
         val notes = release.releaseNotes.ifBlank { "New signed APK release ready to install." }
         EditorialSheetHelper.buildConfirmSheetDialog(
             activity = this,
-            title = "Update Available: v${release.versionName}$sizeMb",
-            message = "Installed: v${BuildConfig.VERSION_NAME}\nLatest: v${release.versionName}\n\n$notes",
+            title = "Update Available: v${release.versionName}",
+            subtitle = "Installed: v${BuildConfig.VERSION_NAME}  \u2192  Latest: v${release.versionName}$sizeMb",
+            message = notes,
             confirmText = "Download & Install",
             cancelText = "Later",
+            maxWidthDp = 520,
         ) {
             downloadAndInstallUpdate(release)
         }.show()

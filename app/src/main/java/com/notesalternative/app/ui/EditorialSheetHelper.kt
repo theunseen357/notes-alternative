@@ -497,8 +497,25 @@ object EditorialSheetHelper {
         return dialog
     }
 
+    private class MaxHeightScrollView(
+        context: android.content.Context,
+        private val maxHeightPx: Int,
+    ) : ScrollView(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val mode = MeasureSpec.getMode(heightMeasureSpec)
+            val size = MeasureSpec.getSize(heightMeasureSpec)
+            val cappedSpec = when (mode) {
+                MeasureSpec.UNSPECIFIED -> MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST)
+                else -> MeasureSpec.makeMeasureSpec(min(size, maxHeightPx), mode)
+            }
+            super.onMeasure(widthMeasureSpec, cappedSpec)
+        }
+    }
+
     /**
      * Builds a Paper Editorial Confirmation Sheet (replaces unstyled confirmation AlertDialogs).
+     * Uses a height-capped scrollable body with E-Ink scroll rail and a pinned bottom action bar
+     * so long messages (e.g. GitHub release notes) never push Cancel/Confirm buttons off screen.
      */
     fun buildConfirmSheetDialog(
         activity: Activity,
@@ -506,9 +523,12 @@ object EditorialSheetHelper {
         message: String,
         confirmText: String = "Confirm",
         cancelText: String = "Cancel",
+        subtitle: String? = null,
+        maxWidthDp: Int = 500,
         onConfirm: () -> Unit,
     ): AlertDialog {
-        val dp = activity.resources.displayMetrics.density
+        val dm = activity.resources.displayMetrics
+        val dp = dm.density
         val black = ContextCompat.getColor(activity, R.color.black)
         val white = ContextCompat.getColor(activity, R.color.white)
 
@@ -517,13 +537,18 @@ object EditorialSheetHelper {
             setBackgroundResource(R.drawable.bg_editorial_sheet)
         }
         val dialogHolder = arrayOfNulls<AlertDialog>(1)
-        val header = buildSheetHeader(activity, title, null, null) {}
+        val header = buildSheetHeader(activity, title, subtitle, null) {}
         root.addView(header.first)
         root.addView(buildDivider(activity))
 
+        val maxScrollPx = (dm.heightPixels * 0.56f).toInt().coerceAtLeast((180 * dp).toInt())
+        val scroll = MaxHeightScrollView(activity, maxScrollPx).apply {
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = false
+        }
         val body = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding((20 * dp).toInt(), (16 * dp).toInt(), (20 * dp).toInt(), (18 * dp).toInt())
+            setPadding((20 * dp).toInt(), (16 * dp).toInt(), (12 * dp).toInt(), (16 * dp).toInt())
         }
         val msgView = TextView(activity).apply {
             text = message
@@ -532,14 +557,18 @@ object EditorialSheetHelper {
             setLineSpacing(4 * dp, 1f)
         }
         body.addView(msgView)
+        scroll.addView(body)
+        root.addView(
+            wrapScrollWithEinkRail(activity, scroll, root),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+        )
 
-        val btnRow = LinearLayout(activity).apply {
+        root.addView(buildDivider(activity))
+
+        val footer = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = (18 * dp).toInt() }
+            setPadding((20 * dp).toInt(), (12 * dp).toInt(), (20 * dp).toInt(), (16 * dp).toInt())
         }
         val btnCancel = TextView(activity).apply {
             text = cancelText
@@ -568,12 +597,11 @@ object EditorialSheetHelper {
                 onConfirm()
             }
         }
-        btnRow.addView(btnCancel)
-        btnRow.addView(btnOk)
-        body.addView(btnRow)
-        root.addView(body)
+        footer.addView(btnCancel)
+        footer.addView(btnOk)
+        root.addView(footer)
 
-        val dialog = createSheetDialog(activity, root, maxWidthDp = 460, widthFraction = 0.84f)
+        val dialog = createSheetDialog(activity, root, maxWidthDp = maxWidthDp, widthFraction = 0.86f)
         dialogHolder[0] = dialog
         return dialog
     }
