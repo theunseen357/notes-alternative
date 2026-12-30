@@ -1455,7 +1455,30 @@ object AutoShapeRecognizer {
 
         val ts = DoubleArray(m) { i -> (cumLen[i] / totalApprox).toDouble().coerceIn(0.0, 1.0) }
         var pc = Pt((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f)
-        for (iter in 0 until 3) {
+        if (m >= 6) {
+            val d0x = -3f * shaft[0].x + 4f * shaft[1].x - shaft[2].x
+            val d0y = -3f * shaft[0].y + 4f * shaft[1].y - shaft[2].y
+            val d1x = baseEnd.x - p1.x
+            val d1y = baseEnd.y - p1.y
+            val det = d0x * (-d1y) - d0y * (-d1x)
+            if (abs(det) > 1e-3f) {
+                val rhsX = p1.x - p0.x
+                val rhsY = p1.y - p0.y
+                val s = (rhsX * (-d1y) - rhsY * (-d1x)) / det
+                val r = (d0x * rhsY - d0y * rhsX) / det
+                if (s > 0f && r > 0f) {
+                    val ix = p0.x + s * d0x
+                    val iy = p0.y + s * d0y
+                    if (hypot(ix - (p0.x + p1.x) * 0.5f, iy - (p0.y + p1.y) * 0.5f) <= chord * 3.5f) {
+                        pc = Pt(ix, iy)
+                        for (i in 1 until m) {
+                            repeat(4) { ts[i] = projectPointOnQuadBezierT(p0, pc, p1, shaft[i], ts[i]) }
+                        }
+                    }
+                }
+            }
+        }
+        for (iter in 0 until 14) {
             var sumW2 = 0.0
             var sumWRx = 0.0
             var sumWRy = 0.0
@@ -1470,10 +1493,13 @@ object AutoShapeRecognizer {
                 sumWRy += w * remY
             }
             if (sumW2 <= 1e-6) return null
-            pc = Pt((sumWRx / sumW2).toFloat(), (sumWRy / sumW2).toFloat())
+            val nextPc = Pt((sumWRx / sumW2).toFloat(), (sumWRy / sumW2).toFloat())
+            val delta = hypot(nextPc.x - pc.x, nextPc.y - pc.y)
+            pc = nextPc
             for (i in 1 until m) {
                 ts[i] = projectPointOnQuadBezierT(p0, pc, p1, shaft[i], ts[i])
             }
+            if (iter >= 2 && delta < 0.05f) break
         }
 
         // Verify genuine curvature (reject straight ARROWs!) & tight Bezier fit along shaft
@@ -1542,9 +1568,9 @@ object AutoShapeRecognizer {
 
     /**
      * Moves either the start endpoint ([moveStart] = true) or end endpoint ([moveStart] = false)
-     * of a quadratic Bezier curve ([p0], [pc], [p1]) to [targetPt], updating [pc] via a chord
-     * similarity transform so bow ratio and symmetry scale/rotate smoothly instead of whipping or
-     * collapsing. Enforces a safe minimum chord length ([minChordPx]) from the pinned endpoint.
+     * of a quadratic Bezier curve ([p0], [pc], [p1]) to [targetPt], keeping BOTH the opposite
+     * endpoint AND the middle apex handle (`B(0.5)`) strictly fixed at their exact positions.
+     * Enforces a safe minimum chord length ([minChordPx]) from the pinned endpoint.
      */
     fun moveCurveEndpoint(
         p0: Pt,
@@ -1559,13 +1585,11 @@ object AutoShapeRecognizer {
         val oldChord = hypot(oldDx, oldDy).coerceAtLeast(1e-3f)
         val oldUx = oldDx / oldChord
         val oldUy = oldDy / oldChord
-        val oldNx = -oldUy
-        val oldNy = oldUx
 
-        val relX = pc.x - p0.x
-        val relY = pc.y - p0.y
-        val uFrac = (relX * oldUx + relY * oldUy) / oldChord
-        val bowRatio = (relX * oldNx + relY * oldNy) / oldChord
+        val fixedApex = Pt(
+            0.25f * p0.x + 0.50f * pc.x + 0.25f * p1.x,
+            0.25f * p0.y + 0.50f * pc.y + 0.25f * p1.y,
+        )
 
         val pinned = if (moveStart) p1 else p0
         val moveDx = targetPt.x - pinned.x
@@ -1584,18 +1608,7 @@ object AutoShapeRecognizer {
 
         val newP0 = if (moveStart) clampedTarget else p0
         val newP1 = if (moveStart) p1 else clampedTarget
-        val newDx = newP1.x - newP0.x
-        val newDy = newP1.y - newP0.y
-        val newChord = hypot(newDx, newDy).coerceAtLeast(minChordPx)
-        val newUx = newDx / newChord
-        val newUy = newDy / newChord
-        val newNx = -newUy
-        val newNy = newUx
-
-        val newPc = Pt(
-            newP0.x + newUx * (uFrac * newChord) + newNx * (bowRatio * newChord),
-            newP0.y + newUy * (uFrac * newChord) + newNy * (bowRatio * newChord),
-        )
+        val newPc = computeControlPointForApex(newP0, newP1, fixedApex)
         return Triple(newP0, newPc, newP1)
     }
 
@@ -2806,7 +2819,31 @@ object AutoShapeRecognizer {
         // parameter projection refinement so true geometric perpendicular error is measured.
         val ts = DoubleArray(n) { i -> i.toDouble() / (n - 1).toDouble() }
         var pc = Pt((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f)
-        for (iter in 0 until 3) {
+        if (points.size >= 6) {
+            val d0x = -3f * points[0].x + 4f * points[1].x - points[2].x
+            val d0y = -3f * points[0].y + 4f * points[1].y - points[2].y
+            val last = points.lastIndex
+            val d1x = -3f * points[last].x + 4f * points[last - 1].x - points[last - 2].x
+            val d1y = -3f * points[last].y + 4f * points[last - 1].y - points[last - 2].y
+            val det = d0x * (-d1y) - d0y * (-d1x)
+            if (abs(det) > 1e-3f) {
+                val rhsX = p1.x - p0.x
+                val rhsY = p1.y - p0.y
+                val s = (rhsX * (-d1y) - rhsY * (-d1x)) / det
+                val r = (d0x * rhsY - d0y * rhsX) / det
+                if (s > 0f && r > 0f) {
+                    val ix = p0.x + s * d0x
+                    val iy = p0.y + s * d0y
+                    if (hypot(ix - (p0.x + p1.x) * 0.5f, iy - (p0.y + p1.y) * 0.5f) <= chord * 3.5f) {
+                        pc = Pt(ix, iy)
+                        for (i in 1 until n - 1) {
+                            repeat(4) { ts[i] = projectPointOnQuadBezierT(p0, pc, p1, sampled[i], ts[i]) }
+                        }
+                    }
+                }
+            }
+        }
+        for (iter in 0 until 14) {
             var sumW2 = 0.0
             var sumWRx = 0.0
             var sumWRy = 0.0
@@ -2821,10 +2858,13 @@ object AutoShapeRecognizer {
                 sumWRy += w * remY
             }
             if (sumW2 <= 1e-6) return null
-            pc = Pt((sumWRx / sumW2).toFloat(), (sumWRy / sumW2).toFloat())
+            val nextPc = Pt((sumWRx / sumW2).toFloat(), (sumWRy / sumW2).toFloat())
+            val delta = hypot(nextPc.x - pc.x, nextPc.y - pc.y)
+            pc = nextPc
             for (i in 1 until n - 1) {
                 ts[i] = projectPointOnQuadBezierT(p0, pc, p1, sampled[i], ts[i])
             }
+            if (iter >= 2 && delta < 0.05f) break
         }
 
         val midX = 0.25f * p0.x + 0.50f * pc.x + 0.25f * p1.x

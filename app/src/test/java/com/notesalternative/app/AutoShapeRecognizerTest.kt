@@ -1282,35 +1282,44 @@ class AutoShapeRecognizerTest {
     }
 
     @Test
-    fun movesCurvedLineEndpointsPreservingSymmetryRotationAndFixedArrowHead() {
+    fun movesCurvedLineEndpointsKeepingOtherTwoPointsFixedAndArrowHeadConstant() {
         val p0 = Pt(100f, 400f)
         val pc = Pt(300f, 200f)
         val p1 = Pt(500f, 400f)
+        val origApex = AutoShapeRecognizer.EditableCurve(p0, pc, p1, hasArrowHead = false).apex
+        assertEquals(300f, origApex.x, 0.01f)
+        assertEquals(300f, origApex.y, 0.01f)
 
-        // 1. Extending end endpoint p1 from (500, 400) to (700, 400) keeps p0 pinned and scales arch symmetrically
-        val (e0, ec, e1) = AutoShapeRecognizer.moveCurveEndpoint(p0, pc, p1, moveStart = false, targetPt = Pt(700f, 400f))
-        assertEquals(100f, e0.x, 0.01f)
-        assertEquals(400f, e0.y, 0.01f)
+        // 1. Moving end endpoint p1 to (700, 460) keeps BOTH p0 AND middle apex strictly fixed
+        val (e0, ec, e1) = AutoShapeRecognizer.moveCurveEndpoint(p0, pc, p1, moveStart = false, targetPt = Pt(700f, 460f))
+        val eApex = AutoShapeRecognizer.EditableCurve(e0, ec, e1, hasArrowHead = false).apex
+        assertEquals(p0.x, e0.x, 0.01f)
+        assertEquals(p0.y, e0.y, 0.01f)
         assertEquals(700f, e1.x, 0.01f)
-        assertEquals(400f, e1.y, 0.01f)
-        assertEquals(400f, ec.x, 0.05f)
-        assertEquals(100f, ec.y, 0.05f)
+        assertEquals(460f, e1.y, 0.01f)
+        assertEquals(origApex.x, eApex.x, 0.01f)
+        assertEquals(origApex.y, eApex.y, 0.01f)
 
-        // 2. Swinging p1 90 degrees downward around p0 rigidly rotates the curve by 90 degrees
-        val (r0, rc, r1) = AutoShapeRecognizer.moveCurveEndpoint(p0, pc, p1, moveStart = false, targetPt = Pt(100f, 800f))
-        assertEquals(100f, r0.x, 0.01f)
-        assertEquals(400f, r0.y, 0.01f)
-        assertEquals(100f, r1.x, 0.01f)
-        assertEquals(800f, r1.y, 0.01f)
-        assertEquals(300f, rc.x, 0.05f)
-        assertEquals(600f, rc.y, 0.05f)
+        // Re-detecting the asymmetric curve recovers the exact 3 points on re-selection
+        val rebuiltArc = AutoShapeRecognizer.sampleQuadBezier(e0, ec, e1)
+        val redetectedArc = AutoShapeRecognizer.detectEditableCurve(rebuiltArc)
+        assertNotNull(redetectedArc)
+        assertEquals(e0.x, redetectedArc!!.p0.x, 1.0f)
+        assertEquals(e1.x, redetectedArc.p1.x, 1.0f)
+        assertEquals(origApex.x, redetectedArc.apex.x, 2.0f)
+        assertEquals(origApex.y, redetectedArc.apex.y, 2.0f)
 
-        // 3. Moving start endpoint p0 pins p1 and updates curve + curved arrowhead cleanly
+        // 2. Moving start endpoint p0 to (180, 320) keeps BOTH p1 AND middle apex strictly fixed
         val (s0, sc, s1) = AutoShapeRecognizer.moveCurveEndpoint(p0, pc, p1, moveStart = true, targetPt = Pt(180f, 320f))
+        val sApex = AutoShapeRecognizer.EditableCurve(s0, sc, s1, hasArrowHead = true).apex
         assertEquals(180f, s0.x, 0.01f)
         assertEquals(320f, s0.y, 0.01f)
-        assertEquals(500f, s1.x, 0.01f)
-        assertEquals(400f, s1.y, 0.01f)
+        assertEquals(p1.x, s1.x, 0.01f)
+        assertEquals(p1.y, s1.y, 0.01f)
+        assertEquals(origApex.x, sApex.x, 0.01f)
+        assertEquals(origApex.y, sApex.y, 0.01f)
+
+        // Rebuilt curved arrow preserves endpoints & fixed 30 px filled arrowhead
         val rebuiltArrow = AutoShapeRecognizer.sampleCurvedArrow(s0, sc, s1)
         assertEquals(s0.x, rebuiltArrow.first().x, 0.5f)
         assertEquals(s0.y, rebuiltArrow.first().y, 0.5f)
@@ -1322,10 +1331,18 @@ class AutoShapeRecognizerTest {
             hypot(head.tip.x - head.baseCenter.x, head.tip.y - head.baseCenter.y),
             0.05f,
         )
+        val redetectedArrow = AutoShapeRecognizer.detectEditableCurve(rebuiltArrow)
+        assertNotNull(redetectedArrow)
+        assertTrue(redetectedArrow!!.hasArrowHead)
+        assertEquals(origApex.x, redetectedArrow.apex.x, 3.0f)
+        assertEquals(origApex.y, redetectedArrow.apex.y, 3.0f)
 
-        // 4. Dragging an endpoint directly onto the opposite pinned endpoint clamps safely to minChordPx
+        // 3. Dragging an endpoint directly onto the opposite pinned endpoint clamps safely to minChordPx
         val (c0, cc, c1) = AutoShapeRecognizer.moveCurveEndpoint(p0, pc, p1, moveStart = false, targetPt = p0, minChordPx = 24f)
+        val cApex = AutoShapeRecognizer.EditableCurve(c0, cc, c1, hasArrowHead = false).apex
         assertEquals(24f, hypot(c1.x - c0.x, c1.y - c0.y), 0.1f)
+        assertEquals(origApex.x, cApex.x, 0.01f)
+        assertEquals(origApex.y, cApex.y, 0.01f)
         assertFalse(cc.x.isNaN() || cc.y.isNaN())
     }
 
