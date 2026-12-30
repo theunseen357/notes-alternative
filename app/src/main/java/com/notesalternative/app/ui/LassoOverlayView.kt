@@ -151,6 +151,15 @@ class LassoOverlayView @JvmOverloads constructor(
     private var fingerDragStartTimeMs = 0L
     private var ignoringCurrentGesture = false
     private val outsideTapExitGate = LassoTransformMath.OutsideTapExitGate()
+    private val outsideTapFallbackRunnable = Runnable {
+        if (outsideTapExitGate.pending && !stylusTouchingGlass && outsideTapExitGate.onUpOrCancel()) {
+            ignoringCurrentGesture = false
+            activePointerId = MotionEvent.INVALID_POINTER_ID
+            activeDragIsFinger = false
+            fingerDragStartTimeMs = 0L
+            completeDeferredOutsideTapExit()
+        }
+    }
     private var stylusTouchingGlass = false
     private var stylusHovering = false
     private var lastStylusTouchMs = 0L
@@ -388,6 +397,17 @@ class LassoOverlayView @JvmOverloads constructor(
         if (hovering && eventTimeMs > lastStylusHoverMs) {
             lastStylusHoverMs = eventTimeMs
         }
+        if (!touchingGlass && outsideTapExitGate.pending && !activeDragIsFinger) {
+            post {
+                if (!stylusTouchingGlass && outsideTapExitGate.onUpOrCancel()) {
+                    ignoringCurrentGesture = false
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                    activeDragIsFinger = false
+                    fingerDragStartTimeMs = 0L
+                    completeDeferredOutsideTapExit()
+                }
+            }
+        }
         if (dragMode == DragMode.DRAW_FREEHAND &&
             (touchingGlass || hovering) &&
             PalmRejectionGuard.shouldAbortActiveGestureOnStylusArrival(eventTimeMs, freehandStartTimeMs)
@@ -424,6 +444,7 @@ class LassoOverlayView @JvmOverloads constructor(
         allImages.addAll(images)
         selectedShapeIndices.clear()
         selectedImageIds.clear()
+        removeCallbacks(outsideTapFallbackRunnable)
         outsideTapExitGate.reset()
         selectedEditableCurve = null
         curveBendMoved = false
@@ -834,6 +855,7 @@ class LassoOverlayView @JvmOverloads constructor(
         activeDragIsFinger = false
         fingerDragStartTimeMs = 0L
         ignoringCurrentGesture = false
+        removeCallbacks(outsideTapFallbackRunnable)
         outsideTapExitGate.reset()
         selectedEditableCurve = null
         curveBendMoved = false
@@ -2065,6 +2087,17 @@ class LassoOverlayView @JvmOverloads constructor(
 
         when (action) {
             MotionEvent.ACTION_DOWN -> {
+                if (outsideTapExitGate.pending) {
+                    removeCallbacks(outsideTapFallbackRunnable)
+                    if (outsideTapExitGate.onUpOrCancel()) {
+                        ignoringCurrentGesture = false
+                        activePointerId = MotionEvent.INVALID_POINTER_ID
+                        activeDragIsFinger = false
+                        fingerDragStartTimeMs = 0L
+                        completeDeferredOutsideTapExit()
+                        return true
+                    }
+                }
                 val isFinger = isFingerTouch(event, 0)
                 if (isFinger && isFingerBlockedByPalmOrStylus(event)) {
                     ignoringCurrentGesture = true
@@ -2238,6 +2271,8 @@ class LassoOverlayView @JvmOverloads constructor(
                     dragMode = DragMode.NONE
                     ignoringCurrentGesture = true
                     outsideTapExitGate.armOnDown(activePointerId)
+                    removeCallbacks(outsideTapFallbackRunnable)
+                    postDelayed(outsideTapFallbackRunnable, 320L)
                     selectedShapeIndices.clear()
                     selectedImageIds.clear()
                     selectionPageBounds.setEmpty()
@@ -2483,6 +2518,7 @@ class LassoOverlayView @JvmOverloads constructor(
     }
 
     private fun completeDeferredOutsideTapExit() {
+        removeCallbacks(outsideTapFallbackRunnable)
         visibility = GONE
         if (onOutsideTapExitToNormal != null) {
             onOutsideTapExitToNormal?.invoke()

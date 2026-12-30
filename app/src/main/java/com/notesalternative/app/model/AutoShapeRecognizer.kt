@@ -248,6 +248,8 @@ object AutoShapeRecognizer {
         val arcCtrlUFrac: Float = 0.5f,
         val arcCtrlBowRatio: Float = 0f,
         val axesEndedOnY: Boolean = false,
+        val axesNegXLen: Float = 0f,
+        val axesNegYLen: Float = 0f,
     )
 
     fun recognizeInteractive(
@@ -406,6 +408,7 @@ object AutoShapeRecognizer {
             }
             val xLen = (xEnd - ox).coerceAtLeast(60f)
             val yLen = (oy - yTop).coerceAtLeast(60f)
+            val (negXLen, negYLen) = resolveCoordinateAxesNegativeArms(ox, oy, xLen, yLen, gridSnap)
             InteractiveShapeState(
                 kind = RecognizedKind.COORDINATE_AXES,
                 anchorX = ox,
@@ -422,6 +425,8 @@ object AutoShapeRecognizer {
                 baseSize = baseSize,
                 baseTimestamp = baseTs,
                 axesEndedOnY = recognized.axesEndedOnY,
+                axesNegXLen = negXLen,
+                axesNegYLen = negYLen,
             )
         } else {
             var minX = Float.MAX_VALUE
@@ -790,11 +795,14 @@ object AutoShapeRecognizer {
                     val targetY = gridSnap?.snapY(oy - rawYLen) ?: (oy - rawYLen)
                     yLen = (oy - targetY).coerceAtLeast(minLenY)
                 }
+                val (negXLen, negYLen) = resolveCoordinateAxesNegativeArms(ox, oy, xLen, yLen, gridSnap)
                 state.copy(
                     endX = ox + xLen,
                     endY = oy - yLen,
                     rx = xLen,
                     ry = yLen,
+                    axesNegXLen = negXLen,
+                    axesNegYLen = negYLen,
                 )
             }
         }
@@ -874,6 +882,38 @@ object AutoShapeRecognizer {
         return yHead to xHead
     }
 
+    fun resolveCoordinateAxesNegativeArms(
+        ox: Float,
+        oy: Float,
+        xPosLen: Float,
+        yPosLen: Float,
+        gridSnap: GridSnapSpec? = null,
+    ): Pair<Float, Float> {
+        val minLeftX = gridSnap?.minX ?: 24f
+        val availLeft = (ox - minLeftX).coerceAtLeast(48f)
+        var negX = min(xPosLen, availLeft)
+        if (gridSnap != null && gridSnap.stepX > 0f) {
+            val snappedLeft = gridSnap.snapX(ox - negX)
+            val snappedNegX = ox - snappedLeft
+            if (snappedNegX >= max(40f, gridSnap.stepX)) {
+                negX = snappedNegX
+            }
+        }
+        var negY = yPosLen
+        if (gridSnap != null && gridSnap.repeatPageHeight <= 0f) {
+            val availDown = (gridSnap.maxY - oy).coerceAtLeast(48f)
+            negY = min(yPosLen, availDown)
+            if (gridSnap.stepY > 0f) {
+                val snappedBottom = gridSnap.snapY(oy + negY)
+                val snappedNegY = snappedBottom - oy
+                if (snappedNegY >= max(40f, gridSnap.stepY)) {
+                    negY = snappedNegY
+                }
+            }
+        }
+        return negX to negY
+    }
+
     fun resolveTriangleVertices(state: InteractiveShapeState): List<Pt> {
         val left = state.anchorX - state.rx
         val top = state.anchorY - state.ry
@@ -918,12 +958,18 @@ object AutoShapeRecognizer {
                 resolveArcControlPoint(state),
                 Pt(state.endX, state.endY),
             )
-            RecognizedKind.COORDINATE_AXES -> sampleCoordinateAxes(
-                state.anchorX,
-                state.anchorY,
-                state.rx,
-                state.ry,
-            )
+            RecognizedKind.COORDINATE_AXES -> {
+                val negX = if (state.axesNegXLen > 0f) state.axesNegXLen else state.rx
+                val negY = if (state.axesNegYLen > 0f) state.axesNegYLen else state.ry
+                sampleCoordinateAxes(
+                    state.anchorX,
+                    state.anchorY,
+                    state.rx,
+                    state.ry,
+                    negX,
+                    negY,
+                )
+            }
         }
         val out = TouchPointList()
         pts.forEachIndexed { idx, p ->
@@ -2220,9 +2266,10 @@ object AutoShapeRecognizer {
         val oy = (corner.y + xTipRaw.y) * 0.5f
         val xLen = (xTipRaw.x - ox).coerceAtLeast(75f)
         val yLen = (oy - yTipRaw.y).coerceAtLeast(75f)
+        val (negXLen, negYLen) = resolveCoordinateAxesNegativeArms(ox, oy, xLen, yLen, gridSnap = null)
         return RecognitionResult(
             kind = RecognizedKind.COORDINATE_AXES,
-            points = sampleCoordinateAxes(ox, oy, xLen, yLen),
+            points = sampleCoordinateAxes(ox, oy, xLen, yLen, negXLen, negYLen),
             axesOrigin = Pt(ox, oy),
             axesXLen = xLen,
             axesYLen = yLen,
@@ -3040,15 +3087,31 @@ object AutoShapeRecognizer {
         return out
     }
 
-    private fun sampleCoordinateAxes(ox: Float, oy: Float, xLen: Float, yLen: Float): List<Pt> {
-        val refLen = min(xLen, yLen).coerceAtLeast(100f)
-        val yHead = computeArrowHead(0f, -1f, ox, oy - yLen, refLen, maxHeadLen = 38f)
-        val xHead = computeArrowHead(1f, 0f, ox + xLen, oy, refLen, maxHeadLen = 38f)
+    /**
+     * Traces a full 4-quadrant (+) coordinate system centered at origin (ox, oy) as one continuous
+     * stroke with solid filled arrowheads pointing UP (+Y) and RIGHT (+X) and zero jump lines.
+     */
+    private fun sampleCoordinateAxes(
+        ox: Float,
+        oy: Float,
+        xPosLen: Float,
+        yPosLen: Float,
+        xNegLen: Float = xPosLen,
+        yNegLen: Float = yPosLen,
+    ): List<Pt> {
+        val refLen = min(xPosLen, yPosLen).coerceAtLeast(100f)
+        val yHead = computeArrowHead(0f, -1f, ox, oy - yPosLen, refLen, maxHeadLen = 38f)
+        val xHead = computeArrowHead(1f, 0f, ox + xPosLen, oy, refLen, maxHeadLen = 38f)
         val out = mutableListOf<Pt>()
-        // Trace continuous Y arrowhead -> Y shaft -> exact 90 deg origin -> X shaft -> X arrowhead
+        // 1. +Y solid arrowhead (tip -> base) -> straight down through origin to -Y end
         appendFilledArrowHead(out, yHead, includeFirst = true, fromTipToBase = true)
-        appendLinearSegment(out, yHead.baseCenter.x, yHead.baseCenter.y, ox, oy, includeFirst = false, stepPx = 6f, minSteps = 10, maxSteps = 140)
-        appendLinearSegment(out, ox, oy, xHead.baseCenter.x, xHead.baseCenter.y, includeFirst = false, stepPx = 6f, minSteps = 10, maxSteps = 140)
+        appendLinearSegment(out, yHead.baseCenter.x, yHead.baseCenter.y, ox, oy + yNegLen, includeFirst = false, stepPx = 6f, minSteps = 12, maxSteps = 180)
+        // 2. Retrace -Y cleanly back up to origin
+        appendLinearSegment(out, ox, oy + yNegLen, ox, oy, includeFirst = false, stepPx = 6f, minSteps = 8, maxSteps = 120)
+        // 3. -X arm straight left from origin, then straight right through origin to +X arrowhead base
+        appendLinearSegment(out, ox, oy, ox - xNegLen, oy, includeFirst = false, stepPx = 6f, minSteps = 8, maxSteps = 120)
+        appendLinearSegment(out, ox - xNegLen, oy, xHead.baseCenter.x, xHead.baseCenter.y, includeFirst = false, stepPx = 6f, minSteps = 12, maxSteps = 180)
+        // 4. +X solid arrowhead (base -> tip)
         appendFilledArrowHead(out, xHead, includeFirst = false, fromTipToBase = false)
         return out
     }

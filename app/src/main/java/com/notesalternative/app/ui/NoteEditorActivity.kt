@@ -152,6 +152,9 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         get() = activeDialogCount > 0
     private var launchingExternalActivity = false
     private var lassoMode = false
+    private var lassoAutoEnteredFromShape = false
+    private var awaitingAutoShapeLasso = false
+    private var pendingAutoShapeLassoGen = 0
     private var preferredLassoInputMode: LassoOverlayView.LassoInputMode = LassoOverlayView.LassoInputMode.FREEHAND
     private var activeLassoInputMode: LassoOverlayView.LassoInputMode = LassoOverlayView.LassoInputMode.FREEHAND
     private var studyTapeMode = false
@@ -768,6 +771,13 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         ) {
             swallowingPopupOutsideGesture = true
             return true
+        }
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN && awaitingAutoShapeLasso && !lassoMode) {
+            // User already tapped or started writing during the post-shape cleanup window:
+            // cancel the delayed Auto-Shape Lasso preselection so it never hijacks them into Lasso!
+            pendingAutoShapeLassoGen++
+            awaitingAutoShapeLasso = false
+            resumeAfterToolSwitch()
         }
         if (isStylusEvent(ev)) {
             when (ev.actionMasked) {
@@ -1473,7 +1483,11 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         }
         binding.lassoOverlay.onDeselectedToDrawLoop = {
             if (lassoMode) {
-                if (activeLassoInputMode == LassoOverlayView.LassoInputMode.FREEHAND) {
+                if (lassoAutoEnteredFromShape) {
+                    // User was in normal Pen mode when Auto-Shape preselected the shape;
+                    // deleting or deselecting it should return straight to Pen mode, not stay in Lasso!
+                    exitLassoMode()
+                } else if (activeLassoInputMode == LassoOverlayView.LassoInputMode.FREEHAND) {
                     armHardwareLassoDash()
                 } else {
                     disarmHardwareLassoDashAndPauseRaw()
@@ -2453,6 +2467,9 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
 
     private fun enterLassoMode(preselectImageId: String?, forceTopPane: Boolean? = null) {
         if (studyTapeMode) exitStudyTapeMode()
+        pendingAutoShapeLassoGen++
+        awaitingAutoShapeLasso = false
+        lassoAutoEnteredFromShape = false
         lassoMode = true
         activeLassoInputMode = preferredLassoInputMode
         binding.lassoOverlay.clearStylusCooldownForFingerEntry()
@@ -2493,13 +2510,19 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     private fun enterLassoModeWithPreselectedShape(
         targetShape: com.notesalternative.app.pen.shape.Shape,
         targetTopPane: Boolean,
+        expectedGen: Int,
     ) {
-        if (studyTapeMode || isFinishing || isDestroyed) {
-            resumeAfterToolSwitch()
+        awaitingAutoShapeLasso = false
+        if (expectedGen != pendingAutoShapeLassoGen || studyTapeMode || isFinishing || isDestroyed) {
+            if (!lassoMode) resumeAfterToolSwitch()
             return
         }
         lassoMode = true
+        lassoAutoEnteredFromShape = true
+        activeLassoInputMode = LassoOverlayView.LassoInputMode.FREEHAND
+        binding.lassoOverlay.setInputMode(LassoOverlayView.LassoInputMode.FREEHAND)
         penManager.isActiveInputOnTopPane = targetTopPane
+        disarmHardwareLassoDashAndPauseRaw()
         syncFloatingOverlayPositions()
         syncToolButtons()
         penManager.createObservable()
@@ -2509,7 +2532,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             }
             .subscribe({ shapes ->
                 mainHandler.post {
-                    if (!lassoMode) return@post
+                    if (!lassoMode || expectedGen != pendingAutoShapeLassoGen) return@post
                     val activeImages = if (targetTopPane) splitPageImages else currentPageImages
                     val targetIdx = shapes.indexOfLast { it === targetShape }
                         .takeIf { it >= 0 }
@@ -2690,6 +2713,9 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
     }
 
     private fun exitLassoMode() {
+        pendingAutoShapeLassoGen++
+        awaitingAutoShapeLasso = false
+        lassoAutoEnteredFromShape = false
         if (!lassoMode) return
         lassoMode = false
         activeLassoInputMode = preferredLassoInputMode
@@ -6898,6 +6924,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             liveShapeRoughBounds?.let { combinedBounds.union(it) }
             liveShapeRoughBounds = null
             val targetTopPane = liveShapeAdjustTopPane
+            val shapeGen = ++pendingAutoShapeLassoGen
+            awaitingAutoShapeLasso = !studyTapeMode
             penManager.createObservable()
                 .map { pm ->
                     pm.isActiveInputOnTopPane = targetTopPane
@@ -6908,15 +6936,17 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                     mainHandler.post {
                         runPostMotionDeghostCleanup {
                             if (studyTapeMode) {
+                                awaitingAutoShapeLasso = false
                                 armStudyTapeDash()
                             } else {
-                                enterLassoModeWithPreselectedShape(finalShape, targetTopPane)
+                                enterLassoModeWithPreselectedShape(finalShape, targetTopPane, shapeGen)
                             }
                         }
                     }
                 }, {
                     it.printStackTrace()
                     mainHandler.post {
+                        awaitingAutoShapeLasso = false
                         runCatching { EpdController.clearTransientUpdate(true) }
                         resumeAfterToolSwitch()
                     }
@@ -6934,6 +6964,8 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
             if (recognized != null) {
                 val roughBounds = ShapeUtils.getBoundingRect(pagePoints)
                 val snappedShape = ShapeUtils.createShape(penBundle, currentShapeType, recognized.second)
+                val shapeGen = ++pendingAutoShapeLassoGen
+                awaitingAutoShapeLasso = !studyTapeMode
                 penManager.createObservable()
                     .map { pm ->
                         pm.commitSnappedShapeAndRefresh(snappedShape, roughBounds, false)
@@ -6941,11 +6973,14 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                     }
                     .subscribe({
                         mainHandler.post {
-                            enterLassoModeWithPreselectedShape(snappedShape, targetTopPane)
+                            enterLassoModeWithPreselectedShape(snappedShape, targetTopPane, shapeGen)
                         }
                     }, {
                         it.printStackTrace()
-                        mainHandler.post { resumeAfterToolSwitch() }
+                        mainHandler.post {
+                            awaitingAutoShapeLasso = false
+                            resumeAfterToolSwitch()
+                        }
                     })
                 return
             }

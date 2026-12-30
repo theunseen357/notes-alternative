@@ -748,11 +748,30 @@ class AutoShapeRecognizerTest {
         assertFalse(res1.axesEndedOnY)
         assertTrue(res1.axesXLen >= 320f)
         assertTrue(res1.axesYLen >= 240f)
-        // Starts at Y-tip and ends at X-tip with filled heads at both tips
-        assertEquals(res1.axesOrigin!!.x, res1.points.first().x, 0.5f)
-        assertEquals(res1.axesOrigin!!.y - res1.axesYLen, res1.points.first().y, 0.5f)
-        assertEquals(res1.axesOrigin!!.x + res1.axesXLen, res1.points.last().x, 0.5f)
-        assertEquals(res1.axesOrigin!!.y, res1.points.last().y, 0.5f)
+        // Starts at +Y tip and ends at +X tip with filled heads at both tips, AND extends into all 4 quadrants (+)
+        val origin1 = res1.axesOrigin!!
+        assertEquals(origin1.x, res1.points.first().x, 0.5f)
+        assertEquals(origin1.y - res1.axesYLen, res1.points.first().y, 0.5f)
+        assertEquals(origin1.x + res1.axesXLen, res1.points.last().x, 0.5f)
+        assertEquals(origin1.y, res1.points.last().y, 0.5f)
+        // Verify negative X (left of origin, clamped cleanly inside left margin) and negative Y (below origin) arms
+        val minAxisX = res1.points.minOf { it.x }
+        val maxAxisY = res1.points.maxOf { it.y }
+        assertTrue("Expected -X arm left of origin, minX=$minAxisX originX=${origin1.x}", minAxisX < origin1.x - 100f)
+        assertTrue("Expected -X arm clamped safely inside left page margin, minX=$minAxisX", minAxisX >= 23f)
+        assertEquals(origin1.y + res1.axesYLen, maxAxisY, 1.0f)
+
+        // Centered L in middle of page produces symmetric 4-quadrant (+) arms
+        val centeredL = (0..20).map { i -> Pt(600f, 500f + i * 10f) } +
+            (1..20).map { i -> Pt(600f + i * 12f, 700f) }
+        val resCentered = AutoShapeRecognizer.recognize(centeredL)
+        assertNotNull(resCentered)
+        assertEquals(RecognizedKind.COORDINATE_AXES, resCentered!!.kind)
+        val cOrigin = resCentered.axesOrigin!!
+        assertEquals(cOrigin.x - resCentered.axesXLen, resCentered.points.minOf { it.x }, 1.0f)
+        assertEquals(cOrigin.x + resCentered.axesXLen, resCentered.points.maxOf { it.x }, 1.0f)
+        assertEquals(cOrigin.y - resCentered.axesYLen, resCentered.points.minOf { it.y }, 1.0f)
+        assertEquals(cOrigin.y + resCentered.axesYLen, resCentered.points.maxOf { it.y }, 1.0f)
 
         // 2. Reverse L drawn right-to-left along X then up along Y
         val lLeftUp = mutableListOf<Pt>()

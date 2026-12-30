@@ -230,9 +230,11 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
             AutoShapeRecognizer.RecognizedKind.COORDINATE_AXES -> {
                 val ox = toScreenX(s.anchorX)
                 val oy = toScreenY(s.anchorY)
+                val negX = if (s.axesNegXLen > 0f) s.axesNegXLen else s.rx
+                val negY = if (s.axesNegYLen > 0f) s.axesNegYLen else s.ry
                 val (yHead, xHead) = AutoShapeRecognizer.computeCoordinateAxesHeads(s)
-                canvas.drawLine(ox, oy, toScreenX(yHead.baseCenter.x), toScreenY(yHead.baseCenter.y), shapePaint)
-                canvas.drawLine(ox, oy, toScreenX(xHead.baseCenter.x), toScreenY(xHead.baseCenter.y), shapePaint)
+                canvas.drawLine(ox, toScreenY(s.anchorY + negY), toScreenX(yHead.baseCenter.x), toScreenY(yHead.baseCenter.y), shapePaint)
+                canvas.drawLine(toScreenX(s.anchorX - negX), oy, toScreenX(xHead.baseCenter.x), toScreenY(xHead.baseCenter.y), shapePaint)
                 drawFilledArrowHead(canvas, yHead)
                 drawFilledArrowHead(canvas, xHead)
                 canvas.drawCircle(ox, oy, 5.0f, anchorDotPaint)
