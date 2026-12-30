@@ -137,6 +137,7 @@ class LassoOverlayView @JvmOverloads constructor(
     private var activeDragIsFinger = false
     private var fingerDragStartTimeMs = 0L
     private var ignoringCurrentGesture = false
+    private val outsideTapExitGate = LassoTransformMath.OutsideTapExitGate()
     private var stylusTouchingGlass = false
     private var stylusHovering = false
     private var lastStylusTouchMs = 0L
@@ -410,6 +411,7 @@ class LassoOverlayView @JvmOverloads constructor(
         allImages.addAll(images)
         selectedShapeIndices.clear()
         selectedImageIds.clear()
+        outsideTapExitGate.reset()
         resetLiveTransform()
 
         for (img in allImages) {
@@ -816,6 +818,7 @@ class LassoOverlayView @JvmOverloads constructor(
         activeDragIsFinger = false
         fingerDragStartTimeMs = 0L
         ignoringCurrentGesture = false
+        outsideTapExitGate.reset()
         freehandPointerId = MotionEvent.INVALID_POINTER_ID
         freehandStartTimeMs = 0L
         freehandIgnoringGesture = false
@@ -2060,19 +2063,20 @@ class LassoOverlayView @JvmOverloads constructor(
                         invalidate()
                     }
                 } else {
-                    // Tapped outside active selection (lasso or image) -> exit selection back to normal pen mode!
+                    // Tapped outside active selection (lasso or image):
+                    // Clear visual selection immediately for 0ms feedback, but keep this overlay
+                    // intercepting touch until ACTION_UP so raw E-Ink drawing is never re-enabled
+                    // while the stylus tip is still touching the glass (prevents stray ink dots!).
                     dragMode = DragMode.NONE
                     ignoringCurrentGesture = true
+                    outsideTapExitGate.armOnDown(activePointerId)
                     selectedShapeIndices.clear()
                     selectedImageIds.clear()
                     selectionPageBounds.setEmpty()
-                    visibility = GONE
+                    selectedIsOval = false
+                    selectedWaveGuide = null
                     notifySelection()
-                    if (onOutsideTapExitToNormal != null) {
-                        onOutsideTapExitToNormal?.invoke()
-                    } else {
-                        onDeselectedToDrawLoop?.invoke()
-                    }
+                    invalidate()
                     return true
                 }
             }
@@ -2248,7 +2252,15 @@ class LassoOverlayView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
-                if (!ignoringCurrentGesture && event.getPointerId(event.actionIndex) == activePointerId) {
+                val liftedId = event.getPointerId(event.actionIndex)
+                if (outsideTapExitGate.onPointerUp(liftedId)) {
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                    activeDragIsFinger = false
+                    fingerDragStartTimeMs = 0L
+                    completeDeferredOutsideTapExit()
+                    return true
+                }
+                if (!ignoringCurrentGesture && liftedId == activePointerId) {
                     val idx = event.actionIndex
                     ignoringCurrentGesture = true
                     finishActiveTouchGesture(event.getX(idx), event.getY(idx), commit = true)
@@ -2265,6 +2277,9 @@ class LassoOverlayView @JvmOverloads constructor(
                     activePointerId = MotionEvent.INVALID_POINTER_ID
                     activeDragIsFinger = false
                     fingerDragStartTimeMs = 0L
+                    if (outsideTapExitGate.onUpOrCancel()) {
+                        completeDeferredOutsideTapExit()
+                    }
                     return true
                 }
                 val idx = event.findPointerIndex(activePointerId).takeIf { it >= 0 } ?: 0
@@ -2275,6 +2290,15 @@ class LassoOverlayView @JvmOverloads constructor(
             }
         }
         return true
+    }
+
+    private fun completeDeferredOutsideTapExit() {
+        visibility = GONE
+        if (onOutsideTapExitToNormal != null) {
+            onOutsideTapExitToNormal?.invoke()
+        } else {
+            onDeselectedToDrawLoop?.invoke()
+        }
     }
 
     private fun finishActiveTouchGesture(sx: Float, sy: Float, commit: Boolean) {

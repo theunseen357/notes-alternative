@@ -379,4 +379,37 @@ object LassoTransformMath {
         }
         return SelectionHitZone.NONE
     }
+
+    /**
+     * Guards taps outside an active Lasso selection so raw E-Ink drawing is never re-enabled
+     * on ACTION_DOWN while the stylus tip is still pressing the glass (preventing stray ink dots).
+     */
+    class OutsideTapExitGate {
+        var pending: Boolean = false
+            private set
+        var pointerId: Int = -1
+            private set
+
+        fun armOnDown(activePointerId: Int) {
+            pending = true
+            pointerId = activePointerId
+        }
+
+        fun onPointerUp(liftedPointerId: Int): Boolean {
+            if (!pending || liftedPointerId != pointerId) return false
+            reset()
+            return true
+        }
+
+        fun onUpOrCancel(): Boolean {
+            if (!pending) return false
+            reset()
+            return true
+        }
+
+        fun reset() {
+            pending = false
+            pointerId = -1
+        }
+    }
 }

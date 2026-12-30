@@ -458,4 +458,26 @@ class LassoTransformMathTest {
         assertEquals(1.0f, tx, 0.001f)
         assertEquals(0.14f, ty, 0.001f)
     }
+
+    @Test
+    fun outsideTapExitGateDefersExitUntilStylusLiftsWithoutDoubleFiring() {
+        val gate = LassoTransformMath.OutsideTapExitGate()
+        assertFalse(gate.pending)
+        assertFalse(gate.onUpOrCancel())
+
+        // Single stylus tap outside selection: armed on DOWN, exits ONLY on UP (never twice)
+        gate.armOnDown(activePointerId = 7)
+        assertTrue(gate.pending)
+        assertFalse(gate.onPointerUp(liftedPointerId = 3)) // unrelated palm pointer lifting does not fire
+        assertTrue(gate.onUpOrCancel())
+        assertFalse(gate.pending)
+        assertFalse(gate.onUpOrCancel())
+
+        // Multi-touch (palm still resting while stylus lifts first via ACTION_POINTER_UP)
+        gate.armOnDown(activePointerId = 9)
+        assertTrue(gate.onPointerUp(liftedPointerId = 9))
+        assertFalse(gate.pending)
+        // Subsequent final ACTION_UP when palm later lifts must NOT double-fire
+        assertFalse(gate.onUpOrCancel())
+    }
 }
