@@ -1115,31 +1115,9 @@ public class PenManager {
         if (imgDiff.getBitmapCacheInvalidated()) {
             clearImageBitmapCache();
         }
-        RectF dirty = shapesChanged ? computeDiffDirtyRect(beforeShapes, targetShapes) : null;
-        DirtyRegionMath.BoundsBox imgBox = imgDiff.getDirtyBounds();
-        if (imgBox != null) {
-            RectF imgRect = new RectF(imgBox.getLeft(), imgBox.getTop(), imgBox.getRight(), imgBox.getBottom());
-            if (dirty == null) {
-                dirty = imgRect;
-            } else {
-                dirty.union(imgRect);
-            }
-        }
-        Bitmap bitmap = getRenderContext().bitmap;
-        RectF screenDirty = (dirty != null) ? panePageRectToScreen(dirty, topPane) : null;
-        if (dirty != null && screenDirty != null && bitmap != null
-                && DirtyRegionMath.shouldUseDirtyRegionRedraw(
-                        screenDirty.width(),
-                        screenDirty.height(),
-                        bitmap.getWidth(),
-                        bitmap.getHeight())) {
-            RectF redrawn = redrawDirtyRegionToBitmap(topPane, dirty);
-            if (redrawn == null) {
-                redrawAllShapesToBitmap();
-            }
-        } else {
-            redrawAllShapesToBitmap();
-        }
+        // Always perform a full crisp page redraw into the offscreen bitmap on Lasso commits so
+        // zero stray stroke caps, arrowheads, or selection remnants can ever linger on the page.
+        redrawAllShapesToBitmap();
         renderToScreenSuppressingIntermediatePost();
         if (shapesChanged) {
             recordHistoryBeforeMutation(beforeShapes);

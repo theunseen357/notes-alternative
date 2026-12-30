@@ -1122,8 +1122,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                         it.printStackTrace()
                         mainHandler.post {
                             hideAndRecyclePanPreview()
-                            runCatching { EpdController.clearTransientUpdate(false) }
-                            runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.REGAL) }
+                            runCatching { EpdController.clearTransientUpdate(true) }
                             resumeAfterToolSwitch()
                         }
                     })
@@ -1212,7 +1211,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
      * Eliminates residual A2 animation ghosting AFTER the floating GPU preview has been hidden
      * and the razor-sharp 300 PPI SurfaceView buffer is exposed:
      *  1. Waits 1 frame so SurfaceFlinger drops the overlay layer first.
-     *  2. Exits transient A2 mode silently (clearTransientUpdate(false)) with zero hardware flash.
+     *  2. Exits transient A2 mode WITH Onyx's hardware post-A2 recovery (clearTransientUpdate(true)).
      *  3. Drives Carta 1200's flashless UpdateMode.REGAL (or UpdateMode.GC if user selected Full Refresh)
      *     on both SurfaceView and View layers so zero ghosting trails remain on white grid paper.
      */
@@ -1250,9 +1249,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                         })
                 }
             } else {
-                // Exit transient A2 silently (refresh = false -> ZERO double-flash!), then drive
-                // ONE flashless Carta 1200 UpdateMode.REGAL pass across SurfaceView and View layers.
-                runCatching { EpdController.clearTransientUpdate(false) }
+                runCatching { EpdController.clearTransientUpdate(true) }
                 penManager.createObservable()
                     .map { pm ->
                         pm.setRawDrawingRenderEnabled(false)
@@ -1615,8 +1612,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                     it.printStackTrace()
                     mainHandler.post {
                         onRestored()
-                        runCatching { EpdController.clearTransientUpdate(false) }
-                        runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.REGAL) }
+                        runCatching { EpdController.clearTransientUpdate(true) }
                     }
                 })
         }
@@ -1666,8 +1662,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                     it.printStackTrace()
                     mainHandler.post {
                         binding.lassoOverlay.finishFloatingDragCleanup()
-                        runCatching { EpdController.clearTransientUpdate(false) }
-                        runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.REGAL) }
+                        runCatching { EpdController.clearTransientUpdate(true) }
                     }
                 })
         }
@@ -5946,8 +5941,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 applyCommittedSplitRatio(finalRatio)
             } else {
                 bar.translationY = 0f
-                runCatching { EpdController.clearTransientUpdate(false) }
-                runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.REGAL) }
+                runCatching { EpdController.clearTransientUpdate(true) }
                 if (!lassoMode && activeDialogCount == 0) {
                     resumeAfterToolSwitch()
                 }
@@ -5994,8 +5988,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
                 }, {
                     it.printStackTrace()
                     mainHandler.post {
-                        runCatching { EpdController.clearTransientUpdate(false) }
-                        runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.REGAL) }
+                        runCatching { EpdController.clearTransientUpdate(true) }
                         if (!lassoMode && activeDialogCount == 0) {
                             resumeAfterToolSwitch()
                         }
@@ -7300,8 +7293,7 @@ class NoteEditorActivity : AppCompatActivity(), EraseLifecycleCallbacks {
         if (event.enable) {
             EpdController.applyTransientUpdate(UpdateMode.ANIMATION_QUALITY)
         } else {
-            EpdController.clearTransientUpdate(false)
-            runCatching { EpdController.invalidate(binding.surfaceViewRoot, UpdateMode.REGAL) }
+            EpdController.clearTransientUpdate(true)
         }
     }
 

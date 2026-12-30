@@ -3083,8 +3083,7 @@ class LassoOverlayView @JvmOverloads constructor(
     }
 
     private fun exitTransientA2Flashless() {
-        runCatching { EpdController.clearTransientUpdate(false) }
-        runCatching { EpdController.invalidate(this, UpdateMode.REGAL) }
+        runCatching { EpdController.clearTransientUpdate(true) }
     }
 
     private fun finishActiveTouchGesture(sx: Float, sy: Float, commit: Boolean) {
