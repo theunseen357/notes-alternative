@@ -61,6 +61,7 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
 
     private val ovalRect = RectF()
     private val triPath = Path()
+    private val wavePath = Path()
 
     val isActive: Boolean
         get() = activeState != null
@@ -101,6 +102,7 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
         val next = AutoShapeRecognizer.updateInteractiveTip(current, pageX, pageY, activeGridSnap)
         val snapChanged = next.snapOrientation != current.snapOrientation ||
             next.isAspectSnapped != current.isAspectSnapped ||
+            next.waveCycles != current.waveCycles ||
             (activeGridSnap != null && (next.endX != current.endX || next.endY != current.endY || next.rx != current.rx || next.ry != current.ry))
         activeState = next
         val now = SystemClock.uptimeMillis()
@@ -216,6 +218,26 @@ class InteractiveShapeOverlayView @JvmOverloads constructor(
                     canvas.drawLine(cx, ovalRect.top, cx, ovalRect.bottom, guideDashPaint)
                     canvas.drawCircle(cx, cy, 5.0f, anchorDotPaint)
                 }
+            }
+
+            AutoShapeRecognizer.RecognizedKind.SINE_WAVE -> {
+                val baseStartX = toScreenX(s.anchorX)
+                val baseEndX = toScreenX(s.endX)
+                val baseY = toScreenY(s.anchorY)
+                // Crisp horizontal dashed baseline axis (like an oscilloscope zero line)
+                canvas.drawLine(baseStartX, baseY, baseEndX, baseY, guideDashPaint)
+
+                val pts = AutoShapeRecognizer.sampleWave(s)
+                if (pts.size >= 2) {
+                    wavePath.rewind()
+                    wavePath.moveTo(toScreenX(pts[0].x), toScreenY(pts[0].y))
+                    for (i in 1 until pts.size) {
+                        wavePath.lineTo(toScreenX(pts[i].x), toScreenY(pts[i].y))
+                    }
+                    canvas.drawPath(wavePath, shapePaint)
+                }
+                canvas.drawCircle(baseStartX, baseY, 4.5f, anchorDotPaint)
+                canvas.drawCircle(baseEndX, toScreenY(s.endY), 4.5f, anchorDotPaint)
             }
         }
     }

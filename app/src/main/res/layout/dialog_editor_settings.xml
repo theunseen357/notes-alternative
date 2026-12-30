@@ -646,7 +646,7 @@
                                                 android:layout_width="wrap_content"
                                                 android:layout_height="wrap_content"
                                                 android:layout_marginTop="1dp"
-                                                android:text="Hold pen still at stroke end to snap geometric shapes"
+                                                android:text="Hold pen still at stroke end to snap shapes and waves"
                                                 android:textColor="@color/eink_muted"
                                                 android:textSize="11sp" />
                                         </LinearLayout>

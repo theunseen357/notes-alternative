@@ -16,7 +16,8 @@ import kotlin.math.sqrt
 
 /**
  * Pure Kotlin geometric auto-shape recognizer for Hold-to-Snap drawing:
- * recognizes Straight Line & Arrow (with ±6° H/V snap), Triangle, Square, Rectangle, Circle, and Ellipse.
+ * recognizes Straight Line & Arrow (with ±6° H/V snap), Triangle, Square, Rectangle, Circle,
+ * Ellipse, and periodic Sine/Cosine Waves.
  */
 object AutoShapeRecognizer {
 
@@ -28,6 +29,7 @@ object AutoShapeRecognizer {
         SQUARE,
         CIRCLE,
         ELLIPSE,
+        SINE_WAVE,
     }
 
     enum class SnapOrientation {
@@ -190,6 +192,13 @@ object AutoShapeRecognizer {
         val points: List<Pt>,
         val arrowTip: Pt? = null,
         val triangleVertices: List<Pt> = emptyList(),
+        val waveStartX: Float = 0f,
+        val waveEndX: Float = 0f,
+        val waveBaselineY: Float = 0f,
+        val waveAmplitude: Float = 0f,
+        val wavePeriodPx: Float = 0f,
+        val wavePhaseRad: Float = 0f,
+        val waveCycles: Float = 0f,
     )
 
     /**
@@ -217,6 +226,9 @@ object AutoShapeRecognizer {
         val grabOffsetY: Float = 0f,
         val isAspectSnapped: Boolean = false,
         val triNormPts: List<Pt> = emptyList(),
+        val wavePhaseRad: Float = 0f,
+        val waveCycles: Float = 0f,
+        val waveInitialTipY: Float = Float.NaN,
     )
 
     fun recognizeInteractive(
@@ -261,6 +273,60 @@ object AutoShapeRecognizer {
                 medianPressure = medianPressure,
                 baseSize = baseSize,
                 baseTimestamp = baseTs,
+            )
+        } else if (recognized.kind == RecognizedKind.SINE_WAVE) {
+            var startX = recognized.waveStartX
+            var baselineY = recognized.waveBaselineY
+            var amplitude = recognized.waveAmplitude.coerceAtLeast(18f)
+            var periodPx = recognized.wavePeriodPx.coerceAtLeast(60f)
+            val cycles = recognized.waveCycles.coerceAtLeast(0.5f)
+            val dir = if (recognized.waveEndX >= recognized.waveStartX) 1f else -1f
+            var endX = recognized.waveEndX
+
+            if (gridSnap != null) {
+                startX = gridSnap.snapX(startX)
+                baselineY = gridSnap.snapY(baselineY)
+                if (gridSnap.stepY > 0f) {
+                    amplitude = snapWaveAmplitudeToGrid(amplitude, gridSnap.stepY)
+                }
+                if (gridSnap.stepX > 0f) {
+                    // Even multiples of stepX place every half-cycle on exact vertical grid lines
+                    // (and multiples of 4*stepX place every quarter-cycle peak on grid intersections).
+                    val twoStep = gridSnap.stepX * 2f
+                    periodPx = (round(periodPx / twoStep).coerceAtLeast(1f) * twoStep)
+                }
+                val candidateEndX = (startX + dir * cycles * periodPx).coerceIn(gridSnap.minX, gridSnap.maxX)
+                if (abs(candidateEndX - startX) >= periodPx * 0.5f) {
+                    endX = candidateEndX
+                }
+            }
+
+            val finalCycles = (abs(endX - startX) / periodPx).coerceAtLeast(0.5f)
+            val endY = evaluateWaveY(
+                baselineY = baselineY,
+                amplitude = amplitude,
+                periodPx = periodPx,
+                phaseRad = recognized.wavePhaseRad,
+                u = abs(endX - startX),
+            )
+            InteractiveShapeState(
+                kind = RecognizedKind.SINE_WAVE,
+                anchorX = startX,
+                anchorY = baselineY,
+                endX = endX,
+                endY = endY,
+                rx = periodPx,
+                ry = amplitude,
+                baseRx = periodPx,
+                baseRy = amplitude,
+                initialTipDist = abs(endX - startX).coerceAtLeast(48f),
+                snapOrientation = SnapOrientation.HORIZONTAL,
+                medianPressure = medianPressure,
+                baseSize = baseSize,
+                baseTimestamp = baseTs,
+                wavePhaseRad = recognized.wavePhaseRad,
+                waveCycles = finalCycles,
+                waveInitialTipY = lastTip.y,
             )
         } else {
             var minX = Float.MAX_VALUE
@@ -508,6 +574,62 @@ object AutoShapeRecognizer {
                     ry = radius,
                 )
             }
+
+            RecognizedKind.SINE_WAVE -> {
+                val periodPx = state.baseRx.coerceAtLeast(60f)
+                val rawDx = tipX - state.anchorX
+                val fallbackDir = if (state.endX >= state.anchorX) 1f else -1f
+                val dir = if (abs(rawDx) >= 12f) {
+                    if (rawDx >= 0f) 1f else -1f
+                } else {
+                    fallbackDir
+                }
+                val rawSpan = abs(rawDx).coerceAtLeast(periodPx * 0.5f)
+                val rawCycles = (rawSpan / periodPx).coerceIn(0.5f, 12.0f)
+                val nearestQuarter = (round(rawCycles * 4f) / 4f).coerceAtLeast(0.5f)
+                val snappedCycles = if (gridSnap != null || abs(rawCycles - nearestQuarter) <= 0.08f) {
+                    nearestQuarter
+                } else {
+                    rawCycles
+                }
+                var endX = state.anchorX + dir * snappedCycles * periodPx
+                if (gridSnap != null) {
+                    endX = endX.coerceIn(gridSnap.minX, gridSnap.maxX)
+                }
+                val finalCycles = (abs(endX - state.anchorX) / periodPx).coerceAtLeast(0.5f)
+
+                // Vertical drag adjusts amplitude smoothly outside a +/- 28 px deadzone around
+                // the initial hold point so horizontal cycle extension keeps amplitude rock-steady.
+                val baseAmp = state.baseRy.coerceAtLeast(18f)
+                val startTipY = if (state.waveInitialTipY.isFinite()) state.waveInitialTipY else state.endY
+                val growDownward = startTipY > state.anchorY + baseAmp * 0.40f
+                val signedDeltaY = if (growDownward) (tipY - startTipY) else (startTipY - tipY)
+                val deadzone = 28f
+                val adjustedAmp = when {
+                    signedDeltaY > deadzone -> baseAmp + (signedDeltaY - deadzone)
+                    signedDeltaY < -deadzone -> baseAmp + (signedDeltaY + deadzone)
+                    else -> baseAmp
+                }.coerceIn(18f, 420f)
+                val finalAmp = if (gridSnap != null && gridSnap.stepY > 0f) {
+                    snapWaveAmplitudeToGrid(adjustedAmp, gridSnap.stepY)
+                } else {
+                    adjustedAmp
+                }
+                val endY = evaluateWaveY(
+                    baselineY = state.anchorY,
+                    amplitude = finalAmp,
+                    periodPx = periodPx,
+                    phaseRad = state.wavePhaseRad,
+                    u = abs(endX - state.anchorX),
+                )
+                state.copy(
+                    endX = endX,
+                    endY = endY,
+                    rx = periodPx,
+                    ry = finalAmp,
+                    waveCycles = finalCycles,
+                )
+            }
         }
     }
 
@@ -561,12 +683,43 @@ object AutoShapeRecognizer {
                 state.rx,
                 state.ry,
             )
+            RecognizedKind.SINE_WAVE -> sampleWave(state)
         }
         val out = TouchPointList()
         pts.forEachIndexed { idx, p ->
             out.add(TouchPoint(p.x, p.y, state.medianPressure, state.baseSize, state.baseTimestamp + idx * 4L))
         }
         return out
+    }
+
+    fun sampleWave(state: InteractiveShapeState): List<Pt> = sampleWave(
+        startX = state.anchorX,
+        endX = state.endX,
+        baselineY = state.anchorY,
+        amplitude = state.ry,
+        periodPx = state.rx,
+        phaseRad = state.wavePhaseRad,
+    )
+
+    private fun evaluateWaveY(
+        baselineY: Float,
+        amplitude: Float,
+        periodPx: Float,
+        phaseRad: Float,
+        u: Float,
+    ): Float {
+        val omega = (2.0 * PI) / periodPx.coerceAtLeast(1f).toDouble()
+        // Android +Y points downward, so subtracting sin() makes +sin(x) rise upward first.
+        return baselineY - (amplitude * sin(omega * u.toDouble() + phaseRad.toDouble())).toFloat()
+    }
+
+    private fun snapWaveAmplitudeToGrid(rawAmplitude: Float, stepY: Float): Float {
+        val halfStep = (stepY * 0.5f).coerceAtLeast(18f)
+        return if (rawAmplitude < stepY * 0.75f) {
+            halfStep
+        } else {
+            (round(rawAmplitude / stepY).coerceAtLeast(1f) * stepY).coerceIn(18f, 420f)
+        }
     }
 
     private fun detectLineSnapOrientation(
@@ -768,6 +921,26 @@ object AutoShapeRecognizer {
         }
 
         // 3. Closed Loop detection (Triangle / Rectangle / Square / Circle / Ellipse)
+        recognizeClosedLoop(trimmed, minX, minY, maxX, maxY, w, h, pathLen, start, end)?.let { return it }
+
+        // 4. Periodic Sinusoidal Wave detection (Sine / Cosine / -Sine / -Cosine)
+        recognizeWave(trimmed, minX, minY, maxX, maxY, w, h)?.let { return it }
+
+        return null
+    }
+
+    private fun recognizeClosedLoop(
+        trimmed: List<Pt>,
+        minX: Float,
+        minY: Float,
+        maxX: Float,
+        maxY: Float,
+        w: Float,
+        h: Float,
+        pathLen: Float,
+        start: Pt,
+        end: Pt,
+    ): RecognitionResult? {
         val maxDim = max(w, h)
         val minDim = min(w, h)
         if (maxDim < 60f || minDim < 36f) return null
@@ -888,6 +1061,408 @@ object AutoShapeRecognizer {
 
         return null
     }
+
+    /**
+     * Recognizes periodic sinusoidal waves (sin, -sin, cos, -cos, and arbitrary phase shifts)
+     * drawn horizontally left-to-right or right-to-left using uniform arc-length resampling,
+     * smoothed extrema validation, and closed-form 3x3 linear least-squares harmonic fitting.
+     */
+    private fun recognizeWave(
+        trimmed: List<Pt>,
+        minX: Float,
+        minY: Float,
+        maxX: Float,
+        maxY: Float,
+        w: Float,
+        h: Float,
+    ): RecognitionResult? {
+        if (trimmed.size < 14) return null
+        val start = trimmed.first()
+        val end = trimmed.last()
+        val rawDx = end.x - start.x
+        val spanX = abs(rawDx)
+        if (spanX < 95f || h < 34f) return null
+        if (spanX < w * 0.88f) return null
+
+        val dir = if (rawDx >= 0f) 1f else -1f
+        var forwardX = 0f
+        var backwardX = 0f
+        var currentBackRun = 0f
+        var maxBackRun = 0f
+        for (i in 1 until trimmed.size) {
+            val stepX = (trimmed[i].x - trimmed[i - 1].x) * dir
+            if (stepX >= 0f) {
+                forwardX += stepX
+                currentBackRun = 0f
+            } else {
+                val back = -stepX
+                backwardX += back
+                currentBackRun += back
+                if (currentBackRun > maxBackRun) maxBackRun = currentBackRun
+            }
+        }
+        if (forwardX <= 0f) return null
+        if (backwardX > forwardX * 0.12f) return null
+        if (maxBackRun > max(24f, spanX * 0.08f)) return null
+
+        val sampled = resampleUniformArcLength(trimmed, WAVE_RESAMPLE_COUNT)
+        val n = sampled.size
+        val us = FloatArray(n) { i -> ((sampled[i].x - start.x) * dir).coerceIn(0f, spanX) }
+        val ys = FloatArray(n) { i -> sampled[i].y }
+        val smoothY = smoothWaveY(ys)
+
+        val prominence = max(14f, h * 0.28f)
+        val interiorExtrema = countInteriorAlternatingExtrema(us, smoothY, spanX, prominence)
+        if (interiorExtrema < 1 || interiorExtrema > 10) return null
+
+        var meanY = 0.0
+        for (y in ys) meanY += y.toDouble()
+        meanY /= n.toDouble()
+        var sst = 0.0
+        for (y in ys) {
+            val d = y.toDouble() - meanY
+            sst += d * d
+        }
+        if (sst <= 1e-3) return null
+
+        var bestCycles = 0.0
+        var bestC = 0.0
+        var bestA = 0.0
+        var bestB = 0.0
+        var bestSse = Double.MAX_VALUE
+
+        fun evalCycles(cycles: Double) {
+            val omega = (2.0 * PI * cycles) / spanX.toDouble()
+            val fit = fitSinusoidLinearLeastSquares(us, ys, omega) ?: return
+            if (fit.sse < bestSse) {
+                bestSse = fit.sse
+                bestCycles = cycles
+                bestC = fit.c
+                bestA = fit.a
+                bestB = fit.b
+            }
+        }
+
+        // Coarse search across 0.80..4.60 cycles (step 0.05) followed by fine 0.005 refinement
+        var cStep = 0.80
+        while (cStep <= 4.6001) {
+            evalCycles(cStep)
+            cStep += 0.05
+        }
+        if (bestSse == Double.MAX_VALUE) return null
+
+        val fineStart = (bestCycles - 0.06).coerceAtLeast(0.78)
+        val fineEnd = (bestCycles + 0.06).coerceAtMost(4.65)
+        var fStep = fineStart
+        while (fStep <= fineEnd + 1e-6) {
+            evalCycles(fStep)
+            fStep += 0.005
+        }
+
+        val cycles = bestCycles.toFloat()
+        val baselineY = bestC.toFloat()
+        val amplitude = hypot(bestA, bestB).toFloat()
+        if (!amplitude.isFinite() || amplitude < 18f) return null
+        if (cycles < 0.82f || cycles > 4.55f) return null
+
+        val wavelength = spanX / cycles
+        if (wavelength < 95f || wavelength < amplitude * 1.35f) return null
+
+        val rms = sqrt(bestSse / n.toDouble()).toFloat()
+        val normRms = rms / amplitude
+        val rSquared = 1.0 - (bestSse / sst)
+        if (normRms > 0.24f || rSquared < 0.84) return null
+
+        // Both upper and lower half-cycles must be substantially present around the fitted baseline
+        val above = baselineY - minY
+        val below = maxY - baselineY
+        if (above < amplitude * 0.58f || below < amplitude * 0.58f) return null
+        if (above > amplitude * 1.55f || below > amplitude * 1.55f) return null
+
+        // Android +Y is downward: y = c + a*cos(w*u) + b*sin(w*u) = y0 - A*sin(w*u + phi)
+        var phase = atan2(-bestA, -bestB)
+        while (phase <= -PI) phase += 2.0 * PI
+        while (phase > PI) phase -= 2.0 * PI
+
+        // Single-interior-extremum guard: allow a true 1-cycle cos(x) / -cos(x) with flat cosine
+        // shoulders at both ends, while rejecting V chevrons, parabolas, and single half-sine arches.
+        if (interiorExtrema == 1) {
+            if (normRms > 0.16f || rSquared < 0.90) return null
+            if (cycles < 0.86f || cycles > 1.20f) return null
+            val symmetry = min(above, below) / max(above, below).coerceAtLeast(1f)
+            if (symmetry < 0.72f) return null
+            if (abs(cos(phase)) > 0.38) return null
+
+            val y00 = sampleYAtFraction(us, smoothY, spanX, 0.00f)
+            val y12 = sampleYAtFraction(us, smoothY, spanX, 0.12f)
+            val y15 = sampleYAtFraction(us, smoothY, spanX, 0.15f)
+            val y35 = sampleYAtFraction(us, smoothY, spanX, 0.35f)
+            val y65 = sampleYAtFraction(us, smoothY, spanX, 0.65f)
+            val y85 = sampleYAtFraction(us, smoothY, spanX, 0.85f)
+            val y88 = sampleYAtFraction(us, smoothY, spanX, 0.88f)
+            val y100 = sampleYAtFraction(us, smoothY, spanX, 1.00f)
+
+            val startEdgeSlope = abs(y12 - y00) / 0.12f
+            val startMidSlope = abs(y35 - y15) / 0.20f
+            val endEdgeSlope = abs(y100 - y88) / 0.12f
+            val endMidSlope = abs(y85 - y65) / 0.20f
+            if (startMidSlope <= 1e-3f || endMidSlope <= 1e-3f) return null
+            if (startEdgeSlope > startMidSlope * 0.78f || endEdgeSlope > endMidSlope * 0.78f) return null
+        }
+
+        // Gently snap phase to canonical sin / cos / -sin / -cos when within +/- 32 deg of a quarter-turn
+        val quarterTurn = PI * 0.5
+        val nearestQuarterTurn = round(phase / quarterTurn) * quarterTurn
+        val snappedPhase = if (abs(phase - nearestQuarterTurn) <= Math.toRadians(32.0)) {
+            var p = nearestQuarterTurn
+            while (p <= -PI) p += 2.0 * PI
+            while (p > PI) p -= 2.0 * PI
+            p.toFloat()
+        } else {
+            phase.toFloat()
+        }
+
+        // Gently snap cycle count to clean quarter-cycles (e.g. 1.0, 1.25, 1.5, 2.0, 2.5, 3.0)
+        val nearestQuarterCycle = (round(cycles * 4f) / 4f).coerceAtLeast(0.75f)
+        val snappedCycles = if (abs(cycles - nearestQuarterCycle) <= 0.11f) nearestQuarterCycle else cycles
+        val periodPx = spanX / snappedCycles
+
+        val wavePoints = sampleWave(
+            startX = start.x,
+            endX = end.x,
+            baselineY = baselineY,
+            amplitude = amplitude,
+            periodPx = periodPx,
+            phaseRad = snappedPhase,
+        )
+        return RecognitionResult(
+            kind = RecognizedKind.SINE_WAVE,
+            points = wavePoints,
+            waveStartX = start.x,
+            waveEndX = end.x,
+            waveBaselineY = baselineY,
+            waveAmplitude = amplitude,
+            wavePeriodPx = periodPx,
+            wavePhaseRad = snappedPhase,
+            waveCycles = snappedCycles,
+        )
+    }
+
+    private data class SinusoidFit(
+        val c: Double,
+        val a: Double,
+        val b: Double,
+        val sse: Double,
+    )
+
+    private fun fitSinusoidLinearLeastSquares(
+        us: FloatArray,
+        ys: FloatArray,
+        omega: Double,
+    ): SinusoidFit? {
+        val n = us.size
+        var sc = 0.0
+        var ss = 0.0
+        var scc = 0.0
+        var sss = 0.0
+        var scs = 0.0
+        var r0 = 0.0
+        var rc = 0.0
+        var rs = 0.0
+        val cosArr = DoubleArray(n)
+        val sinArr = DoubleArray(n)
+
+        for (i in 0 until n) {
+            val theta = omega * us[i].toDouble()
+            val cVal = cos(theta)
+            val sVal = sin(theta)
+            val yVal = ys[i].toDouble()
+            cosArr[i] = cVal
+            sinArr[i] = sVal
+            sc += cVal
+            ss += sVal
+            scc += cVal * cVal
+            sss += sVal * sVal
+            scs += cVal * sVal
+            r0 += yVal
+            rc += yVal * cVal
+            rs += yVal * sVal
+        }
+
+        // Solve symmetric 3x3 system:
+        // [ n   sc   ss  ] [ c ]   [ r0 ]
+        // [ sc  scc  scs ] [ a ] = [ rc ]
+        // [ ss  scs  sss ] [ b ]   [ rs ]
+        val m00 = n.toDouble()
+        val c00 = scc * sss - scs * scs
+        val c01 = -(sc * sss - scs * ss)
+        val c02 = sc * scs - scc * ss
+        val det = m00 * c00 + sc * c01 + ss * c02
+        if (abs(det) < 1e-6) return null
+
+        val c11 = m00 * sss - ss * ss
+        val c12 = -(m00 * scs - sc * ss)
+        val c22 = m00 * scc - sc * sc
+
+        val c = (c00 * r0 + c01 * rc + c02 * rs) / det
+        val a = (c01 * r0 + c11 * rc + c12 * rs) / det
+        val b = (c02 * r0 + c12 * rc + c22 * rs) / det
+
+        var sse = 0.0
+        for (i in 0 until n) {
+            val pred = c + a * cosArr[i] + b * sinArr[i]
+            val err = ys[i].toDouble() - pred
+            sse += err * err
+        }
+        return SinusoidFit(c = c, a = a, b = b, sse = sse)
+    }
+
+    private fun resampleUniformArcLength(points: List<Pt>, count: Int): Array<Pt> {
+        val m = points.size
+        val cumLen = FloatArray(m)
+        for (i in 1 until m) {
+            cumLen[i] = cumLen[i - 1] + hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)
+        }
+        val totalLen = cumLen[m - 1]
+        if (totalLen <= 1e-4f) {
+            return Array(count) { points.first() }
+        }
+        val out = Array(count) { points.first() }
+        out[count - 1] = points.last()
+        var segIdx = 0
+        for (k in 1 until count - 1) {
+            val target = totalLen * (k.toFloat() / (count - 1).toFloat())
+            while (segIdx < m - 2 && cumLen[segIdx + 1] < target) {
+                segIdx++
+            }
+            val segLen = (cumLen[segIdx + 1] - cumLen[segIdx]).coerceAtLeast(1e-5f)
+            val frac = ((target - cumLen[segIdx]) / segLen).coerceIn(0f, 1f)
+            val p0 = points[segIdx]
+            val p1 = points[segIdx + 1]
+            out[k] = Pt(p0.x + (p1.x - p0.x) * frac, p0.y + (p1.y - p0.y) * frac)
+        }
+        return out
+    }
+
+    private fun smoothWaveY(ys: FloatArray): FloatArray {
+        val n = ys.size
+        if (n < 5) return ys.copyOf()
+        val pass1 = FloatArray(n)
+        pass1[0] = ys[0]
+        pass1[n - 1] = ys[n - 1]
+        for (i in 1 until n - 1) {
+            pass1[i] = 0.25f * ys[i - 1] + 0.50f * ys[i] + 0.25f * ys[i + 1]
+        }
+        val pass2 = FloatArray(n)
+        pass2[0] = pass1[0]
+        pass2[n - 1] = pass1[n - 1]
+        for (i in 1 until n - 1) {
+            pass2[i] = 0.25f * pass1[i - 1] + 0.50f * pass1[i] + 0.25f * pass1[i + 1]
+        }
+        return pass2
+    }
+
+    private fun countInteriorAlternatingExtrema(
+        us: FloatArray,
+        ys: FloatArray,
+        spanX: Float,
+        prominence: Float,
+    ): Int {
+        val n = ys.size
+        if (n < 6) return 0
+        val marginLow = spanX * 0.06f
+        val marginHigh = spanX * 0.94f
+        var dir = 0 // 0 = undetermined, +1 = climbing (looking for max), -1 = descending (looking for min)
+        var minVal = ys[0]
+        var maxVal = ys[0]
+        var extremumVal = ys[0]
+        var extremumU = us[0]
+        var count = 0
+
+        for (i in 1 until n) {
+            val y = ys[i]
+            val u = us[i]
+            when (dir) {
+                0 -> {
+                    if (y < minVal) minVal = y
+                    if (y > maxVal) maxVal = y
+                    if (y >= minVal + prominence) {
+                        dir = 1
+                        extremumVal = y
+                        extremumU = u
+                    } else if (y <= maxVal - prominence) {
+                        dir = -1
+                        extremumVal = y
+                        extremumU = u
+                    }
+                }
+                1 -> {
+                    if (y > extremumVal) {
+                        extremumVal = y
+                        extremumU = u
+                    } else if (y <= extremumVal - prominence) {
+                        if (extremumU in marginLow..marginHigh) count++
+                        dir = -1
+                        extremumVal = y
+                        extremumU = u
+                    }
+                }
+                -1 -> {
+                    if (y < extremumVal) {
+                        extremumVal = y
+                        extremumU = u
+                    } else if (y >= extremumVal + prominence) {
+                        if (extremumU in marginLow..marginHigh) count++
+                        dir = 1
+                        extremumVal = y
+                        extremumU = u
+                    }
+                }
+            }
+        }
+        return count
+    }
+
+    private fun sampleYAtFraction(
+        us: FloatArray,
+        ys: FloatArray,
+        spanX: Float,
+        fraction: Float,
+    ): Float {
+        val targetU = (spanX * fraction).coerceIn(0f, spanX)
+        if (targetU <= us.first()) return ys.first()
+        if (targetU >= us.last()) return ys.last()
+        for (i in 1 until us.size) {
+            if (us[i] >= targetU) {
+                val denom = (us[i] - us[i - 1]).coerceAtLeast(1e-4f)
+                val t = ((targetU - us[i - 1]) / denom).coerceIn(0f, 1f)
+                return ys[i - 1] + (ys[i] - ys[i - 1]) * t
+            }
+        }
+        return ys.last()
+    }
+
+    private fun sampleWave(
+        startX: Float,
+        endX: Float,
+        baselineY: Float,
+        amplitude: Float,
+        periodPx: Float,
+        phaseRad: Float,
+    ): List<Pt> {
+        val span = abs(endX - startX).coerceAtLeast(1f)
+        val cycles = span / periodPx.coerceAtLeast(1f)
+        val steps = max((cycles * 40f).toInt(), (span / 5f).toInt()).coerceIn(32, 360)
+        return (0..steps).map { i ->
+            val t = i.toFloat() / steps.toFloat()
+            val x = startX + (endX - startX) * t
+            val u = span * t
+            val y = evaluateWaveY(baselineY, amplitude, periodPx, phaseRad, u)
+            Pt(x, y)
+        }
+    }
+
+    private const val WAVE_RESAMPLE_COUNT = 96
 
     private fun recognizeArrow(trimmed: List<Pt>): RecognitionResult? {
         if (trimmed.size < 8) return null

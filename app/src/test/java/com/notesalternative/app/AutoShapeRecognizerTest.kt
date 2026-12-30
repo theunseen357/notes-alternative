@@ -401,6 +401,214 @@ class AutoShapeRecognizerTest {
         assertFalse(AutoShapeRecognizer.isClosedOvalPoints(halfArc))
     }
 
+    @Test
+    fun recognizesHandDrawnSinAndNegativeSinWaves() {
+        // 1 full cycle of sin(x) with natural hand wobble + 2-degree tilt + trailing dwell
+        val sinPts = mutableListOf<Pt>()
+        val baseline = 500f
+        val amp = 90f
+        val span = 320f
+        for (i in 0..72) {
+            val t = i / 72f
+            val u = t * span
+            val wobble = sin(i * 1.9).toFloat() * 4.5f
+            val tilt = t * 10f
+            // Android Y-down: +sin(x) rises upward first (smaller Y)
+            sinPts += Pt(120f + u, baseline - amp * sin(2.0 * PI * t).toFloat() + wobble + tilt)
+        }
+        repeat(10) { sinPts += Pt(440f, baseline + 10f) }
+
+        val res = AutoShapeRecognizer.recognize(sinPts)
+        assertNotNull(res)
+        assertEquals(RecognizedKind.SINE_WAVE, res!!.kind)
+        assertEquals(0f, res.wavePhaseRad, 0.05f)
+        assertEquals(1.0f, res.waveCycles, 0.05f)
+        assertEquals(amp, res.waveAmplitude, 15f)
+        assertTrue(res.points.size >= 40)
+        // First peak should be UP (smaller Y than baseline)
+        assertTrue(res.points[res.points.size / 4].y < res.waveBaselineY - 60f)
+
+        // 2.5 cycles of -sin(x) (goes DOWN first)
+        val negSinPts = (0..120).map { i ->
+            val t = i / 120f
+            val u = t * 700f
+            Pt(100f + u, 600f + 75f * sin(2.0 * PI * 2.5 * t).toFloat())
+        }
+        val negRes = AutoShapeRecognizer.recognize(negSinPts)
+        assertNotNull(negRes)
+        assertEquals(RecognizedKind.SINE_WAVE, negRes!!.kind)
+        assertEquals(PI.toFloat(), abs(negRes.wavePhaseRad), 0.05f)
+        assertEquals(2.5f, negRes.waveCycles, 0.05f)
+    }
+
+    @Test
+    fun recognizesCosAndNegativeCosWavesIncludingSingleCycle() {
+        // 1 full cycle of cos(x): starts at TOP peak -> bottom trough -> top peak
+        val cos1 = (0..80).map { i ->
+            val t = i / 80f
+            val wobble = sin(i * 2.3).toFloat() * 3.0f
+            Pt(150f + t * 340f, 480f - 85f * cos(2.0 * PI * t).toFloat() + wobble)
+        }
+        val res1 = AutoShapeRecognizer.recognize(cos1)
+        assertNotNull(res1)
+        assertEquals(RecognizedKind.SINE_WAVE, res1!!.kind)
+        assertEquals((PI * 0.5).toFloat(), res1.wavePhaseRad, 0.05f)
+        assertEquals(1.0f, res1.waveCycles, 0.05f)
+        // Starts at top peak (y < baseline)
+        assertTrue(res1.points.first().y < res1.waveBaselineY - 65f)
+
+        // 2 full cycles of -cos(x): starts at BOTTOM trough
+        val negCos2 = (0..110).map { i ->
+            val t = i / 110f
+            Pt(100f + t * 560f, 700f + 80f * cos(2.0 * PI * 2.0 * t).toFloat())
+        }
+        val res2 = AutoShapeRecognizer.recognize(negCos2)
+        assertNotNull(res2)
+        assertEquals(RecognizedKind.SINE_WAVE, res2!!.kind)
+        assertEquals((-PI * 0.5).toFloat(), res2.wavePhaseRad, 0.05f)
+        assertEquals(2.0f, res2.waveCycles, 0.05f)
+        // Starts at bottom trough (y > baseline)
+        assertTrue(res2.points.first().y > res2.waveBaselineY + 60f)
+    }
+
+    @Test
+    fun recognizesRightToLeftAndPhaseShiftedWaves() {
+        // Drawn right-to-left (x: 680 -> 200)
+        val rtlPts = (0..90).map { i ->
+            val t = i / 90f
+            Pt(680f - t * 480f, 420f - 70f * sin(2.0 * PI * 2.0 * t).toFloat())
+        }
+        val rtlRes = AutoShapeRecognizer.recognize(rtlPts)
+        assertNotNull(rtlRes)
+        assertEquals(RecognizedKind.SINE_WAVE, rtlRes!!.kind)
+        assertTrue(rtlRes.waveEndX < rtlRes.waveStartX)
+        assertEquals(2.0f, rtlRes.waveCycles, 0.05f)
+
+        // Deliberate 45-degree phase shift (outside +/-32 deg canonical snap window)
+        val phase45 = Math.toRadians(45.0)
+        val shiftedPts = (0..100).map { i ->
+            val t = i / 100f
+            Pt(100f + t * 520f, 500f - 80f * sin(2.0 * PI * 2.0 * t + phase45).toFloat())
+        }
+        val shiftedRes = AutoShapeRecognizer.recognize(shiftedPts)
+        assertNotNull(shiftedRes)
+        assertEquals(RecognizedKind.SINE_WAVE, shiftedRes!!.kind)
+        assertEquals(phase45.toFloat(), shiftedRes.wavePhaseRad, 0.12f)
+    }
+
+    @Test
+    fun rejectsSingleArchParabolaVChevronAndIrregularHandwritingAsWave() {
+        // 1. Half-sine arch (0.5 cycle) -> must NOT snap to cosine
+        val arch = (0..50).map { i ->
+            val t = i / 50f
+            Pt(120f + t * 320f, 420f - 110f * sin(PI * t).toFloat())
+        }
+        assertNull(AutoShapeRecognizer.recognize(arch))
+
+        // 2. Parabola U-bowl -> must NOT snap to cosine
+        val parabola = (0..50).map { i ->
+            val t = i / 50f
+            val u = 2f * t - 1f
+            Pt(120f + t * 320f, 300f + 130f * (1f - u * u))
+        }
+        assertNull(AutoShapeRecognizer.recognize(parabola))
+
+        // 3. Sharp V chevron -> must NOT snap to cosine
+        val vShape = mutableListOf<Pt>()
+        for (i in 0..25) vShape += Pt(120f + i * 6f, 260f + i * 6f)
+        for (i in 1..25) vShape += Pt(270f + i * 6f, 410f - i * 6f)
+        assertNull(AutoShapeRecognizer.recognize(vShape))
+
+        // 4. Irregular jagged handwriting scribble (uneven peaks & spacing) -> must return null
+        val jagged = listOf(
+            Pt(100f, 400f), Pt(125f, 310f), Pt(148f, 420f), Pt(190f, 370f),
+            Pt(210f, 455f), Pt(235f, 290f), Pt(295f, 395f), Pt(320f, 355f),
+            Pt(375f, 460f), Pt(420f, 340f), Pt(460f, 410f), Pt(510f, 380f),
+        )
+        val denseJagged = mutableListOf<Pt>()
+        for (i in 0 until jagged.lastIndex) {
+            val a = jagged[i]
+            val b = jagged[i + 1]
+            for (s in 0..4) {
+                val f = s / 5f
+                denseJagged += Pt(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
+            }
+        }
+        denseJagged += jagged.last()
+        assertNull(AutoShapeRecognizer.recognize(denseJagged))
+
+        // 5. Cursive looping handwriting (backtracks horizontally) -> must return null
+        val cursiveLoops = (0..90).map { i ->
+            val a = i * 0.28
+            Pt(120f + i * 4.5f - 36f * cos(a).toFloat(), 400f - 65f * sin(a).toFloat())
+        }
+        assertNull(AutoShapeRecognizer.recognize(cursiveLoops))
+    }
+
+    @Test
+    fun interactiveWaveSupportsGridSnapHorizontalCycleExtensionAndVerticalAmplitudeDrag() {
+        val grid = AutoShapeRecognizer.buildGridSnapSpec(
+            1754,
+            2480,
+            com.notesalternative.app.model.PageTemplate.MEDIUM_GRID,
+        )!!
+        val startX = grid.originX + 2f * grid.stepX + 8f
+        val baselineY = grid.originY + 8f * grid.stepY - 6f
+        val period = grid.stepX * 4f + 7f
+        val amp = grid.stepY * 2f + 5f
+
+        val tpl = com.onyx.android.sdk.pen.data.TouchPointList()
+        for (i in 0..72) {
+            val t = i / 72f
+            val x = startX + t * period
+            val y = baselineY - amp * sin(2.0 * PI * t).toFloat()
+            tpl.add(com.onyx.android.sdk.data.note.TouchPoint(x, y, 0.5f, 1.0f, 1000L + i * 5L))
+        }
+
+        val live = AutoShapeRecognizer.recognizeInteractive(tpl, grid)
+        assertNotNull(live)
+        assertEquals(RecognizedKind.SINE_WAVE, live!!.kind)
+        // Baseline, startX, amplitude, and wavelength snap cleanly to MEDIUM_GRID
+        assertEquals(grid.originX + 2f * grid.stepX, live.anchorX, 0.01f)
+        assertEquals(grid.originY + 8f * grid.stepY, live.anchorY, 0.01f)
+        assertEquals(grid.stepY * 2f, live.ry, 0.01f)
+        assertEquals(grid.stepX * 4f, live.rx, 0.01f)
+        assertEquals(1.0f, live.waveCycles, 0.01f)
+
+        // Drag right by 1 extra wavelength with small +/-12px vertical hand drift:
+        // must extend to 2.0 cycles while keeping amplitude rock-steady!
+        val extended = AutoShapeRecognizer.updateInteractiveTip(
+            live,
+            live.anchorX + live.rx * 2.0f + 5f,
+            live.waveInitialTipY + 12f,
+            grid,
+        )
+        assertEquals(2.0f, extended.waveCycles, 0.01f)
+        assertEquals(live.ry, extended.ry, 0.01f)
+
+        // Drag clearly upward outside the 28px deadzone -> grows amplitude by grid row steps
+        val taller = AutoShapeRecognizer.updateInteractiveTip(
+            live,
+            live.anchorX + live.rx * 2.0f,
+            live.waveInitialTipY - 28f - grid.stepY,
+            grid,
+        )
+        assertEquals(grid.stepY * 3f, taller.ry, 0.01f)
+
+        val built = AutoShapeRecognizer.buildTouchPoints(taller)
+        assertTrue(built.size() >= 60)
+
+        // Confirm clean 1-cycle & 2-cycle sine waves do NOT trigger Scribble-to-Erase
+        val wave2D = (0..80).map { i ->
+            val t = i / 80f
+            com.notesalternative.app.model.ScribbleToEraseDetector.Point2D(
+                100f + t * 520f,
+                400f - 80f * sin(2.0 * PI * 2.0 * t).toFloat(),
+            )
+        }
+        assertFalse(com.notesalternative.app.model.ScribbleToEraseDetector.isScribbleGesture(wave2D))
+    }
+
     private fun sampleTriangleStroke(v0: Pt, v1: Pt, v2: Pt): List<Pt> {
         val out = mutableListOf<Pt>()
         fun edge(a: Pt, b: Pt) {
