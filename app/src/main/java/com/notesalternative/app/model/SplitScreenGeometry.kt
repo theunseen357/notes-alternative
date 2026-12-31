@@ -79,4 +79,47 @@ object SplitScreenGeometry {
         val botPct = 100 - topPct
         return "$topPct% / $botPct%"
     }
+
+    /**
+     * Picks the most useful complementary page when splitting the SAME notebook into Top + Bottom
+     * panes: if the user is on Page 1 (`0`), opens Page 2 (`1`) on top; if the user is working on
+     * any later page (`>= 1`), opens Page 1 (`0`, typically formula sheet / problem statement) on top.
+     */
+    @JvmStatic
+    fun pickComplementaryPageIndex(currentPageIdx: Int, pageCount: Int): Int {
+        if (pageCount <= 1) return 0
+        val clampedCur = currentPageIdx.coerceIn(0, pageCount - 1)
+        return if (clampedCur == 0) 1 else 0
+    }
+
+    /**
+     * Keeps the top split pane pointing at the exact same underlying page after a new page is
+     * inserted into the same notebook at [insertedAtIdx].
+     */
+    @JvmStatic
+    fun adjustSplitIndexAfterInsert(splitPageIdx: Int, insertedAtIdx: Int, newPageCount: Int): Int {
+        if (newPageCount <= 0) return 0
+        val shifted = if (insertedAtIdx <= splitPageIdx) splitPageIdx + 1 else splitPageIdx
+        return shifted.coerceIn(0, newPageCount - 1)
+    }
+
+    /**
+     * Keeps the top split pane index valid after a page at [deletedIdx] is removed from the same notebook.
+     */
+    @JvmStatic
+    fun adjustSplitIndexAfterDelete(splitPageIdx: Int, deletedIdx: Int, newPageCount: Int): Int {
+        if (newPageCount <= 0) return 0
+        val shifted = if (deletedIdx < splitPageIdx) splitPageIdx - 1 else splitPageIdx
+        return shifted.coerceIn(0, newPageCount - 1)
+    }
+
+    /**
+     * Formats the top or bottom split pane title so same-notebook splits clearly distinguish both panes.
+     */
+    @JvmStatic
+    fun formatPaneTitle(title: String, sameNotebookSplit: Boolean, isTopPane: Boolean): String {
+        val clean = title.ifBlank { "Untitled" }
+        if (!sameNotebookSplit) return clean
+        return if (isTopPane) "$clean  \u2022  Top" else "$clean  \u2022  Bottom"
+    }
 }

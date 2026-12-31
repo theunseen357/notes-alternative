@@ -49,6 +49,7 @@ import com.notesalternative.app.model.PageTemplate
 import com.notesalternative.app.model.PdfExportPageSelection
 import com.notesalternative.app.model.PdfExportQuality
 import com.notesalternative.app.model.PenSlot
+import com.notesalternative.app.model.QuickTableGenerator
 import com.notesalternative.app.model.StorageStatsFormatter
 import com.notesalternative.app.model.ToolbarConfig
 import com.notesalternative.app.pen.data.ShapeFactory
@@ -4669,6 +4670,406 @@ object EditorialSheetHelper {
             finishDismiss()
             dialog.dismiss()
         }
+        return dialog
+    }
+
+    /**
+     * Builds a crisp monochrome Quick Table configuration sheet with live vector preview,
+     * quick presets (including Truth Table & K-Map), Rows/Columns steppers, Header Rule toggle,
+     * and Snap-to-Grid toggle for 300 PPI E-Ink.
+     */
+    fun buildQuickTableSheetDialog(
+        activity: Activity,
+        initialSpec: QuickTableGenerator.TableSpec,
+        gridAvailable: Boolean,
+        gridLabel: String? = null,
+        onInsert: (QuickTableGenerator.TableSpec) -> Unit,
+    ): AlertDialog {
+        val dp = activity.resources.displayMetrics.density
+        val black = ContextCompat.getColor(activity, R.color.black)
+        val white = ContextCompat.getColor(activity, R.color.white)
+        val muted = ContextCompat.getColor(activity, R.color.eink_muted)
+
+        var rows = initialSpec.rows.coerceIn(QuickTableGenerator.MIN_ROWS, QuickTableGenerator.MAX_ROWS)
+        var cols = initialSpec.cols.coerceIn(QuickTableGenerator.MIN_COLS, QuickTableGenerator.MAX_COLS)
+        var headerRow = initialSpec.headerRow
+        var snapToGrid = initialSpec.snapToGrid && gridAvailable
+
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_editorial_sheet)
+        }
+
+        val dialogHolder = arrayOfNulls<AlertDialog>(1)
+        val header = buildSheetHeader(
+            activity = activity,
+            title = "Insert Quick Table",
+            subtitle = "Crisp vector grid — inserted preselected in Lasso to move or resize",
+            closeText = "Cancel",
+            onClose = { dialogHolder[0]?.dismiss() },
+        )
+        root.addView(header.first)
+        root.addView(buildDivider(activity))
+
+        val body = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            val padH = (20 * dp).toInt()
+            val padV = (14 * dp).toInt()
+            setPadding(padH, padV, padH, padV)
+        }
+
+        // 1. Live Monochrome Table Preview Canvas
+        val previewCanvas = object : View(activity) {
+            private val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.BLACK
+                style = Paint.Style.STROKE
+                strokeWidth = 1.6f * dp
+            }
+            private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.BLACK
+                style = Paint.Style.STROKE
+                strokeWidth = 1.2f * dp
+            }
+            private val headerFillPaint = Paint().apply {
+                color = 0xFFEAEAEA.toInt()
+                style = Paint.Style.FILL
+            }
+
+            override fun onDraw(canvas: Canvas) {
+                super.onDraw(canvas)
+                val padX = 22f * dp
+                val padY = 14f * dp
+                val availW = (width - padX * 2f).coerceAtLeast(40f)
+                val availH = (height - padY * 2f).coerceAtLeast(40f)
+
+                val targetAspect = (cols.toFloat() * 1.45f) / rows.toFloat().coerceAtLeast(1f)
+                var boxW = availW
+                var boxH = boxW / targetAspect
+                if (boxH > availH) {
+                    boxH = availH
+                    boxW = (boxH * targetAspect).coerceAtMost(availW)
+                }
+                val left = (width - boxW) * 0.5f
+                val top = (height - boxH) * 0.5f
+                val right = left + boxW
+                val bottom = top + boxH
+                val cellW = boxW / cols.toFloat()
+                val cellH = boxH / rows.toFloat()
+
+                if (headerRow && rows >= 2) {
+                    canvas.drawRect(left, top, right, top + cellH, headerFillPaint)
+                }
+
+                // Inner vertical lines
+                for (c in 1 until cols) {
+                    val x = left + c * cellW
+                    canvas.drawLine(x, top, x, bottom, linePaint)
+                }
+                // Inner horizontal lines
+                for (r in 1 until rows) {
+                    val y = top + r * cellH
+                    canvas.drawLine(left, y, right, y, linePaint)
+                }
+                // Header double-rule accent
+                if (headerRow && rows >= 2) {
+                    val accentY = top + cellH + (3f * dp).coerceAtMost(cellH * 0.22f)
+                    canvas.drawLine(left, accentY, right, accentY, linePaint)
+                }
+                // Crisp outer border
+                canvas.drawRect(left, top, right, bottom, framePaint)
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (118 * dp).toInt(),
+            )
+            setBackgroundResource(R.drawable.bg_editorial_tile)
+        }
+        body.addView(previewCanvas)
+
+        // 2. Quick Preset Pills Row
+        val presetLabel = TextView(activity).apply {
+            text = "PRESETS"
+            textSize = 10.5f
+            setTypeface(null, Typeface.BOLD)
+            letterSpacing = 0.08f
+            setTextColor(muted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (12 * dp).toInt() }
+        }
+        body.addView(presetLabel)
+
+        val presetsRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (6 * dp).toInt() }
+        }
+        val presetViews = mutableListOf<Pair<QuickTableGenerator.TablePreset, TextView>>()
+
+        // Forward declaration holder for UI refresh
+        lateinit var syncAll: () -> Unit
+
+        QuickTableGenerator.PRESETS.forEachIndexed { idx, preset ->
+            val pill = TextView(activity).apply {
+                text = preset.label
+                textSize = 11.5f
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding((8 * dp).toInt(), (7 * dp).toInt(), (8 * dp).toInt(), (7 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1f,
+                ).apply {
+                    if (idx > 0) marginStart = (6 * dp).toInt()
+                }
+                setOnClickListener {
+                    rows = preset.rows
+                    cols = preset.cols
+                    headerRow = preset.headerRow
+                    syncAll()
+                }
+            }
+            presetViews += preset to pill
+            presetsRow.addView(pill)
+        }
+        body.addView(presetsRow)
+
+        // 3. Rows & Columns Steppers Side-by-Side
+        val steppersRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (14 * dp).toInt() }
+        }
+
+        fun buildStepperCard(
+            label: String,
+            marginStartPx: Int,
+            onMinus: () -> Unit,
+            onPlus: () -> Unit,
+        ): Triple<LinearLayout, TextView, Pair<TextView, TextView>> {
+            val card = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundResource(R.drawable.bg_editorial_tile)
+                val p = (12 * dp).toInt()
+                setPadding(p, (10 * dp).toInt(), p, (10 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1f,
+                ).apply { this.marginStart = marginStartPx }
+            }
+            val titleTv = TextView(activity).apply {
+                text = label
+                textSize = 11f
+                setTypeface(null, Typeface.BOLD)
+                letterSpacing = 0.06f
+                setTextColor(muted)
+                gravity = Gravity.CENTER
+            }
+            card.addView(titleTv)
+
+            val ctrlRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = (8 * dp).toInt() }
+            }
+            val btnMinus = TextView(activity).apply {
+                text = "\u2212"
+                textSize = 18f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(black)
+                gravity = Gravity.CENTER
+                setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+                layoutParams = LinearLayout.LayoutParams((42 * dp).toInt(), (36 * dp).toInt())
+                setOnClickListener { onMinus() }
+            }
+            val valueTv = TextView(activity).apply {
+                textSize = 19f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(black)
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val btnPlus = TextView(activity).apply {
+                text = "+"
+                textSize = 18f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(black)
+                gravity = Gravity.CENTER
+                setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+                layoutParams = LinearLayout.LayoutParams((42 * dp).toInt(), (36 * dp).toInt())
+                setOnClickListener { onPlus() }
+            }
+            ctrlRow.addView(btnMinus)
+            ctrlRow.addView(valueTv)
+            ctrlRow.addView(btnPlus)
+            card.addView(ctrlRow)
+            return Triple(card, valueTv, btnMinus to btnPlus)
+        }
+
+        val (rowsCard, rowsValueTv, rowsBtns) = buildStepperCard(
+            label = "ROWS",
+            marginStartPx = 0,
+            onMinus = {
+                if (rows > QuickTableGenerator.MIN_ROWS) {
+                    rows--
+                    syncAll()
+                }
+            },
+            onPlus = {
+                if (rows < QuickTableGenerator.MAX_ROWS) {
+                    rows++
+                    syncAll()
+                }
+            },
+        )
+        val (colsCard, colsValueTv, colsBtns) = buildStepperCard(
+            label = "COLUMNS",
+            marginStartPx = (10 * dp).toInt(),
+            onMinus = {
+                if (cols > QuickTableGenerator.MIN_COLS) {
+                    cols--
+                    syncAll()
+                }
+            },
+            onPlus = {
+                if (cols < QuickTableGenerator.MAX_COLS) {
+                    cols++
+                    syncAll()
+                }
+            },
+        )
+        steppersRow.addView(rowsCard)
+        steppersRow.addView(colsCard)
+        body.addView(steppersRow)
+
+        // 4. Options Row (Header Double-Rule + Snap to Paper Grid)
+        val optionsRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (10 * dp).toInt() }
+        }
+
+        val btnHeaderToggle = TextView(activity).apply {
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding((10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                headerRow = !headerRow
+                syncAll()
+            }
+        }
+        val btnGridSnapToggle = TextView(activity).apply {
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding((10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = (10 * dp).toInt()
+            }
+            setOnClickListener {
+                if (gridAvailable) {
+                    snapToGrid = !snapToGrid
+                    syncAll()
+                }
+            }
+        }
+        optionsRow.addView(btnHeaderToggle)
+        optionsRow.addView(btnGridSnapToggle)
+        body.addView(optionsRow)
+
+        // 5. Primary CTA
+        val insertBtn = TextView(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (44 * dp).toInt(),
+            ).apply { topMargin = (14 * dp).toInt() }
+            gravity = Gravity.CENTER
+            setBackgroundResource(R.drawable.bg_island_active)
+            setTextColor(white)
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setOnClickListener {
+                val chosen = QuickTableGenerator.TableSpec(
+                    rows = rows,
+                    cols = cols,
+                    headerRow = headerRow,
+                    snapToGrid = snapToGrid && gridAvailable,
+                ).normalized()
+                dialogHolder[0]?.dismiss()
+                onInsert(chosen)
+            }
+        }
+        body.addView(insertBtn)
+        root.addView(body)
+
+        syncAll = {
+            rowsValueTv.text = rows.toString()
+            colsValueTv.text = cols.toString()
+            rowsBtns.first.alpha = if (rows > QuickTableGenerator.MIN_ROWS) 1f else 0.35f
+            rowsBtns.second.alpha = if (rows < QuickTableGenerator.MAX_ROWS) 1f else 0.35f
+            colsBtns.first.alpha = if (cols > QuickTableGenerator.MIN_COLS) 1f else 0.35f
+            colsBtns.second.alpha = if (cols < QuickTableGenerator.MAX_COLS) 1f else 0.35f
+
+            for ((preset, pill) in presetViews) {
+                val active = preset.rows == rows && preset.cols == cols && preset.headerRow == headerRow
+                pill.setBackgroundResource(if (active) R.drawable.bg_island_active else R.drawable.bg_editorial_pill_btn)
+                pill.setTextColor(if (active) white else black)
+            }
+
+            val headerEffective = headerRow && rows >= 2
+            btnHeaderToggle.text = if (rows < 2) {
+                "Header Rule: N/A"
+            } else if (headerEffective) {
+                "Header Rule: ON"
+            } else {
+                "Header Rule: OFF"
+            }
+            btnHeaderToggle.alpha = if (rows >= 2) 1f else 0.45f
+            btnHeaderToggle.setBackgroundResource(
+                if (headerEffective) R.drawable.bg_island_active else R.drawable.bg_editorial_pill_btn,
+            )
+            btnHeaderToggle.setTextColor(if (headerEffective) white else black)
+
+            if (gridAvailable) {
+                val tag = gridLabel?.takeIf { it.isNotBlank() } ?: "Grid"
+                btnGridSnapToggle.text = if (snapToGrid) "Snap to $tag: ON" else "Snap to $tag: OFF"
+                btnGridSnapToggle.alpha = 1f
+                btnGridSnapToggle.setBackgroundResource(
+                    if (snapToGrid) R.drawable.bg_island_active else R.drawable.bg_editorial_pill_btn,
+                )
+                btnGridSnapToggle.setTextColor(if (snapToGrid) white else black)
+            } else {
+                btnGridSnapToggle.text = "Snap to Grid: Blank"
+                btnGridSnapToggle.alpha = 0.45f
+                btnGridSnapToggle.setBackgroundResource(R.drawable.bg_editorial_pill_btn)
+                btnGridSnapToggle.setTextColor(muted)
+            }
+
+            insertBtn.text = "Insert Table ($rows \u00D7 $cols)"
+            previewCanvas.invalidate()
+            invalidateSheetOnEink(root)
+        }
+
+        syncAll()
+        val dialog = createSheetDialog(activity, root, maxWidthDp = 540)
+        dialogHolder[0] = dialog
         return dialog
     }
 }

@@ -558,6 +558,28 @@ public class PenManager {
     }
 
     /**
+     * Atomically commits a batch of generated shapes (e.g., Quick Table vector grid) as a single
+     * Undo history step, redraws the crisp 300 PPI page bitmap offscreen, pauses raw input, and
+     * returns the live shapes snapshot so all new strokes can be preselected together in Lasso.
+     */
+    @WorkerThread
+    public List<Shape> commitShapesBatchForLasso(@NonNull List<Shape> newShapes) {
+        List<Shape> targetList = getDrawShape();
+        List<Shape> before = new ArrayList<>(targetList);
+        if (!newShapes.isEmpty()) {
+            targetList.addAll(newShapes);
+        }
+        setRawDrawingRenderEnabled(false);
+        setRawInputReaderEnable(false);
+        getRenderContext().eraseArgs = null;
+        redrawAllShapesToBitmap();
+        if (!newShapes.isEmpty()) {
+            recordHistoryBeforeMutation(before);
+        }
+        return snapshotActiveShapesForLasso();
+    }
+
+    /**
      * Atomically evaluates a detected Scribble-to-Erase gesture against existing strokes on the page.
      *  - If the scribble intersects >= 1 existing strokes: erases them, clears the raw scribble ink
      *    via partial E-Ink refresh, records Undo history, and returns true.

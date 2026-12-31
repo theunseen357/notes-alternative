@@ -453,6 +453,7 @@ class LassoOverlayView @JvmOverloads constructor(
         preselectImageId: String? = null,
         paneTopY: Float = 0f,
         preselectShapeIndex: Int = -1,
+        preselectShapeIndices: Collection<Int> = emptyList(),
     ) {
         recycleCaches()
         viewport = currentViewport
@@ -484,8 +485,13 @@ class LassoOverlayView @JvmOverloads constructor(
                 BitmapFactory.decodeFile(f.absolutePath)?.let { imgBitmapCache[img.id] = it }
             }
         }
+        val validBatchIndices = preselectShapeIndices.filter { it in allShapes.indices }
         if (preselectImageId != null && allImages.any { it.id == preselectImageId }) {
             selectedImageIds.add(preselectImageId)
+            recomputeSelectionBounds()
+            visibility = VISIBLE
+        } else if (validBatchIndices.isNotEmpty()) {
+            selectedShapeIndices.addAll(validBatchIndices)
             recomputeSelectionBounds()
             visibility = VISIBLE
         } else if (preselectShapeIndex in allShapes.indices) {
