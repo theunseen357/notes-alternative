@@ -11,6 +11,8 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * Folder-tree-preserving Google Drive backup & restore orchestrator:
@@ -23,7 +25,14 @@ import java.util.concurrent.Executors
 object GoogleDriveSyncManager {
 
     private const val PREFS_SYNC_STATE = "notes_alt_gdrive_sync_fingerprints"
+    private const val PREFS_FOLDER_IDS = "notes_alt_gdrive_folder_ids"
     private const val KEY_PENDING_SYNC_IDS = "__pending_sync_notebook_ids__"
+
+    /**
+     * Global serialization lock ensuring manual Sync, background Wi-Fi auto-sync, zip backup
+     * upload, and Restore NEVER race each other to create duplicate Google Drive folders.
+     */
+    private val driveSyncLock = ReentrantLock()
 
     private val bgSyncExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "GDriveQuietSync").apply {
@@ -32,6 +41,55 @@ object GoogleDriveSyncManager {
         }
     }
     private val inFlightNotebookIds = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Loads persistently cached `(parentId/folderName) -> driveFolderId` mappings so Google Drive's
+     * eventual-consistency search lag can NEVER cause a second duplicate folder to be created.
+     * Verifies the cached root folder ID with a strongly-consistent `GET /files/{id}` check; if the
+     * user deleted or trashed the root folder in Drive, resets both folder cache and sync fingerprints
+     * so all notebooks cleanly re-upload into a single fresh root folder.
+     */
+    private fun prepareVerifiedFolderCache(
+        context: Context,
+        accessToken: String,
+        rootFolderName: String,
+        fpPrefs: android.content.SharedPreferences?,
+    ): HashMap<String, String> {
+        val cachePrefs = context.applicationContext.getSharedPreferences(PREFS_FOLDER_IDS, Context.MODE_PRIVATE)
+        val cache = HashMap<String, String>()
+        for ((k, v) in cachePrefs.all) {
+            if (v is String && v.isNotBlank()) {
+                cache[k] = v
+            }
+        }
+        val rootKey = "root/${rootFolderName.trim()}"
+        val cachedRootId = cache[rootKey]
+        if (cachedRootId != null && !GoogleDriveApiClient.isFolderAlive(accessToken, cachedRootId)) {
+            cache.clear()
+            cachePrefs.edit().clear().apply()
+            // Root folder was manually deleted/trashed in Drive: reset notebook fingerprints so they re-upload
+            if (fpPrefs != null) {
+                val pending = fpPrefs.getStringSet(KEY_PENDING_SYNC_IDS, emptySet()).orEmpty().toSet()
+                fpPrefs.edit().clear().apply {
+                    if (pending.isNotEmpty()) putStringSet(KEY_PENDING_SYNC_IDS, pending)
+                }.apply()
+            }
+        }
+        return cache
+    }
+
+    private fun persistFolderCache(context: Context, folderCache: Map<String, String>) {
+        if (folderCache.isEmpty()) return
+        val editor = context.applicationContext
+            .getSharedPreferences(PREFS_FOLDER_IDS, Context.MODE_PRIVATE)
+            .edit()
+        for ((k, v) in folderCache) {
+            if (k.isNotBlank() && v.isNotBlank()) {
+                editor.putString(k, v)
+            }
+        }
+        editor.apply()
+    }
 
     fun getPendingSyncNotebookIds(context: Context): Set<String> {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_SYNC_STATE, Context.MODE_PRIVATE)
@@ -93,7 +151,7 @@ object GoogleDriveSyncManager {
         if (!inFlightNotebookIds.add(notebookId)) return
         bgSyncExecutor.execute {
             try {
-                if (isConnectedToWifi(appCtx)) {
+                if (isConnectedToWifi(appCtx) && !driveSyncLock.isLocked) {
                     val uploaded = syncSingleNotebook(appCtx, repository, notebookId)
                     if (uploaded) {
                         clearNotebookPendingSync(appCtx, notebookId)
@@ -112,28 +170,32 @@ object GoogleDriveSyncManager {
         repository: NoteRepository,
         notebookId: String,
         forceFullSync: Boolean = false,
-    ): Boolean {
+    ): Boolean = driveSyncLock.withLock {
         val appCtx = context.applicationContext
         val settings = GoogleDriveAuthManager.getSettingsSnapshot(appCtx)
         if (!settings.isConnected) return false
         val nb = repository.listNotebooks(folderId = null).firstOrNull { it.id == notebookId } ?: return false
         val accessToken = GoogleDriveAuthManager.getValidAccessToken(appCtx)
-        val folderCache = HashMap<String, String>()
         val fpPrefs = appCtx.getSharedPreferences(PREFS_SYNC_STATE, Context.MODE_PRIVATE)
+        val folderCache = prepareVerifiedFolderCache(appCtx, accessToken, settings.rootFolderName, fpPrefs)
         val quality = AppUiPrefs.getPdfExportQuality(appCtx)
 
-        val uploaded = syncNotebookInternal(
-            context = appCtx,
-            repository = repository,
-            nb = nb,
-            settings = settings,
-            accessToken = accessToken,
-            folderCache = folderCache,
-            fpPrefs = fpPrefs,
-            quality = quality,
-            forceFullSync = forceFullSync,
-            isCancelled = null,
-        )
+        val uploaded = try {
+            syncNotebookInternal(
+                context = appCtx,
+                repository = repository,
+                nb = nb,
+                settings = settings,
+                accessToken = accessToken,
+                folderCache = folderCache,
+                fpPrefs = fpPrefs,
+                quality = quality,
+                forceFullSync = forceFullSync,
+                isCancelled = null,
+            )
+        } finally {
+            persistFolderCache(appCtx, folderCache)
+        }
         if (uploaded) {
             GoogleDriveAuthManager.recordSyncResult(appCtx, "Auto-synced ${nb.title}")
         }
@@ -163,23 +225,23 @@ object GoogleDriveSyncManager {
         val baseName = NotebookArchiveCodec.cleanArchiveBaseName(nb.title)
         if (settings.syncNotesaltEnabled) {
             val archiveBytes = repository.exportNotebookArchiveBytes(nb.id)
-            if (archiveBytes != null) {
-                val targetFolderId = GoogleDriveApiClient.ensureFolderPath(
-                    accessToken = accessToken,
-                    segments = listOf(settings.rootFolderName, "Notebooks") + folderSegments,
-                    folderCache = folderCache,
-                )
-                GoogleDriveApiClient.upsertFile(
-                    accessToken = accessToken,
-                    parentFolderId = targetFolderId,
-                    fileName = "$baseName${NotebookArchiveCodec.FILE_EXTENSION}",
-                    mimeType = NotebookArchiveCodec.MIME_TYPE,
-                    contentBytes = archiveBytes,
-                )
-            }
+                ?: throw IllegalStateException("Could not export archive for ${nb.title}")
+            val targetFolderId = GoogleDriveApiClient.ensureFolderPath(
+                accessToken = accessToken,
+                segments = listOf(settings.rootFolderName, "Notebooks") + folderSegments,
+                folderCache = folderCache,
+            )
+            persistFolderCache(context, folderCache)
+            GoogleDriveApiClient.upsertFile(
+                accessToken = accessToken,
+                parentFolderId = targetFolderId,
+                fileName = "$baseName${NotebookArchiveCodec.FILE_EXTENSION}",
+                mimeType = NotebookArchiveCodec.MIME_TYPE,
+                contentBytes = archiveBytes,
+            )
         }
         if (settings.syncPdfEnabled) {
-            val pdfFile: File? = NoteExporter.exportNotebookPdf(
+            val pdfFile: File = NoteExporter.exportNotebookPdf(
                 context = context,
                 repository = repository,
                 notebookId = nb.id,
@@ -189,25 +251,24 @@ object GoogleDriveSyncManager {
                 destinationUri = null,
                 quality = quality,
                 isCancelled = isCancelled,
-            )
-            if (pdfFile != null && pdfFile.exists()) {
-                try {
-                    val pdfBytes = pdfFile.readBytes()
-                    val pdfFolderId = GoogleDriveApiClient.ensureFolderPath(
-                        accessToken = accessToken,
-                        segments = listOf(settings.rootFolderName, "PDFs") + folderSegments,
-                        folderCache = folderCache,
-                    )
-                    GoogleDriveApiClient.upsertFile(
-                        accessToken = accessToken,
-                        parentFolderId = pdfFolderId,
-                        fileName = "$baseName.pdf",
-                        mimeType = "application/pdf",
-                        contentBytes = pdfBytes,
-                    )
-                } finally {
-                    runCatching { pdfFile.delete() }
-                }
+            )?.takeIf { it.exists() }
+                ?: throw IllegalStateException("Could not export PDF for ${nb.title}")
+            try {
+                val pdfFolderId = GoogleDriveApiClient.ensureFolderPath(
+                    accessToken = accessToken,
+                    segments = listOf(settings.rootFolderName, "PDFs") + folderSegments,
+                    folderCache = folderCache,
+                )
+                persistFolderCache(context, folderCache)
+                GoogleDriveApiClient.upsertFileStreaming(
+                    accessToken = accessToken,
+                    parentFolderId = pdfFolderId,
+                    fileName = "$baseName.pdf",
+                    mimeType = "application/pdf",
+                    file = pdfFile,
+                )
+            } finally {
+                runCatching { pdfFile.delete() }
             }
         }
         fpPrefs.edit().putString(nb.id, fingerprint).apply()
@@ -234,13 +295,19 @@ object GoogleDriveSyncManager {
         forceFullSync: Boolean = false,
         isCancelled: (() -> Boolean)? = null,
         onProgress: ((done: Int, total: Int, statusText: String) -> Unit)? = null,
-    ): SyncReport {
+    ): SyncReport = driveSyncLock.withLock {
         val settings = GoogleDriveAuthManager.getSettingsSnapshot(context)
         val accessToken = GoogleDriveAuthManager.getValidAccessToken(context)
         val notebooks = repository.listNotebooks(folderId = null)
         val total = notebooks.size.coerceAtLeast(1)
-        val folderCache = HashMap<String, String>()
         val fpPrefs = context.applicationContext.getSharedPreferences(PREFS_SYNC_STATE, Context.MODE_PRIVATE)
+        if (forceFullSync) {
+            context.applicationContext.getSharedPreferences(PREFS_FOLDER_IDS, Context.MODE_PRIVATE)
+                .edit()
+                .clear()
+                .apply()
+        }
+        val folderCache = prepareVerifiedFolderCache(context, accessToken, settings.rootFolderName, fpPrefs)
         val quality = AppUiPrefs.getPdfExportQuality(context)
 
         var uploaded = 0
@@ -248,38 +315,42 @@ object GoogleDriveSyncManager {
         var failed = 0
         var lastErr: String? = null
 
-        notebooks.forEachIndexed { idx, nb ->
-            if (isCancelled?.invoke() == true) {
-                throw NoteExporter.ExportCancelledException()
-            }
-            onProgress?.invoke(idx + 1, total, "Syncing ${nb.title}...")
-            try {
-                val didUpload = syncNotebookInternal(
-                    context = context,
-                    repository = repository,
-                    nb = nb,
-                    settings = settings,
-                    accessToken = accessToken,
-                    folderCache = folderCache,
-                    fpPrefs = fpPrefs,
-                    quality = quality,
-                    forceFullSync = forceFullSync,
-                    isCancelled = isCancelled,
-                )
-                clearNotebookPendingSync(context, nb.id)
-                if (didUpload) {
-                    uploaded++
-                } else {
-                    skipped++
-                    onProgress?.invoke(idx + 1, total, "Up to date: ${nb.title}")
+        try {
+            notebooks.forEachIndexed { idx, nb ->
+                if (isCancelled?.invoke() == true) {
+                    throw NoteExporter.ExportCancelledException()
                 }
-            } catch (cancelled: NoteExporter.ExportCancelledException) {
-                throw cancelled
-            } catch (t: Throwable) {
-                t.printStackTrace()
-                failed++
-                lastErr = t.message
+                onProgress?.invoke(idx + 1, total, "Syncing ${nb.title}...")
+                try {
+                    val didUpload = syncNotebookInternal(
+                        context = context,
+                        repository = repository,
+                        nb = nb,
+                        settings = settings,
+                        accessToken = accessToken,
+                        folderCache = folderCache,
+                        fpPrefs = fpPrefs,
+                        quality = quality,
+                        forceFullSync = forceFullSync,
+                        isCancelled = isCancelled,
+                    )
+                    clearNotebookPendingSync(context, nb.id)
+                    if (didUpload) {
+                        uploaded++
+                    } else {
+                        skipped++
+                        onProgress?.invoke(idx + 1, total, "Up to date: ${nb.title}")
+                    }
+                } catch (cancelled: NoteExporter.ExportCancelledException) {
+                    throw cancelled
+                } catch (t: Throwable) {
+                    t.printStackTrace()
+                    failed++
+                    lastErr = t.message
+                }
             }
+        } finally {
+            persistFolderCache(context, folderCache)
         }
         if (failed == 0) {
             clearAllPendingSync(context)
@@ -299,7 +370,7 @@ object GoogleDriveSyncManager {
         repository: NoteRepository,
         isCancelled: (() -> Boolean)? = null,
         onProgress: ((done: Int, total: Int, statusText: String) -> Unit)? = null,
-    ): RestoreReport {
+    ): RestoreReport = driveSyncLock.withLock {
         val settings = GoogleDriveAuthManager.getSettingsSnapshot(context)
         val accessToken = GoogleDriveAuthManager.getValidAccessToken(context)
 
@@ -365,15 +436,16 @@ object GoogleDriveSyncManager {
         zipFile: File,
         fileName: String,
         onProgress: ((sentBytes: Long, totalBytes: Long) -> Unit)? = null,
-    ): String {
+    ): String = driveSyncLock.withLock {
         val settings = GoogleDriveAuthManager.getSettingsSnapshot(context)
         val accessToken = GoogleDriveAuthManager.getValidAccessToken(context)
-        val folderCache = HashMap<String, String>()
+        val folderCache = prepareVerifiedFolderCache(context, accessToken, settings.rootFolderName, null)
         val backupFolderId = GoogleDriveApiClient.ensureFolderPath(
             accessToken = accessToken,
             segments = listOf(settings.rootFolderName, "Backups"),
             folderCache = folderCache,
         )
+        persistFolderCache(context, folderCache)
         GoogleDriveApiClient.upsertFileStreaming(
             accessToken = accessToken,
             parentFolderId = backupFolderId,
@@ -388,6 +460,11 @@ object GoogleDriveSyncManager {
     fun clearSyncCache(context: Context) {
         context.applicationContext
             .getSharedPreferences(PREFS_SYNC_STATE, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .apply()
+        context.applicationContext
+            .getSharedPreferences(PREFS_FOLDER_IDS, Context.MODE_PRIVATE)
             .edit()
             .clear()
             .apply()

@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets
 object GoogleDriveApiClient {
 
     const val MIME_FOLDER = "application/vnd.google-apps.folder"
+    const val MULTIPART_MAX_BYTES = 2 * 1024 * 1024
     private const val API_BASE = "https://www.googleapis.com/drive/v3"
     private const val UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3"
 
@@ -88,12 +89,25 @@ object GoogleDriveApiClient {
         return parentId
     }
 
-    fun findChildByName(
-        accessToken: String,
-        parentId: String,
-        name: String,
-        onlyFolder: Boolean,
-    ): String? {
+    /**
+     * Strongly-consistent check (`GET /files/{id}`) verifying a cached Drive folder still exists
+     * and has not been moved to Trash by the user.
+     */
+    fun isFolderAlive(accessToken: String, folderId: String): Boolean {
+        if (folderId.isBlank()) return false
+        return runCatching {
+            val json = getJson(accessToken, "$API_BASE/files/${enc(folderId)}?fields=id,trashed,mimeType")
+            json.optString("id") == folderId &&
+                !json.optBoolean("trashed", false) &&
+                json.optString("mimeType") == MIME_FOLDER
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Builds the deterministic Drive v3 query URL for locating a direct child by exact name,
+     * ordered oldest-first (`createdTime asc`) so repeated calls always pick the same canonical entry.
+     */
+    fun buildFindChildUrl(parentId: String, name: String, onlyFolder: Boolean): String {
         val escName = escapeDriveQueryLiteral(name)
         val escParent = escapeDriveQueryLiteral(parentId)
         val mimeFilter = if (onlyFolder) {
@@ -102,7 +116,16 @@ object GoogleDriveApiClient {
             " and mimeType != '$MIME_FOLDER'"
         }
         val q = "name = '$escName' and '$escParent' in parents$mimeFilter and trashed = false"
-        val url = "$API_BASE/files?q=${enc(q)}&fields=files(id,name)&pageSize=1&spaces=drive"
+        return "$API_BASE/files?q=${enc(q)}&orderBy=${enc("createdTime asc")}&fields=files(id,name)&pageSize=1&spaces=drive"
+    }
+
+    fun findChildByName(
+        accessToken: String,
+        parentId: String,
+        name: String,
+        onlyFolder: Boolean,
+    ): String? {
+        val url = buildFindChildUrl(parentId, name, onlyFolder)
         val json = getJson(accessToken, url)
         val files = json.optJSONArray("files") ?: return null
         return if (files.length() > 0) files.getJSONObject(0).optString("id").takeIf { it.isNotBlank() } else null
@@ -126,8 +149,10 @@ object GoogleDriveApiClient {
     }
 
     /**
-     * Creates or updates [fileName] inside [parentFolderId] using a single multipart/related upload.
-     * Returns the resulting Drive file ID.
+     * Creates or updates [fileName] inside [parentFolderId].
+     * Uses fast 1-request `multipart/related` for small payloads (`<= 2 MB`) and automatically
+     * switches to Google Drive's `resumable` upload protocol for larger payloads so files never
+     * hit Drive's 5 MB multipart limit.
      */
     fun upsertFile(
         accessToken: String,
@@ -136,6 +161,17 @@ object GoogleDriveApiClient {
         mimeType: String,
         contentBytes: ByteArray,
     ): String {
+        if (contentBytes.size > MULTIPART_MAX_BYTES) {
+            return upsertStreamResumable(
+                accessToken = accessToken,
+                parentFolderId = parentFolderId,
+                fileName = fileName,
+                mimeType = mimeType,
+                totalBytes = contentBytes.size.toLong(),
+                openInput = { java.io.ByteArrayInputStream(contentBytes) },
+                onBytesSent = null,
+            )
+        }
         val existingId = findChildByName(accessToken, parentFolderId, fileName, onlyFolder = false)
         val boundary = "notesalt_${System.nanoTime()}"
         val meta = JSONObject().apply {
@@ -163,7 +199,7 @@ object GoogleDriveApiClient {
     }
 
     /**
-     * Streams an arbitrarily large local [file] (e.g. a 100+ MB library `backup.zip`) to Google Drive
+     * Streams an arbitrarily large local [file] (e.g. a multi-MB PDF or `backup.zip`) to Google Drive
      * using Drive v3's two-step `uploadType=resumable` protocol with a fixed 64 KB buffer in RAM.
      */
     fun upsertFileStreaming(
@@ -174,7 +210,26 @@ object GoogleDriveApiClient {
         file: File,
         onBytesSent: ((sent: Long, total: Long) -> Unit)? = null,
     ): String {
-        val totalBytes = file.length()
+        return upsertStreamResumable(
+            accessToken = accessToken,
+            parentFolderId = parentFolderId,
+            fileName = fileName,
+            mimeType = mimeType,
+            totalBytes = file.length(),
+            openInput = { BufferedInputStream(FileInputStream(file), 64 * 1024) },
+            onBytesSent = onBytesSent,
+        )
+    }
+
+    private fun upsertStreamResumable(
+        accessToken: String,
+        parentFolderId: String,
+        fileName: String,
+        mimeType: String,
+        totalBytes: Long,
+        openInput: () -> java.io.InputStream,
+        onBytesSent: ((sent: Long, total: Long) -> Unit)? = null,
+    ): String {
         val existingId = findChildByName(accessToken, parentFolderId, fileName, onlyFolder = false)
         val meta = JSONObject().apply {
             put("name", fileName)
@@ -222,7 +277,7 @@ object GoogleDriveApiClient {
             initConn.disconnect()
         }
 
-        // Step 2: Stream file bytes directly without buffering the archive in RAM
+        // Step 2: Stream bytes directly without buffering the whole file in RAM
         val putConn = (URL(sessionUri).openConnection() as HttpURLConnection).apply {
             requestMethod = "PUT"
             connectTimeout = 25_000
@@ -233,7 +288,7 @@ object GoogleDriveApiClient {
         }
         try {
             putConn.outputStream.use { out ->
-                BufferedInputStream(FileInputStream(file), 64 * 1024).use { input ->
+                openInput().use { input ->
                     val buf = ByteArray(64 * 1024)
                     var sent = 0L
                     var lastReported = 0L
