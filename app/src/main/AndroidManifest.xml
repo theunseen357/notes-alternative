@@ -57,13 +57,14 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/pdf" />
             </intent-filter>
-            <!-- Google Drive OAuth 2.0 PKCE custom URI scheme callback -->
+            <!-- Google Drive OAuth 2.0 PKCE custom URI scheme callback (com.notesalternative.app:/oauth2redirect)
+                 IMPORTANT: Do NOT add android:host here — Android requires host matching when any host is present,
+                 which breaks single-slash custom scheme URIs (scheme:/path) whose host is null. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="${applicationId}" android:pathPrefix="/oauth2redirect" />
-                <data android:scheme="${applicationId}" android:host="oauth2redirect" />
+                <data android:scheme="${applicationId}" />
             </intent-filter>
         </activity>
 

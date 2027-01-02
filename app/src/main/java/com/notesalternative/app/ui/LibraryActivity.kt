@@ -2170,13 +2170,14 @@ class LibraryActivity : AppCompatActivity() {
     // ---- Google Drive Folder-Tree Cloud Sync Sheet ----
 
     private fun handleGoogleDriveOAuthCallback(redirectUri: Uri) {
-        Toast.makeText(this, "Completing Google Drive sign-in...", Toast.LENGTH_SHORT).show()
+        setStatusBanner("Completing Google Drive sign-in...")
         ioExecutor.execute {
             val result = runCatching {
                 GoogleDriveAuthManager.completeSignInFromUri(applicationContext, redirectUri)
             }
             mainHandler.post {
                 if (isFinishing || isDestroyed) return@post
+                setStatusBanner(null)
                 result.onSuccess { email ->
                     Toast.makeText(this, "Connected to Google Drive ($email)", Toast.LENGTH_LONG).show()
                     val refresh = activeDriveDialogRefresh
@@ -2186,11 +2187,17 @@ class LibraryActivity : AppCompatActivity() {
                         showGoogleDriveSyncDialog()
                     }
                 }.onFailure { err ->
-                    Toast.makeText(
-                        this,
-                        err.message ?: "Google Drive sign-in failed",
-                        Toast.LENGTH_LONG,
-                    ).show()
+                    err.printStackTrace()
+                    val errText = err.message ?: "Google Drive sign-in failed"
+                    FullscreenHelper.showDialogImmersive(
+                        EditorialSheetHelper.buildConfirmSheetDialog(
+                            activity = this,
+                            title = "Google Drive Sign-In Error",
+                            message = errText,
+                            confirmText = "OK",
+                            cancelText = "Close",
+                        ) { },
+                    )
                 }
             }
         }
@@ -2504,9 +2511,10 @@ class LibraryActivity : AppCompatActivity() {
         appendGuideLink("OAuth Clients", urlAuthClients)
         guideSpannable.append(
             " > + Create client:\n" +
-                "   • Android (Recommended, no secret): Package & SHA-1 below, check \"Enable custom URI scheme\".\n" +
+                "   • Android (Recommended, no secret): Package & SHA-1 below, open Advanced settings > check \"Enable custom URI scheme\".\n" +
                 "   • Desktop app (Loopback): paste both Client ID & Client Secret.\n" +
-                "5. Tap \"Set Up OAuth Client ID\" above, paste it, then tap \"Connect Google Drive\".\n\n" +
+                "5. Tap \"Set Up OAuth Client ID\" above, paste it, then tap \"Connect Google Drive\".\n" +
+                "   (On Google's \"Google hasn't verified this app\" screen, tap Continue — this is normal for a personal project.)\n\n" +
                 "Privacy: uses drive.file scope only (cannot read your other Drive files).",
         )
 

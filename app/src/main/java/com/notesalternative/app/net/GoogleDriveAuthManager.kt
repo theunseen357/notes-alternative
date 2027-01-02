@@ -301,7 +301,24 @@ object GoogleDriveAuthManager {
 
     fun isOAuthRedirectUri(uri: Uri?): Boolean {
         if (uri == null) return false
-        return uri.scheme == APP_PACKAGE && (uri.path?.startsWith("/oauth2redirect") == true || uri.host == "oauth2redirect")
+        if (uri.scheme != APP_PACKAGE) return false
+        val path = uri.path.orEmpty()
+        val ssp = uri.schemeSpecificPart.orEmpty()
+        return path.startsWith("/oauth2redirect") ||
+            uri.host == "oauth2redirect" ||
+            ssp.startsWith("/oauth2redirect") ||
+            ssp.startsWith("//oauth2redirect")
+    }
+
+    /**
+     * Pure JVM-testable helper to extract the raw query string from either a standard hierarchical
+     * URI (`encodedQuery`) or an opaque scheme-specific part (`encodedSchemeSpecificPart`).
+     */
+    fun extractRawQueryFromRedirect(encodedQuery: String?, encodedSchemeSpecificPart: String?): String? {
+        if (!encodedQuery.isNullOrBlank()) return encodedQuery
+        val ssp = encodedSchemeSpecificPart ?: return null
+        val qIdx = ssp.indexOf('?')
+        return if (qIdx >= 0 && qIdx + 1 < ssp.length) ssp.substring(qIdx + 1) else null
     }
 
     /**
@@ -309,7 +326,8 @@ object GoogleDriveAuthManager {
      * on a background thread, returning the connected user's email address (or `"Connected"`).
      */
     fun completeSignInFromUri(context: Context, uri: Uri): String {
-        val parsed = parseOAuthQueryString(uri.encodedQuery)
+        val rawQuery = extractRawQueryFromRedirect(uri.encodedQuery, uri.encodedSchemeSpecificPart)
+        val parsed = parseOAuthQueryString(rawQuery)
         return completeSignInFromParams(context, parsed)
     }
 
