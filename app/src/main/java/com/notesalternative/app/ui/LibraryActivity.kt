@@ -2467,8 +2467,9 @@ class LibraryActivity : AppCompatActivity() {
 
         val urlCloudConsole = "https://console.cloud.google.com/projectcreate"
         val urlDriveApi = "https://console.cloud.google.com/apis/library/drive.googleapis.com"
-        val urlConsentScreen = "https://console.cloud.google.com/apis/credentials/consent"
-        val urlCredentials = "https://console.cloud.google.com/apis/credentials"
+        val urlAuthOverview = "https://console.cloud.google.com/auth/overview"
+        val urlAuthAudience = "https://console.cloud.google.com/auth/audience"
+        val urlAuthClients = "https://console.cloud.google.com/auth/clients"
 
         val guideSpannable = SpannableStringBuilder()
         fun appendGuideLink(label: String, url: String) {
@@ -2498,11 +2499,13 @@ class LibraryActivity : AppCompatActivity() {
         guideSpannable.append(" and create a free project.\n2. Open ")
         appendGuideLink("Google Drive API Library", urlDriveApi)
         guideSpannable.append(" and click Enable.\n3. Open ")
-        appendGuideLink("OAuth Consent Screen", urlConsentScreen)
-        guideSpannable.append(" > External > add your Gmail under Test Users.\n4. Open ")
-        appendGuideLink("OAuth Credentials", urlCredentials)
+        appendGuideLink("Google Auth Platform", urlAuthOverview)
+        guideSpannable.append(" > Get started > App info > Audience: External > Create.\n   Then open ")
+        appendGuideLink("Audience", urlAuthAudience)
+        guideSpannable.append(" > Test users > + Add users > add your Gmail & Save.\n4. Open ")
+        appendGuideLink("OAuth Clients", urlAuthClients)
         guideSpannable.append(
-            " > Create Credentials > OAuth Client ID:\n" +
+            " > + Create client:\n" +
                 "   • Android (Recommended, no secret): Package & SHA-1 below, check \"Enable custom URI scheme\".\n" +
                 "   • Desktop app (Loopback): paste both Client ID & Client Secret.\n" +
                 "5. Tap \"Set Up OAuth Client ID\" above, paste it, then tap \"Connect Google Drive\".\n\n" +
@@ -2518,7 +2521,7 @@ class LibraryActivity : AppCompatActivity() {
             setLineSpacing(2.5f * dp, 1f)
         })
 
-        // Direct 1-tap E-Ink link pills for each required Google Cloud setup page
+        // Direct 1-tap E-Ink link pills for each required Google Cloud / Auth Platform setup page
         fun makeLinkPill(label: String, url: String, marginEndDp: Int): TextView =
             TextView(this).apply {
                 text = label
@@ -2527,7 +2530,7 @@ class LibraryActivity : AppCompatActivity() {
                 setTextColor(black)
                 setBackgroundResource(R.drawable.bg_editorial_pill_btn)
                 gravity = Gravity.CENTER
-                setPadding((8 * dp).toInt(), (7 * dp).toInt(), (8 * dp).toInt(), (7 * dp).toInt())
+                setPadding((6 * dp).toInt(), (7 * dp).toInt(), (6 * dp).toInt(), (7 * dp).toInt())
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                     marginEnd = (marginEndDp * dp).toInt()
                 }
@@ -2552,8 +2555,9 @@ class LibraryActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = (6 * dp).toInt() }
         }
-        linkRow2.addView(makeLinkPill("3. Consent Screen \u2197", urlConsentScreen, 6))
-        linkRow2.addView(makeLinkPill("4. Credentials \u2197", urlCredentials, 0))
+        linkRow2.addView(makeLinkPill("3a. Auth Setup \u2197", urlAuthOverview, 6))
+        linkRow2.addView(makeLinkPill("3b. Test Users \u2197", urlAuthAudience, 6))
+        linkRow2.addView(makeLinkPill("4. OAuth Clients \u2197", urlAuthClients, 0))
         guideContent.addView(linkRow2)
         guideContent.addView(TextView(this).apply {
             text = "Package: ${GoogleDriveAuthManager.APP_PACKAGE}\n" +
