@@ -84,6 +84,17 @@
             android:textSize="13sp"
             android:textStyle="bold" />
 
+        <ImageView
+            android:id="@+id/notebook_sync_icon"
+            android:layout_width="13dp"
+            android:layout_height="13dp"
+            android:layout_marginStart="4dp"
+            android:layout_marginEnd="1dp"
+            android:contentDescription="Synced to Google Drive"
+            android:src="@drawable/ic_settings_cloud"
+            android:visibility="gone"
+            app:tint="@color/black" />
+
         <ImageButton
             android:id="@+id/notebook_menu_btn"
             android:layout_width="24dp"

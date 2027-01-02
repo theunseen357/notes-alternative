@@ -203,6 +203,48 @@ object GoogleDriveSyncManager {
         return true
     }
 
+    fun computeNotebookSyncFingerprint(
+        nb: NotebookRecord,
+        cleanFolderPath: String?,
+        syncNotesaltEnabled: Boolean,
+        syncPdfEnabled: Boolean,
+    ): String {
+        return "${nb.updatedAt}|${cleanFolderPath.orEmpty()}|${nb.title}|$syncNotesaltEnabled|$syncPdfEnabled"
+    }
+
+    /**
+     * Returns the set of notebook IDs whose latest saved version is confirmed synced to Google Drive.
+     * Runs locally against persisted sync fingerprints in O(N) with zero network calls.
+     */
+    fun getSyncedNotebookIds(
+        context: Context,
+        notebooks: List<NotebookRecord>,
+        folderPathLookup: (String?) -> String?,
+    ): Set<String> {
+        val appCtx = context.applicationContext
+        val settings = GoogleDriveAuthManager.getSettingsSnapshot(appCtx)
+        if (!settings.isConnected || notebooks.isEmpty()) return emptySet()
+        val fpPrefs = appCtx.getSharedPreferences(PREFS_SYNC_STATE, Context.MODE_PRIVATE)
+        val pendingIds = fpPrefs.getStringSet(KEY_PENDING_SYNC_IDS, emptySet()).orEmpty()
+        val folderPathMemo = HashMap<String?, String?>()
+        val synced = HashSet<String>()
+        for (nb in notebooks) {
+            if (nb.id in pendingIds) continue
+            val savedFp = fpPrefs.getString(nb.id, null) ?: continue
+            val cleanPath = folderPathMemo.getOrPut(nb.folderId) { folderPathLookup(nb.folderId) }
+            val currentFp = computeNotebookSyncFingerprint(
+                nb = nb,
+                cleanFolderPath = cleanPath,
+                syncNotesaltEnabled = settings.syncNotesaltEnabled,
+                syncPdfEnabled = settings.syncPdfEnabled,
+            )
+            if (savedFp == currentFp) {
+                synced += nb.id
+            }
+        }
+        return synced
+    }
+
     private fun syncNotebookInternal(
         context: Context,
         repository: NoteRepository,
@@ -217,7 +259,12 @@ object GoogleDriveSyncManager {
     ): Boolean {
         val cleanFolderPath = repository.getCleanFolderPathString(nb.folderId)
         val folderSegments = FolderTreeHelper.parseFolderPathSegments(cleanFolderPath)
-        val fingerprint = "${nb.updatedAt}|${cleanFolderPath.orEmpty()}|${nb.title}|${settings.syncNotesaltEnabled}|${settings.syncPdfEnabled}"
+        val fingerprint = computeNotebookSyncFingerprint(
+            nb = nb,
+            cleanFolderPath = cleanFolderPath,
+            syncNotesaltEnabled = settings.syncNotesaltEnabled,
+            syncPdfEnabled = settings.syncPdfEnabled,
+        )
         val prevFp = fpPrefs.getString(nb.id, null)
         if (!forceFullSync && prevFp == fingerprint) {
             return false

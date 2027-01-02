@@ -117,6 +117,7 @@ class LibraryActivity : AppCompatActivity() {
 
     private var allFolders: List<FolderRecord> = emptyList()
     private var entries: List<GridEntry> = emptyList()
+    private var syncedNotebookIds: Set<String> = emptySet()
     private var activeFolder: FolderRecord? = null
     private var activeFilter: LibraryFilter = LibraryFilter.ALL
     private var searchQuery: String = ""
@@ -771,11 +772,28 @@ class LibraryActivity : AppCompatActivity() {
         val connected = GoogleDriveAuthManager.isConnected(this)
         if (!connected) {
             binding.btnDriveSyncNow.visibility = View.GONE
-            return
+        } else {
+            val pending = GoogleDriveSyncManager.getPendingSyncCount(this)
+            binding.btnDriveSyncNow.visibility = View.VISIBLE
+            binding.txtDriveSyncNowLabel.text = if (pending > 0) "Sync ($pending)" else "Sync"
         }
-        val pending = GoogleDriveSyncManager.getPendingSyncCount(this)
-        binding.btnDriveSyncNow.visibility = View.VISIBLE
-        binding.txtDriveSyncNowLabel.text = if (pending > 0) "Sync ($pending)" else "Sync"
+        refreshSyncedNotebookBadges(notifyIfChanged = true)
+    }
+
+    private fun refreshSyncedNotebookBadges(
+        notebooksOverride: List<NotebookRecord>? = null,
+        notifyIfChanged: Boolean = false,
+    ) {
+        val notebooks = notebooksOverride ?: entries.mapNotNull { (it as? GridEntry.NotebookEntry)?.notebook }
+        val next = GoogleDriveSyncManager.getSyncedNotebookIds(this, notebooks) { folderId ->
+            repository.getCleanFolderPathString(folderId)
+        }
+        if (next != syncedNotebookIds) {
+            syncedNotebookIds = next
+            if (notifyIfChanged) {
+                gridAdapter.notifyDataSetChanged()
+            }
+        }
     }
 
     private fun showSortOrderDialog() {
@@ -964,6 +982,7 @@ class LibraryActivity : AppCompatActivity() {
             repository.listNotebooks(folder.id)
         }
         val allNotebooks = LibrarySorter.sortNotebooks(rawNotebooks, currentSortOrder)
+        refreshSyncedNotebookBadges(notebooksOverride = allNotebooks, notifyIfChanged = false)
 
         val deviceLabel = run {
             val model = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
@@ -5424,15 +5443,15 @@ class LibraryActivity : AppCompatActivity() {
                 }
                 TYPE_NOTEBOOK_COMPACT -> {
                     val b = ItemNotebookCardCompactBinding.inflate(inflater, parent, false)
-                    NotebookVH(b.root, b.notebookCoverFrame, b.notebookThumb, b.notebookPdfBadge, b.notebookSelectBadge, b.notebookPageBadge, b.notebookTitle, b.notebookMeta, b.notebookMenuBtn)
+                    NotebookVH(b.root, b.notebookCoverFrame, b.notebookThumb, b.notebookPdfBadge, b.notebookSelectBadge, b.notebookPageBadge, b.notebookTitle, b.notebookMeta, b.notebookSyncIcon, b.notebookMenuBtn)
                 }
                 TYPE_NOTEBOOK_ROW -> {
                     val b = ItemNotebookRowBinding.inflate(inflater, parent, false)
-                    NotebookVH(b.root, b.notebookCoverFrame, b.notebookThumb, b.notebookPdfBadge, b.notebookSelectBadge, b.notebookPageBadge, b.notebookTitle, b.notebookMeta, b.notebookMenuBtn)
+                    NotebookVH(b.root, b.notebookCoverFrame, b.notebookThumb, b.notebookPdfBadge, b.notebookSelectBadge, b.notebookPageBadge, b.notebookTitle, b.notebookMeta, b.notebookSyncIcon, b.notebookMenuBtn)
                 }
                 else -> {
                     val b = ItemNotebookCardBinding.inflate(inflater, parent, false)
-                    NotebookVH(b.root, b.notebookCoverFrame, b.notebookThumb, b.notebookPdfBadge, b.notebookSelectBadge, b.notebookPageBadge, b.notebookTitle, b.notebookMeta, b.notebookMenuBtn)
+                    NotebookVH(b.root, b.notebookCoverFrame, b.notebookThumb, b.notebookPdfBadge, b.notebookSelectBadge, b.notebookPageBadge, b.notebookTitle, b.notebookMeta, b.notebookSyncIcon, b.notebookMenuBtn)
                 }
             }
         }
@@ -5531,6 +5550,7 @@ class LibraryActivity : AppCompatActivity() {
                         val orderNum = BulkNotebookPlanner.selectionOrderNumber(selectedNotebookIds, nb.id)
                         val isSelected = orderNum > 0
                         h.selectBadge.visibility = View.VISIBLE
+                        h.syncIcon.visibility = View.GONE
                         h.menuBtn.visibility = View.GONE
                         if (isSelected) {
                             h.selectBadge.text = orderNum.toString()
@@ -5555,6 +5575,7 @@ class LibraryActivity : AppCompatActivity() {
                         h.itemView.setOnLongClickListener(null)
                     } else {
                         h.selectBadge.visibility = View.GONE
+                        h.syncIcon.visibility = if (nb.id in syncedNotebookIds) View.VISIBLE else View.GONE
                         h.menuBtn.visibility = View.VISIBLE
                         if (currentViewMode == LibraryViewMode.LIST) {
                             h.itemView.setBackgroundResource(R.drawable.bg_editorial_tile)
@@ -5592,6 +5613,7 @@ class LibraryActivity : AppCompatActivity() {
             val pageBadge: TextView,
             val title: TextView,
             val meta: TextView,
+            val syncIcon: ImageView,
             val menuBtn: ImageButton,
         ) : RecyclerView.ViewHolder(root)
     }
