@@ -13,10 +13,11 @@
         <item name="android:windowAnimationStyle">@null</item>
     </style>
 
-    <!-- Main Library screen shows the tablet's top status/notification bar (clock, Wi-Fi, battery) -->
+    <!-- Main Library screen shows the tablet's top status bar AND bottom navigation bar -->
     <style name="AppTheme.Library" parent="AppTheme">
         <item name="android:windowFullscreen">false</item>
         <item name="android:statusBarColor">@color/white</item>
+        <item name="android:navigationBarColor">@color/white</item>
         <item name="android:windowLightStatusBar">true</item>
     </style>
 </resources>

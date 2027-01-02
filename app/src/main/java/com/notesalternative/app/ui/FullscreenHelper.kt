@@ -50,7 +50,8 @@ object FullscreenHelper {
             override fun onActivityResumed(activity: Activity) {
                 mainHandler.removeCallbacks(restoreBottomGestureRunnable)
                 resumedActivityCount++
-                enforceOnyxGesturePolicy(blockBottom = true)
+                val shouldBlockBottom = activity !is LibraryActivity
+                enforceOnyxGesturePolicy(blockBottom = shouldBlockBottom)
             }
 
             override fun onActivityPaused(activity: Activity) {
@@ -102,12 +103,12 @@ object FullscreenHelper {
     }
 
     /**
-     * Keeps the tablet's top status/notification bar (clock, battery, Wi-Fi, notifications)
-     * cleanly visible on a white E-Ink background while hiding the bottom navigation bar and
-     * suppressing accidental bottom swipe-up gestures.
+     * Keeps BOTH the tablet's top status/notification bar (clock, battery, Wi-Fi, notifications)
+     * AND the bottom navigation bar (Back / Home / Recents / Boox bottom gestures) cleanly visible
+     * on white E-Ink chrome. Used on the main Library home screen while editors stay fullscreen.
      */
     @JvmStatic
-    fun applyStatusBarVisibleHideNav(activity: Activity) {
+    fun applySystemBarsVisible(activity: Activity) {
         val window = activity.window ?: return
         val decorView = window.decorView
         decorView.setTag(R.id.tag_keep_status_bar, true)
@@ -117,42 +118,48 @@ object FullscreenHelper {
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
         @Suppress("DEPRECATION")
         window.statusBarColor = Color.WHITE
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.WHITE
         WindowCompat.setDecorFitsSystemWindows(window, true)
 
         val controller = WindowInsetsControllerCompat(window, decorView)
         controller.isAppearanceLightStatusBars = true
-        controller.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.show(WindowInsetsCompat.Type.statusBars())
-        controller.hide(WindowInsetsCompat.Type.navigationBars())
+        controller.isAppearanceLightNavigationBars = true
+        controller.show(WindowInsetsCompat.Type.systemBars())
 
         @Suppress("DEPRECATION")
         decorView.systemUiVisibility = (
-            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
             )
 
-        installBottomSwipeSuppression(activity, decorView)
-        enforceOnyxGesturePolicy(blockBottom = true)
+        enforceOnyxGesturePolicy(blockBottom = false)
     }
 
     /**
-     * Shows a modal [Dialog] without allowing Android SystemUI to reveal the bottom navigation bar,
-     * while preserving the top status bar when the host Activity has it visible (e.g. Library screen).
+     * Shows a modal [Dialog] without allowing Android SystemUI to reveal system bars in fullscreen
+     * editors, while preserving both top status bar and bottom navigation bar when hosted by the
+     * main Library screen.
      */
     @JvmStatic
     fun showDialogImmersive(dialog: Dialog) {
         val hostActivity = unwrapActivity(dialog.context) ?: dialog.ownerActivity
-        val keepStatusBar = hostActivity?.window?.decorView?.getTag(R.id.tag_keep_status_bar) == true
+        val keepSystemBars = hostActivity?.window?.decorView?.getTag(R.id.tag_keep_status_bar) == true
         val win = dialog.window
+        if (keepSystemBars) {
+            dialog.show()
+            if (win != null) {
+                applyImmersiveToWindow(win, keepSystemBars = true)
+            }
+            return
+        }
         win?.setFlags(
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
         )
         dialog.show()
         if (win != null) {
-            applyImmersiveToWindow(win, keepStatusBar)
+            applyImmersiveToWindow(win, keepSystemBars = false)
             win.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
         }
     }
@@ -184,24 +191,23 @@ object FullscreenHelper {
             )
     }
 
-    private fun applyImmersiveToWindow(window: Window, keepStatusBar: Boolean) {
+    private fun applyImmersiveToWindow(window: Window, keepSystemBars: Boolean) {
         val decorView = window.decorView
         val controller = WindowInsetsControllerCompat(window, decorView)
-        controller.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        if (keepStatusBar) {
+        if (keepSystemBars) {
             @Suppress("DEPRECATION")
             window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
             controller.isAppearanceLightStatusBars = true
-            controller.show(WindowInsetsCompat.Type.statusBars())
-            controller.hide(WindowInsetsCompat.Type.navigationBars())
+            controller.isAppearanceLightNavigationBars = true
+            controller.show(WindowInsetsCompat.Type.systemBars())
             @Suppress("DEPRECATION")
             decorView.systemUiVisibility = (
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                    or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
                 )
         } else {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.systemBars())
             @Suppress("DEPRECATION")
             decorView.systemUiVisibility = (
@@ -261,9 +267,7 @@ object FullscreenHelper {
     private fun enforceOnyxGesturePolicy(blockBottom: Boolean) {
         runCatching {
             BroadcastHelper.sendBottomGestureEnabledBroadcast(!blockBottom)
-            if (blockBottom) {
-                BroadcastHelper.sendStateBarEnabledBroadcast(true)
-            }
+            BroadcastHelper.sendStateBarEnabledBroadcast(true)
         }
     }
 }
