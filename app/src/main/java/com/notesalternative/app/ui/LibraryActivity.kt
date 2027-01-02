@@ -3,6 +3,7 @@ package com.notesalternative.app.ui
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -69,6 +70,7 @@ import com.notesalternative.app.databinding.ItemNotebookCardBinding
 import com.notesalternative.app.databinding.ItemNotebookCardCompactBinding
 import com.notesalternative.app.databinding.ItemNotebookRowBinding
 import com.notesalternative.app.model.A4RailGeometry
+import com.notesalternative.app.model.BrowserChoiceSorter
 import com.notesalternative.app.model.BulkNotebookPlanner
 import com.notesalternative.app.model.FolderRecord
 import com.notesalternative.app.model.FolderTreeHelper
@@ -2458,11 +2460,7 @@ class LibraryActivity : AppCompatActivity() {
             ).apply { topMargin = (7 * dp).toInt() }
         }
         fun openExternalUrl(url: String) {
-            runCatching {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-            }.onFailure {
-                Toast.makeText(this, "No browser found to open $url", Toast.LENGTH_LONG).show()
-            }
+            openUrlWithBrowserChooser(url, title = "Choose Browser")
         }
 
         val urlCloudConsole = "https://console.cloud.google.com/projectcreate"
@@ -2726,7 +2724,7 @@ class LibraryActivity : AppCompatActivity() {
                     } else {
                         GoogleDriveAuthManager.beginAndroidSchemeSignIn(applicationContext)
                     }
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
+                    openUrlWithBrowserChooser(authUrl, title = "Choose Browser for Google Sign-In")
                 }.onFailure { err ->
                     Toast.makeText(this, err.message ?: "Could not open browser for Google sign-in", Toast.LENGTH_LONG).show()
                 }
@@ -3507,11 +3505,106 @@ class LibraryActivity : AppCompatActivity() {
     private fun openGitHubRepositoryInBrowser() {
         val repo = AppUpdateManager.getConfiguredRepo(this)
         val url = "https://github.com/$repo"
-        runCatching {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        }.onFailure {
-            Toast.makeText(this, "Could not open $url", Toast.LENGTH_LONG).show()
+        openUrlWithBrowserChooser(url, title = "Open GitHub With")
+    }
+
+    /**
+     * Opens an external web URL via a crisp monochrome browser picker sheet so users on BOOX
+     * tablets can choose Chrome, Firefox, EinkBro, etc. instead of being forced into NeoBrowser.
+     */
+    private fun openUrlWithBrowserChooser(url: String, title: String = "Choose Browser") {
+        val uri = Uri.parse(url)
+        val probeIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
         }
+        val resolved = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.queryIntentActivities(
+                    probeIntent,
+                    PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong()),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.queryIntentActivities(probeIntent, PackageManager.MATCH_ALL)
+            }
+        }.getOrDefault(emptyList())
+
+        val candidates = resolved.mapNotNull { info ->
+            val ai = info.activityInfo ?: return@mapNotNull null
+            if (!ai.exported) return@mapNotNull null
+            val label = runCatching { info.loadLabel(packageManager)?.toString()?.trim() }
+                .getOrNull()
+                ?.takeIf { it.isNotEmpty() }
+                ?: ai.packageName
+            BrowserChoiceSorter.BrowserCandidate(
+                label = label,
+                packageName = ai.packageName,
+                activityName = ai.name,
+            )
+        }
+        val browsers = BrowserChoiceSorter.deduplicateAndSort(candidates, ownPackageName = packageName)
+
+        if (browsers.isEmpty()) {
+            runCatching {
+                startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, uri), title))
+            }.onFailure {
+                Toast.makeText(this, "No browser found to open $url", Toast.LENGTH_LONG).show()
+            }
+            return
+        }
+
+        val actions = mutableListOf<EditorialSheetHelper.SheetAction>()
+        for (browser in browsers) {
+            actions += EditorialSheetHelper.SheetAction(
+                title = browser.label,
+                subtitle = browser.packageName,
+                badge = if (BrowserChoiceSorter.isPreferredBrowser(browser)) "OPEN" else null,
+            ) {
+                val explicit = Intent(Intent.ACTION_VIEW, uri).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                    component = ComponentName(browser.packageName, browser.activityName)
+                }
+                val launched = runCatching { startActivity(explicit) }.isSuccess
+                if (!launched) {
+                    val byPackage = Intent(Intent.ACTION_VIEW, uri).apply {
+                        addCategory(Intent.CATEGORY_BROWSABLE)
+                        setPackage(browser.packageName)
+                    }
+                    runCatching { startActivity(byPackage) }.onFailure {
+                        Toast.makeText(this, "Could not launch ${browser.label}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+        actions += EditorialSheetHelper.SheetAction(
+            title = "System App Chooser...",
+            subtitle = "Use Android's system dialog to pick another app",
+        ) {
+            runCatching {
+                startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, uri), title))
+            }.onFailure {
+                Toast.makeText(this, "Could not open chooser", Toast.LENGTH_SHORT).show()
+            }
+        }
+        actions += EditorialSheetHelper.SheetAction(
+            title = "Copy Link",
+            subtitle = "Copy URL to clipboard",
+            badge = "COPY",
+        ) {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Link", url))
+            Toast.makeText(this, "Copied link", Toast.LENGTH_SHORT).show()
+        }
+
+        FullscreenHelper.showDialogImmersive(
+            EditorialSheetHelper.buildActionSheetDialog(
+                activity = this,
+                title = title,
+                subtitle = BrowserChoiceSorter.formatUrlPreview(url),
+                actions = actions,
+                closeText = "Cancel",
+            ),
+        )
     }
 
     private fun showEditGitHubRepoDialog(onUpdated: () -> Unit) {
