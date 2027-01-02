@@ -286,7 +286,19 @@ class LibraryActivity : AppCompatActivity() {
         binding.btnImportMenu.setOnClickListener { showImportOptionsDialog() }
         binding.btnNewFolder.setOnClickListener { showCreateFolderDialog() }
         binding.btnNewNotebook.setOnClickListener { showCreateNotebookDialog() }
+        binding.btnDriveSyncNow.setOnClickListener {
+            if (GoogleDriveAuthManager.isConnected(this)) {
+                runGoogleDriveSyncNow(forceFull = false) { syncDriveQuickButton() }
+            } else {
+                showGoogleDriveSyncDialog()
+            }
+        }
+        binding.btnDriveSyncNow.setOnLongClickListener {
+            showGoogleDriveSyncDialog()
+            true
+        }
         binding.btnLibrarySettings.setOnClickListener { showStorageSettingsDialog() }
+        syncDriveQuickButton()
         binding.btnEmptyCreate.setOnClickListener { showCreateNotebookDialog() }
         binding.btnSortOrder.setOnClickListener { showSortOrderDialog() }
         binding.btnViewMode.setOnClickListener { showViewModeDialog() }
@@ -697,6 +709,7 @@ class LibraryActivity : AppCompatActivity() {
         }
         FullscreenHelper.applySystemBarsVisible(this)
         reloadData()
+        syncDriveQuickButton()
         maybeTriggerWifiAutoDriveSync()
         val pendingApk = pendingDownloadedApk
         if (pendingApk != null && pendingApk.exists() && packageManager.canRequestPackageInstalls()) {
@@ -752,6 +765,17 @@ class LibraryActivity : AppCompatActivity() {
         binding.btnOpenTrash.setBackgroundResource(
             if (trashed > 0) R.drawable.bg_editorial_pill_btn else R.drawable.bg_seg_normal,
         )
+    }
+
+    private fun syncDriveQuickButton() {
+        val connected = GoogleDriveAuthManager.isConnected(this)
+        if (!connected) {
+            binding.btnDriveSyncNow.visibility = View.GONE
+            return
+        }
+        val pending = GoogleDriveSyncManager.getPendingSyncCount(this)
+        binding.btnDriveSyncNow.visibility = View.VISIBLE
+        binding.txtDriveSyncNowLabel.text = if (pending > 0) "Sync ($pending)" else "Sync"
     }
 
     private fun showSortOrderDialog() {
@@ -1994,8 +2018,25 @@ class LibraryActivity : AppCompatActivity() {
                         "Connected ($who)$pendingTag"
                     }
                 }
-                driveSnap.clientId.isNotBlank() -> "Client ID saved • Tap Sync to connect"
+                driveSnap.clientId.isNotBlank() -> "Client ID saved • Tap Connect to sign in"
                 else -> "Mirror folder tree (.notesalt + Vector PDF)"
+            }
+            sheetBinding.btnOpenGdriveSync.text = when {
+                driveSnap.isConnected -> "Manage"
+                driveSnap.clientId.isNotBlank() -> "Connect"
+                else -> "Set Up"
+            }
+            sheetBinding.btnOpenGdriveSync.setBackgroundResource(
+                if (driveSnap.isConnected) R.drawable.bg_editorial_pill_btn else R.drawable.bg_island_active,
+            )
+            sheetBinding.btnOpenGdriveSync.setTextColor(
+                ContextCompat.getColor(this, if (driveSnap.isConnected) R.color.black else R.color.white),
+            )
+            sheetBinding.cloudQuickActionsRow.visibility = if (driveSnap.isConnected) View.VISIBLE else View.GONE
+            sheetBinding.btnCloudSyncNow.text = if (pendingSyncCount > 0) {
+                "Sync to Drive Now ($pendingSyncCount)"
+            } else {
+                "Sync to Drive Now"
             }
             EditorialSheetHelper.invalidateSheetOnEink(sheetBinding.root)
         }
@@ -2113,6 +2154,13 @@ class LibraryActivity : AppCompatActivity() {
         }
         sheetBinding.btnOpenGdriveSync.setOnClickListener(openGoogleDrive)
         sheetBinding.rowGoogleDriveSync.setOnClickListener(openGoogleDrive)
+        sheetBinding.btnCloudOpenSettings.setOnClickListener(openGoogleDrive)
+        sheetBinding.btnCloudSyncNow.setOnClickListener {
+            runGoogleDriveSyncNow(forceFull = false) {
+                syncSheetState()
+                syncDriveQuickButton()
+            }
+        }
         sheetBinding.btnSyncNow.setOnClickListener {
             dialog.dismiss()
             syncAllNotebooksNow()
@@ -2180,6 +2228,7 @@ class LibraryActivity : AppCompatActivity() {
                 setStatusBanner(null)
                 result.onSuccess { email ->
                     Toast.makeText(this, "Connected to Google Drive ($email)", Toast.LENGTH_LONG).show()
+                    syncDriveQuickButton()
                     val refresh = activeDriveDialogRefresh
                     if (refresh != null) {
                         refresh()
@@ -2674,6 +2723,7 @@ class LibraryActivity : AppCompatActivity() {
                 "▸  Setup Guide: Free Google OAuth Client ID (3 min)"
             }
             guideContent.visibility = if (guideExpanded) View.VISIBLE else View.GONE
+            syncDriveQuickButton()
             EditorialSheetHelper.invalidateSheetOnEink(root)
         }
 
@@ -2960,6 +3010,7 @@ class LibraryActivity : AppCompatActivity() {
                         }
                     }
                     Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    syncDriveQuickButton()
                     onDone()
                 }
             } catch (_: NoteExporter.ExportCancelledException) {
@@ -3065,6 +3116,9 @@ class LibraryActivity : AppCompatActivity() {
                 // Silent background sync — user can always inspect/retry manually in Sync sheet
             } finally {
                 autoDriveSyncInFlight.set(false)
+                mainHandler.post {
+                    if (!isFinishing && !isDestroyed) syncDriveQuickButton()
+                }
             }
         }
     }
