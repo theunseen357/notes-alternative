@@ -11,6 +11,7 @@ object BrowserChoiceSorter {
         val label: String,
         val packageName: String,
         val activityName: String,
+        val isFrozen: Boolean = false,
     )
 
     private val PREFERRED_PACKAGE_PREFIXES = listOf(
@@ -18,6 +19,10 @@ object BrowserChoiceSorter {
         "com.chrome.",
         "org.mozilla.firefox",
         "org.mozilla.fenix",
+        "org.mozilla.focus",
+        "org.mozilla.klar",
+        "io.github.forkmaintainers.iceraven",
+        "us.spotco.fennec",
         "info.plateaukao.einkbro",
         "com.brave.browser",
         "com.microsoft.emmx",
@@ -52,19 +57,20 @@ object BrowserChoiceSorter {
 
     @JvmStatic
     fun deduplicateAndSort(candidates: List<BrowserCandidate>, ownPackageName: String = ""): List<BrowserCandidate> {
-        val seen = LinkedHashSet<String>()
-        val unique = ArrayList<BrowserCandidate>(candidates.size)
+        val byPkg = LinkedHashMap<String, BrowserCandidate>()
         for (c in candidates) {
             if (c.packageName.isBlank() || c.packageName == ownPackageName) continue
-            if (seen.add(c.packageName)) {
-                unique += c
+            val existing = byPkg[c.packageName]
+            if (existing == null || (existing.isFrozen && !c.isFrozen)) {
+                byPkg[c.packageName] = c
             }
         }
-        return unique.sortedWith(
+        return byPkg.values.sortedWith(
             compareBy<BrowserCandidate>(
                 {
                     when {
-                        isDeprioritizedBrowser(it) -> 2
+                        isDeprioritizedBrowser(it) -> 3
+                        it.isFrozen -> 2
                         isPreferredBrowser(it) -> 0
                         else -> 1
                     }

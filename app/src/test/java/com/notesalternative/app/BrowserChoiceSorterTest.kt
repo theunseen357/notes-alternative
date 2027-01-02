@@ -38,6 +38,24 @@ class BrowserChoiceSorterTest {
     }
 
     @Test
+    fun deduplicateAndSort_preservesFrozenBrowserAndPrefersEnabledEntry() {
+        val input = listOf(
+            BrowserCandidate("Firefox", "org.mozilla.firefox", "org.mozilla.fenix.App", isFrozen = true),
+            BrowserCandidate("Chrome", "com.android.chrome", "com.google.android.apps.chrome.Main", isFrozen = true),
+            BrowserCandidate("Chrome", "com.android.chrome", "com.google.android.apps.chrome.Main", isFrozen = false),
+            BrowserCandidate("NeoBrowser", "com.onyx.neobrowser", "com.onyx.neobrowser.Main", isFrozen = false),
+        )
+        val sorted = BrowserChoiceSorter.deduplicateAndSort(input)
+        assertEquals(3, sorted.size)
+        // Active Chrome first, frozen Firefox second (still shown!), NeoBrowser last
+        assertEquals("com.android.chrome", sorted[0].packageName)
+        assertFalse(sorted[0].isFrozen)
+        assertEquals("org.mozilla.firefox", sorted[1].packageName)
+        assertTrue(sorted[1].isFrozen)
+        assertEquals("com.onyx.neobrowser", sorted[2].packageName)
+    }
+
+    @Test
     fun formatUrlPreview_stripsSchemeAndTruncatesCleanly() {
         assertEquals(
             "console.cloud.google.com/auth/overview",

@@ -3576,34 +3576,65 @@ class LibraryActivity : AppCompatActivity() {
      */
     private fun openUrlWithBrowserChooser(url: String, title: String = "Choose Browser") {
         val uri = Uri.parse(url)
-        val probeIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).apply {
+
+        fun queryActivities(intent: Intent, flags: Int): List<android.content.pm.ResolveInfo> =
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    packageManager.queryIntentActivities(
+                        intent,
+                        PackageManager.ResolveInfoFlags.of(flags.toLong()),
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    packageManager.queryIntentActivities(intent, flags)
+                }
+            }.getOrDefault(emptyList())
+
+        val httpsProbe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).apply {
             addCategory(Intent.CATEGORY_BROWSABLE)
         }
-        val resolved = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                packageManager.queryIntentActivities(
-                    probeIntent,
-                    PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong()),
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                packageManager.queryIntentActivities(probeIntent, PackageManager.MATCH_ALL)
-            }
-        }.getOrDefault(emptyList())
-
-        val candidates = resolved.mapNotNull { info ->
-            val ai = info.activityInfo ?: return@mapNotNull null
-            if (!ai.exported) return@mapNotNull null
-            val label = runCatching { info.loadLabel(packageManager)?.toString()?.trim() }
-                .getOrNull()
-                ?.takeIf { it.isNotEmpty() }
-                ?: ai.packageName
-            BrowserChoiceSorter.BrowserCandidate(
-                label = label,
-                packageName = ai.packageName,
-                activityName = ai.name,
-            )
+        val httpProbe = Intent(Intent.ACTION_VIEW, Uri.parse("http://example.com")).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
         }
+        val appBrowserProbe = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_APP_BROWSER)
+        }
+
+        val enabledFlags = PackageManager.MATCH_ALL or PackageManager.MATCH_DEFAULT_ONLY
+        val includeFrozenFlags = PackageManager.MATCH_ALL or
+            PackageManager.MATCH_DISABLED_COMPONENTS or
+            PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
+
+        val enabledResolved = queryActivities(httpsProbe, enabledFlags) +
+            queryActivities(httpProbe, enabledFlags) +
+            queryActivities(appBrowserProbe, PackageManager.MATCH_ALL)
+        val allIncludingFrozen = queryActivities(httpsProbe, includeFrozenFlags) +
+            queryActivities(appBrowserProbe, includeFrozenFlags)
+
+        val candidates = mutableListOf<BrowserChoiceSorter.BrowserCandidate>()
+        fun addResolveInfos(infos: List<android.content.pm.ResolveInfo>, forceCheckFrozen: Boolean) {
+            for (info in infos) {
+                val ai = info.activityInfo ?: continue
+                if (!ai.exported) continue
+                val appEnabled = ai.applicationInfo?.enabled != false
+                val actEnabled = ai.isEnabled
+                val frozen = forceCheckFrozen && (!appEnabled || !actEnabled)
+                val label = runCatching {
+                    ai.applicationInfo?.let { packageManager.getApplicationLabel(it)?.toString()?.trim() }
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: info.loadLabel(packageManager)?.toString()?.trim()
+                }.getOrNull()?.takeIf { it.isNotEmpty() } ?: ai.packageName
+                candidates += BrowserChoiceSorter.BrowserCandidate(
+                    label = label,
+                    packageName = ai.packageName,
+                    activityName = ai.name,
+                    isFrozen = frozen,
+                )
+            }
+        }
+        addResolveInfos(enabledResolved, forceCheckFrozen = false)
+        addResolveInfos(allIncludingFrozen, forceCheckFrozen = true)
+
         val browsers = BrowserChoiceSorter.deduplicateAndSort(candidates, ownPackageName = packageName)
 
         if (browsers.isEmpty()) {
@@ -3617,23 +3648,50 @@ class LibraryActivity : AppCompatActivity() {
 
         val actions = mutableListOf<EditorialSheetHelper.SheetAction>()
         for (browser in browsers) {
+            val subtitle = if (browser.isFrozen) {
+                "Frozen by BOOX \u2022 tap to unfreeze or enable"
+            } else {
+                browser.packageName
+            }
+            val badge = when {
+                browser.isFrozen -> "FROZEN"
+                BrowserChoiceSorter.isPreferredBrowser(browser) -> "OPEN"
+                else -> null
+            }
             actions += EditorialSheetHelper.SheetAction(
                 title = browser.label,
-                subtitle = browser.packageName,
-                badge = if (BrowserChoiceSorter.isPreferredBrowser(browser)) "OPEN" else null,
+                subtitle = subtitle,
+                badge = badge,
             ) {
-                val explicit = Intent(Intent.ACTION_VIEW, uri).apply {
+                val byPackage = Intent(Intent.ACTION_VIEW, uri).apply {
                     addCategory(Intent.CATEGORY_BROWSABLE)
-                    component = ComponentName(browser.packageName, browser.activityName)
+                    setPackage(browser.packageName)
                 }
-                val launched = runCatching { startActivity(explicit) }.isSuccess
-                if (!launched) {
-                    val byPackage = Intent(Intent.ACTION_VIEW, uri).apply {
+                val launchedByPkg = runCatching { startActivity(byPackage) }.isSuccess
+                if (!launchedByPkg) {
+                    val explicit = Intent(Intent.ACTION_VIEW, uri).apply {
                         addCategory(Intent.CATEGORY_BROWSABLE)
-                        setPackage(browser.packageName)
+                        component = ComponentName(browser.packageName, browser.activityName)
                     }
-                    runCatching { startActivity(byPackage) }.onFailure {
-                        Toast.makeText(this, "Could not launch ${browser.label}", Toast.LENGTH_SHORT).show()
+                    val launchedExplicit = runCatching { startActivity(explicit) }.isSuccess
+                    if (!launchedExplicit) {
+                        if (browser.isFrozen) {
+                            Toast.makeText(
+                                this,
+                                "${browser.label} is frozen by BOOX — unfreeze it in BOOX Apps or enable it here",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                            runCatching {
+                                startActivity(
+                                    Intent(
+                                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.fromParts("package", browser.packageName, null),
+                                    ),
+                                )
+                            }
+                        } else {
+                            Toast.makeText(this, "Could not launch ${browser.label}", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
             }
