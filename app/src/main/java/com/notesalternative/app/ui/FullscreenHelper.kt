@@ -3,6 +3,9 @@ package com.notesalternative.app.ui
 import android.app.Activity
 import android.app.Application
 import android.app.Dialog
+import android.content.Context
+import android.content.ContextWrapper
+import android.graphics.Color
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
@@ -69,6 +72,8 @@ object FullscreenHelper {
     @JvmStatic
     fun applyFullscreen(activity: Activity) {
         val window = activity.window ?: return
+        val decorView = window.decorView
+        decorView.setTag(R.id.tag_keep_status_bar, false)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val lp = window.attributes
@@ -77,7 +82,6 @@ object FullscreenHelper {
             window.attributes = lp
         }
 
-        val decorView = window.decorView
         val controller = WindowInsetsControllerCompat(window, decorView)
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -98,10 +102,49 @@ object FullscreenHelper {
     }
 
     /**
-     * Shows a modal [Dialog] without allowing Android SystemUI to reveal the bottom navigation bar.
+     * Keeps the tablet's top status/notification bar (clock, battery, Wi-Fi, notifications)
+     * cleanly visible on a white E-Ink background while hiding the bottom navigation bar and
+     * suppressing accidental bottom swipe-up gestures.
+     */
+    @JvmStatic
+    fun applyStatusBarVisibleHideNav(activity: Activity) {
+        val window = activity.window ?: return
+        val decorView = window.decorView
+        decorView.setTag(R.id.tag_keep_status_bar, true)
+
+        @Suppress("DEPRECATION")
+        window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.WHITE
+        WindowCompat.setDecorFitsSystemWindows(window, true)
+
+        val controller = WindowInsetsControllerCompat(window, decorView)
+        controller.isAppearanceLightStatusBars = true
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.show(WindowInsetsCompat.Type.statusBars())
+        controller.hide(WindowInsetsCompat.Type.navigationBars())
+
+        @Suppress("DEPRECATION")
+        decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            )
+
+        installBottomSwipeSuppression(activity, decorView)
+        enforceOnyxGesturePolicy(blockBottom = true)
+    }
+
+    /**
+     * Shows a modal [Dialog] without allowing Android SystemUI to reveal the bottom navigation bar,
+     * while preserving the top status bar when the host Activity has it visible (e.g. Library screen).
      */
     @JvmStatic
     fun showDialogImmersive(dialog: Dialog) {
+        val hostActivity = unwrapActivity(dialog.context) ?: dialog.ownerActivity
+        val keepStatusBar = hostActivity?.window?.decorView?.getTag(R.id.tag_keep_status_bar) == true
         val win = dialog.window
         win?.setFlags(
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
@@ -109,9 +152,18 @@ object FullscreenHelper {
         )
         dialog.show()
         if (win != null) {
-            applyImmersiveToWindow(win)
+            applyImmersiveToWindow(win, keepStatusBar)
             win.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
         }
+    }
+
+    private fun unwrapActivity(context: Context?): Activity? {
+        var ctx = context
+        while (ctx is ContextWrapper) {
+            if (ctx is Activity) return ctx
+            ctx = ctx.baseContext
+        }
+        return ctx as? Activity
     }
 
     /**
@@ -132,18 +184,32 @@ object FullscreenHelper {
             )
     }
 
-    private fun applyImmersiveToWindow(window: Window) {
+    private fun applyImmersiveToWindow(window: Window, keepStatusBar: Boolean) {
         val decorView = window.decorView
         val controller = WindowInsetsControllerCompat(window, decorView)
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.hide(WindowInsetsCompat.Type.systemBars())
-        @Suppress("DEPRECATION")
-        decorView.systemUiVisibility = (
-            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                or View.SYSTEM_UI_FLAG_FULLSCREEN
-                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-            )
+        if (keepStatusBar) {
+            @Suppress("DEPRECATION")
+            window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            controller.isAppearanceLightStatusBars = true
+            controller.show(WindowInsetsCompat.Type.statusBars())
+            controller.hide(WindowInsetsCompat.Type.navigationBars())
+            @Suppress("DEPRECATION")
+            decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                )
+        } else {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            @Suppress("DEPRECATION")
+            decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                )
+        }
     }
 
     private fun installBottomSwipeSuppression(activity: Activity, decorView: View) {

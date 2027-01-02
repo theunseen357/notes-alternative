@@ -270,7 +270,7 @@ class LibraryActivity : AppCompatActivity() {
 
         binding = ActivityLibraryBinding.inflate(layoutInflater)
         setContentView(binding.root)
-        FullscreenHelper.applyFullscreen(this)
+        FullscreenHelper.applyStatusBarVisibleHideNav(this)
 
         repository = NoteRepository.getInstance(this)
         repository.purgeExpiredTrash()
@@ -693,7 +693,7 @@ class LibraryActivity : AppCompatActivity() {
             recreate()
             return
         }
-        FullscreenHelper.applyFullscreen(this)
+        FullscreenHelper.applyStatusBarVisibleHideNav(this)
         reloadData()
         maybeTriggerWifiAutoDriveSync()
         val pendingApk = pendingDownloadedApk
@@ -711,7 +711,7 @@ class LibraryActivity : AppCompatActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) FullscreenHelper.applyFullscreen(this)
+        if (hasFocus) FullscreenHelper.applyStatusBarVisibleHideNav(this)
     }
 
     override fun onDestroy() {
